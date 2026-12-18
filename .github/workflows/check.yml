@@ -65,6 +65,7 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --dpi-smoke out/dpi
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --selection-smoke out/selection
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --disclosure-smoke out/disclosure
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --tab-smoke out/tabs
       - if: runner.os == 'Linux'
         run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --visual-audit out/design
       - if: runner.os == 'Linux'
