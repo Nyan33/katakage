@@ -1,4 +1,8 @@
 use crate::{
+    box_model::{Length, Margin},
+    flex::{self, Request},
+};
+use crate::{
     css::{Align, Color, Display, Sheet, Style, WhiteSpace},
     dom::{Document, Id, Kind},
     font,
@@ -232,12 +236,22 @@ struct Builder<'a> {
 }
 impl Builder<'_> {
     fn node(&mut self, id: Id, ps: &Style, link: Option<&str>, f: &mut Flow) {
+        self.node_forced(id, ps, link, f, None)
+    }
+    fn node_forced(
+        &mut self,
+        id: Id,
+        ps: &Style,
+        link: Option<&str>,
+        f: &mut Flow,
+        forced: Option<i32>,
+    ) {
         let n = &self.d.nodes[id];
         if let Kind::Text(t) = &n.kind {
             f.text(t, ps, link, &mut self.sc);
             return;
         }
-        let s = self.sheet.style(self.d, id, ps);
+        let mut s = self.sheet.style(self.d, id, ps);
         if matches!(n.tag(), "html" | "body") && self.sc.canvas.is_none() {
             self.sc.canvas = s.bg;
         }
@@ -289,7 +303,16 @@ impl Builder<'_> {
             }
             return;
         }
-        if s.display == Display::Block {
+        if matches!(s.display, Display::Block | Display::Flex) || forced.is_some() {
+            if let Some(w) = forced {
+                s.box_model.width = Some(Length::Px(w * 1000));
+                s.box_model.border_box = true;
+                s.box_model.margin[1] = Margin::ZERO;
+                s.box_model.margin[3] = Margin::ZERO;
+                s.box_model.min = None;
+                s.box_model.max = None;
+            }
+
             f.flush(&mut self.sc);
             let used = s.box_model.block(f.width, s.font);
             let width = used.outer_w;
@@ -316,8 +339,12 @@ impl Builder<'_> {
                 width - used.pad[3] - used.pad[1],
             );
             b.align = s.align;
-            for &child in &n.children {
-                self.node(child, &s, href, &mut b)
+            if s.display == Display::Flex {
+                self.flex_children(id, &s, href, &mut b);
+            } else {
+                for &child in &n.children {
+                    self.node(child, &s, href, &mut b);
+                }
             }
             b.flush(&mut self.sc);
             let h = b.y + used.pad[2] - y;
@@ -331,6 +358,70 @@ impl Builder<'_> {
             for &child in &n.children {
                 self.node(child, &s, href, f)
             }
+        }
+    }
+    fn flex_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+        let gap = style.flex.gap.resolve(flow.width, style.font);
+        let mut kids = Vec::new();
+        let mut measures = Vec::new();
+        for &child in &self.d.nodes[id].children {
+            let n = &self.d.nodes[child];
+            let mut item = self.sheet.style(self.d, child, style);
+            if item.display == Display::None
+                || matches!(&n.kind,Kind::Text(s) if s.trim().is_empty())
+            {
+                continue;
+            }
+            let declared = item.flex.basis.or(item.box_model.width);
+            if let Some(l) = declared {
+                item.box_model.width = Some(l);
+            } else {
+                // Approximate shrink-to-fit before line layout; explicit flex-basis
+                // is preferable for fixture cards.
+                let text = self.d.text(child);
+                let natural = font::measure(&text, style.font).max(1);
+                item.box_model.width = Some(Length::Px(natural.min(4096) * 1000));
+            }
+            let basis = item.box_model.block(flow.width, style.font).outer_w;
+            measures.push(Request {
+                basis,
+                grow: item.flex.grow,
+                shrink: item.flex.shrink,
+            });
+            kids.push(child);
+        }
+        if style.flex.column {
+            for (i, child) in kids.into_iter().enumerate() {
+                if i > 0 {
+                    flow.y += gap;
+                }
+                self.node_forced(child, style, link, flow, None);
+                flow.flush(&mut self.sc);
+            }
+            return;
+        }
+        let rows = flex::rows(
+            &measures,
+            flow.width,
+            gap,
+            style.flex.wrap,
+            style.flex.justify,
+        );
+        let mut next = 0;
+        for (i, row) in rows.into_iter().enumerate() {
+            if i > 0 {
+                flow.y += gap;
+            }
+            let mut bottom = flow.y;
+            for t in row {
+                let mut area = Flow::new(flow.left + t.x, flow.y, t.width);
+                area.align = style.align;
+                self.node_forced(kids[next], style, link, &mut area, Some(t.width));
+                area.flush(&mut self.sc);
+                bottom = bottom.max(area.y);
+                next += 1;
+            }
+            flow.y = bottom;
         }
     }
 }

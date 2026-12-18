@@ -1,6 +1,7 @@
 //! An intentionally bounded CSS subset for static, local documents.
 use crate::box_model::{self, BoxModel, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Rules};
+use crate::flex::{Flex, Justify};
 use crate::{
     dom::{Document, Id},
     resource,
@@ -39,6 +40,7 @@ impl Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
+    Flex,
     Inline,
     None,
 }
@@ -84,6 +86,7 @@ pub struct Style {
     pub(crate) align: Align,
     pub(crate) whitespace: WhiteSpace,
     pub(crate) box_model: BoxModel,
+    pub(crate) flex: Flex,
     pub underline: bool,
 }
 impl Default for Style {
@@ -97,6 +100,7 @@ impl Default for Style {
             align: Align::Left,
             whitespace: WhiteSpace::Normal,
             box_model: BoxModel::default(),
+            flex: Flex::default(),
             underline: false,
         }
     }
@@ -192,6 +196,7 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
         "display" => {
             s.display = match v {
                 "block" => Display::Block,
+                "flex" => Display::Flex,
                 "inline" => Display::Inline,
                 "none" => Display::None,
                 _ => return false,
@@ -218,6 +223,60 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
             } else {
                 return false;
             };
+        }
+        "flex-direction" => {
+            s.flex.column = match v {
+                "row" => false,
+                "column" => true,
+                _ => return false,
+            }
+        }
+        "flex-wrap" => {
+            s.flex.wrap = match v {
+                "nowrap" => false,
+                "wrap" => true,
+                _ => return false,
+            }
+        }
+        "gap" => {
+            if let Some(l) = Length::parse(v) {
+                s.flex.gap = l
+            } else {
+                return false;
+            }
+        }
+        "justify-content" => {
+            s.flex.justify = match v {
+                "start" | "flex-start" => Justify::Start,
+                "center" => Justify::Center,
+                "end" | "flex-end" => Justify::End,
+                "space-between" => Justify::SpaceBetween,
+                _ => return false,
+            }
+        }
+        "flex-basis" => {
+            s.flex.basis = if v == "auto" {
+                None
+            } else if let Some(l) = Length::parse(v) {
+                Some(l)
+            } else {
+                return false;
+            }
+        }
+        "flex-grow" | "flex-shrink" => {
+            let Some(m) = v
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite() && (0.0..=64.0).contains(x))
+            else {
+                return false;
+            };
+            let n = (m * 128.0).round() as u16;
+            if key == "flex-grow" {
+                s.flex.grow = n
+            } else {
+                s.flex.shrink = n
+            }
         }
         "text-align" => {
             s.align = match v {
