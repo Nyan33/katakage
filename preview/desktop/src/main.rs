@@ -1,0 +1,412 @@
+//! The native renderer hosts a first-party fixture engine. It does not embed a web view.
+mod frame;
+mod model;
+mod smoke;
+use chrono::{Local, Timelike};
+use katakage::{layout::Scene, paint::Surface, view::View};
+use model::{Browser, Place};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+slint::slint! { export { ShellWindow, TabItem, MenuItemData, Favorite } from "ui/shell.slint"; }
+fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(slint::VecModel::from(items)))
+}
+fn menu(action: &str, title: &str, chosen: bool) -> MenuItemData {
+    MenuItemData {
+        action: action.into(),
+        title: title.into(),
+        chosen,
+    }
+}
+struct App {
+    ui: slint::Weak<ShellWindow>,
+    browser: Browser,
+    view: Option<View>,
+    scene: Option<Scene>,
+    size: (i32, i32),
+    panel: String,
+    query: String,
+    compact: bool,
+    classic: bool,
+    notice: String,
+    seed: PathBuf,
+}
+impl App {
+    fn new(ui: &ShellWindow, seed: &Path, open_initial: bool) -> Result<Self, String> {
+        let seed = seed
+            .canonicalize()
+            .map_err(|e| format!("Cannot open local fixture: {e}"))?;
+        let mut browser = Browser::new(&seed)?;
+        let mut view = None;
+        if open_initial {
+            view = browser.open_place(Place::Document(seed.file_name().unwrap().into()))?;
+        }
+        Ok(Self {
+            ui: ui.as_weak(),
+            browser,
+            view,
+            scene: None,
+            size: (0, 0),
+            panel: String::new(),
+            query: String::new(),
+            compact: true,
+            classic: false,
+            notice: String::new(),
+            seed,
+        })
+    }
+    fn reset_view(&mut self, v: Option<View>) {
+        self.view = v;
+        self.scene = None;
+        self.size = (0, 0);
+        self.panel.clear();
+        self.notice.clear();
+        self.query.clear();
+    }
+    fn sync_views(&mut self, reset_address: bool) {
+        let Some(u) = self.ui.upgrade() else { return };
+        let t = self.browser.active();
+        u.set_corner_masks(rows(frame::corners(u.window().scale_factor())));
+        u.set_window_title(format!("{} | Katakage", t.title).into());
+        u.set_workspace_title(self.browser.workspace().name.clone().into());
+        u.set_container_title(
+            self.browser
+                .containers
+                .iter()
+                .find(|c| c.id == t.container)
+                .unwrap()
+                .name
+                .clone()
+                .into(),
+        );
+        u.set_is_new(self.view.is_none());
+        u.set_collapsed(self.compact);
+        u.set_classic(self.classic);
+        u.set_bookmarked(self.browser.marked());
+        u.set_back_enabled(t.can_back());
+        u.set_forward_enabled(t.can_forward());
+        u.set_notice(self.notice.as_str().into());
+        if reset_address {
+            u.set_address(t.address().into());
+        }
+        u.set_query(self.query.as_str().into());
+        u.set_tabs(rows(
+            self.browser
+                .matches(&self.query)
+                .map(|p| TabItem {
+                    id: p.id as i32,
+                    title: p.title.clone().into(),
+                    active: p.id == t.id,
+                    is_new: p.place() == &Place::New,
+                })
+                .collect(),
+        ));
+        u.set_favorites(rows(
+            self.browser
+                .bookmarks
+                .iter()
+                .take(6)
+                .enumerate()
+                .map(|(i, (n, _))| Favorite {
+                    id: i as i32,
+                    title: n.as_str().into(),
+                })
+                .collect(),
+        ));
+        self.sync_menu();
+        self.paint(false);
+    }
+    fn sync_menu(&self) {
+        let Some(u) = self.ui.upgrade() else { return };
+        u.set_panel(self.panel.as_str().into());
+        let (title,note,items)=match self.panel.as_str(){
+ "menu"=>("Katakage","",vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)]),
+ "settings"=>("New tab settings","",vec![menu("minimal","Minimal",!self.classic),menu("classic","Classic",self.classic)]),
+ "workspaces"=>("Workspaces","",self.browser.workspaces.iter().map(|w|menu(&format!("workspace:{}",w.id),&w.name,w.id==self.browser.workspace)).collect()),
+ "containers"=>("Open in a new container tab","The current tab stays where it is.",self.browser.containers.iter().map(|c|menu(&format!("container:{}",c.id),&c.name,false)).collect()),
+ "extensions"=>("Extensions","No extensions installed. This local build does not run Chrome extensions.",vec![]),
+ "about"=>("About Katakage","Independent local document engine. Websites and account sign-in are not supported.",vec![]),
+ "favorites"=>("Bookmarks",if self.browser.bookmarks.is_empty(){"Use the bookmark button on a local page to keep it here."}else{""},self.browser.bookmarks.iter().enumerate().map(|(i,(t,_))|menu(&format!("fav:{i}"),t,false)).collect()),
+ "find-tabs"=>("Find tabs","",self.browser.matches(&self.query).map(|t|menu(&format!("tab:{}",t.id),&t.title,t.id==self.browser.active().id)).collect()),
+ _=>("","",vec![])};
+        u.set_panel_title(title.into());
+        u.set_panel_note(note.into());
+        u.set_menu_items(rows(items));
+    }
+    fn paint(&mut self, scroll_only: bool) {
+        let Some(v) = self.view.as_ref() else { return };
+        let Some(u) = self.ui.upgrade() else { return };
+        let w = (u.get_viewport_width().round() as i32).clamp(1, 4096);
+        let h = (u.get_viewport_height().round() as i32).clamp(1, 4096);
+        if (w, h) == self.size && !scroll_only && self.scene.is_some() {
+            return;
+        }
+        if self.scene.is_none() || self.size.0 != w {
+            self.scene = Some(v.layout(w));
+        }
+        self.size = (w, h);
+        let s = self.scene.as_ref().unwrap();
+        let off = self.browser.active().scroll.clamp(0, (s.height - h).max(0));
+        self.browser.active_mut().scroll = off;
+        let out = Surface::render(s, h, off);
+        let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
+        buffer.make_mut_bytes().copy_from_slice(&out.bytes);
+        u.set_page_image(slint::Image::from_rgb8(buffer));
+    }
+    fn scroll(&mut self, delta: f32) {
+        if let Some(s) = self.scene.as_ref() {
+            let t = self.browser.active_mut();
+            let old = t.scroll;
+            t.scroll = (old - delta.round() as i32).clamp(0, (s.height - self.size.1).max(0));
+            if old != t.scroll {
+                self.paint(true)
+            }
+        }
+    }
+    fn nav(&mut self, raw: &str, link: bool) {
+        let result = self.browser.go(raw, link);
+        match result {
+            Ok(v) => {
+                self.reset_view(v);
+                self.sync_views(true)
+            }
+            Err(e) => {
+                self.notice = e;
+                self.sync_views(false)
+            }
+        }
+    }
+    fn action(&mut self, act: &str) -> Result<(), String> {
+        let u = self.ui.upgrade().ok_or("Window is closed")?;
+        let mut sync_addr = false;
+        let mut focus = false;
+        match act {
+            "dismiss" => {
+                self.panel.clear();
+                self.query.clear();
+            }
+            "clear-notice" => self.notice.clear(),
+            "menu" | "extensions" | "find-tabs" | "settings" | "workspaces" | "containers"
+            | "favorites" | "about" => {
+                if self.panel == act {
+                    self.panel.clear();
+                    self.query.clear()
+                } else {
+                    self.panel = act.into();
+                    if act == "find-tabs" {
+                        self.query.clear()
+                    }
+                }
+            }
+            "rail" => {
+                self.compact = !self.compact;
+                self.query.clear();
+                self.panel.clear();
+            }
+            "new" => {
+                let c = self.browser.active().container;
+                self.browser.new_tab(c)?;
+                self.reset_view(None);
+                sync_addr = true;
+                focus = true;
+            }
+            "close" => {
+                self.browser.close(self.browser.active().id)?;
+                let v = self.browser.mount()?;
+                self.reset_view(v);
+                sync_addr = true;
+                focus = self.view.is_none();
+            }
+            "bookmark" => {
+                self.browser.bookmark();
+            }
+            "index" => {
+                let v = self
+                    .browser
+                    .open_place(Place::Document(self.seed.file_name().unwrap().into()))?;
+                self.reset_view(v);
+                sync_addr = true;
+            }
+            "reload" => {
+                let v = self.browser.mount()?;
+                self.reset_view(v);
+                sync_addr = true;
+            }
+            "back" | "forward" => {
+                let v = self.browser.travel(if act == "back" { -1 } else { 1 })?;
+                self.reset_view(v);
+                sync_addr = true;
+                focus = self.view.is_none();
+            }
+            "minimal" | "classic" => {
+                self.classic = act == "classic";
+                self.panel.clear();
+                focus = self.view.is_none();
+            }
+            _ => {
+                let (k, id) = act.split_once(':').ok_or("Unknown command.")?;
+                if k == "add-workspace" {
+                    self.browser.new_workspace(id)?;
+                } else {
+                    let id: u64 = id.parse().map_err(|_| "Unknown item.")?;
+                    match k {
+                        "workspace" => self.browser.switch(id)?,
+                        "container" => {
+                            let v = self.browser.other_container(id)?;
+                            self.reset_view(v);
+                        }
+                        "tab" => self.browser.select(id)?,
+                        "close-tab" => self.browser.close(id)?,
+                        "fav" => {
+                            let p = self
+                                .browser
+                                .bookmarks
+                                .get(id as usize)
+                                .ok_or("Bookmark not found.")?
+                                .1
+                                .clone();
+                            let v = self.browser.open_place(p)?;
+                            self.reset_view(v);
+                        }
+                        _ => return Err("Unknown command.".into()),
+                    }
+                }
+                let v = self.browser.mount()?;
+                self.reset_view(v);
+                sync_addr = true;
+                focus = self.view.is_none();
+            }
+        }
+        self.sync_views(sync_addr);
+        if focus {
+            u.invoke_focus_address();
+        }
+        Ok(())
+    }
+    fn handle(&mut self, action: &str) {
+        if let Err(e) = self.action(action) {
+            self.notice = e;
+            self.sync_views(false);
+        }
+    }
+}
+fn clock(ui: &ShellWindow) {
+    let n = Local::now();
+    let h = n.hour();
+    ui.set_clock_text(format!("{h:02}:{:02}", n.minute()).into());
+    ui.set_greeting(
+        match h {
+            5..=11 => "Good morning",
+            12..=17 => "Good afternoon",
+            18..=21 => "Good evening",
+            _ => "Welcome to the night shift.",
+        }
+        .into(),
+    );
+}
+fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
+    let s = a.clone();
+    u.on_action(move |cmd| s.borrow_mut().handle(cmd.as_str()));
+    let s = a.clone();
+    u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
+    let s = a.clone();
+    u.on_select_tab(move |id| s.borrow_mut().handle(&format!("tab:{id}")));
+    let s = a.clone();
+    u.on_close_tab(move |id| s.borrow_mut().handle(&format!("close-tab:{id}")));
+    let s = a.clone();
+    u.on_choose_favorite(move |id| s.borrow_mut().handle(&format!("fav:{id}")));
+    let s = a.clone();
+    u.on_filter_tabs(move |v| {
+        let mut b = s.borrow_mut();
+        b.query = v.to_string();
+        b.sync_views(false)
+    });
+    let s = a.clone();
+    u.on_click_document(move |x, y| {
+        let mut b = s.borrow_mut();
+        let hit = b
+            .scene
+            .as_ref()
+            .and_then(|sc| {
+                sc.hit(
+                    x.floor() as i32,
+                    y.floor() as i32 + b.browser.active().scroll,
+                )
+            })
+            .map(str::to_owned);
+        if let Some(h) = hit {
+            b.nav(&h, true)
+        }
+    });
+    let s = a.clone();
+    u.on_scroll_document(move |d| s.borrow_mut().scroll(d));
+    let s = a.clone();
+    u.on_resize_page(move || {
+        let w = Rc::downgrade(&s);
+        Timer::single_shot(Duration::from_millis(12), move || {
+            if let Some(s) = w.upgrade() {
+                s.borrow_mut().paint(false)
+            }
+        });
+    });
+}
+fn run() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if matches!(
+        first.as_deref().and_then(|v| v.to_str()),
+        Some("--help" | "-h")
+    ) {
+        println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
+        return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--smoke")) {
+        let dir = PathBuf::from(args.next().ok_or("--smoke requires an output directory")?);
+        let seed = args
+            .next()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
+        return smoke::run(&seed, &dir);
+    }
+    let path = first.map(PathBuf::from);
+    let seed = path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .select()
+        .map_err(|e| e.to_string())?;
+    let ui = ShellWindow::new().map_err(|e| e.to_string())?;
+    let a = Rc::new(RefCell::new(App::new(&ui, &seed, path.is_some())?));
+    wire(&ui, &a);
+    a.borrow_mut().sync_views(true);
+    clock(&ui);
+    let t = Timer::default();
+    let wk = ui.as_weak();
+    t.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(30),
+        move || {
+            if let Some(u) = wk.upgrade() {
+                clock(&u)
+            }
+        },
+    );
+    ui.show().map_err(|e| e.to_string())?;
+    if path.is_none() {
+        ui.invoke_focus_address();
+    }
+    ui.run().map_err(|e| e.to_string())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("Katakage: {e}");
+        std::process::exit(1)
+    }
+}

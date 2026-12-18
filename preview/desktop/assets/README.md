@@ -1,0 +1,1 @@
+West Wall is the original procedural wallpaper from the approved Katakage new-tab study. It is not a photograph of the user's home, and no remote URL is used. Icons in ../ui/icons are vector paths from the project's browser chrome study (not third-party icon packs). The approved mark and app badge remain single-source under the repository's assets/branding/ directory.

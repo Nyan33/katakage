@@ -1,0 +1,163 @@
+import "../assets/fonts/Inter-Regular.ttf";
+import { AboutSlint } from "std-widgets.slint";
+export struct TabItem { id: int, title: string, active: bool, is-new: bool }
+export struct MenuItemData { action: string, title: string, chosen: bool }
+export struct Favorite { id: int, title: string }
+
+component IconButton inherits Rectangle {
+    in property <image> glyph;
+    in property <string> label;
+    in property <bool> available: true;
+    in property <bool> selected: false;
+    in property <length> icon-offset: 0px;
+    callback activated;
+    width: 32px; height: 32px; border-radius: 6px;
+    background: selected ? #342b30 : (area.has-hover && available ? #323132 : transparent);
+    border-width: key.has-focus ? 1px : 0px; border-color: #e77b9b;
+    accessible-role: button; accessible-label: label; accessible-enabled: available;
+    accessible-action-default => { if (root.available) { root.activated(); } }
+    forward-focus: key;
+    Image { x: (parent.width - self.width)/2 + root.icon-offset; y: (parent.height - self.height)/2; width: 19px; height: 19px; source: root.glyph; colorize: !root.available ? #777476 : (root.selected ? #e77b9b : #d1ced0); }
+    key := FocusScope { enabled: root.available; key-pressed(ev) => { if (ev.text == " " || ev.text == "\n") { root.activated(); return accept; } return reject; } }
+    area := TouchArea { enabled: root.available; mouse-cursor: pointer; clicked => { key.focus(); root.activated(); } }
+}
+component Field inherits Rectangle {
+    in-out property <string> value <=> edit.text;
+    in property <string> hint;
+    in property <image> glyph: @image-url("icons/search.svg");
+    in property <length> right-gap: 4px;
+    out property <bool> has-focus: edit.has-focus;
+    callback submitted(string); callback modified(string); callback shortcuts(KeyEvent) -> EventResult;
+    public function activate() { edit.focus(); }
+    public function select-text() { edit.focus(); edit.select-all(); }
+    background: #171718; border-width: 1px; border-radius: 6px; border-color: edit.has-focus ? #e77b9b : #6d686b;
+    forward-focus: edit;
+    Image { x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
+    if edit.text == "" && edit.preedit-text == "" : Text { x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; vertical-alignment: center; text: root.hint; font-size: 13px; color: #b7b2b5; overflow: elide; }
+    edit := TextInput { x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
+        key-pressed(ev) => { root.shortcuts(ev) }
+        accepted => {root.submitted(edit.text);} edited => {root.modified(edit.text);}
+    }
+}
+component TextButton inherits Rectangle {
+    in property <string> label; in property <bool> chosen; callback activated;
+    width: 160px; height: 34px; border-radius: 5px;
+    background: chosen ? #342b30 : (qa.has-hover ? #343235 : transparent);
+    border-width: k.has-focus ? 1px : 0px; border-color: #e77b9b;
+    Text { x: 12px; width: parent.width - 24px; height: parent.height; text: root.label; font-size: 13px; color: #f0eeef; overflow: elide; vertical-alignment: center; }
+    accessible-role: button; accessible-label: label; accessible-action-default => { root.activated(); }
+    forward-focus: k;
+    k := FocusScope { key-pressed(ev) => { if (ev.text == " " || ev.text == "\n") {root.activated(); return accept;} return reject; } }
+    qa := TouchArea { mouse-cursor: pointer; clicked => { k.focus(); root.activated(); } }
+}
+export component ShellWindow inherits Window {
+    title: root.window-title; preferred-width: 1080px; preferred-height: 720px; min-width: 350px; min-height: 320px;
+    background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
+    icon: @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
+    in property <string> window-title: "Katakage";
+    in property <[TabItem]> tabs;
+    in property <[MenuItemData]> menu-items;
+    in property <[Favorite]> favorites;
+    in property <string> workspace-title: "Personal";
+    in property <string> container-title: "Default";
+    in property <string> panel;
+    in property <string> panel-title;
+    in property <string> panel-note;
+    in property <string> notice;
+    in property <bool> collapsed: true;
+    in property <bool> is-new: true; in property <bool> back-enabled; in property <bool> forward-enabled;
+    in property <bool> bookmarked;
+    in property <bool> classic;
+    in property <string> clock-text; in property <string> greeting;
+    in property <image> page-image;
+    in property <[image]> corner-masks;
+    in-out property <string> address <=> address-box.value; in-out property <string> query;
+    out property <float> viewport-width: page-inner.width/1px;
+    out property <float> viewport-height: page-inner.height/1px;
+    out property <bool> address-focused: address-box.has-focus;
+    out property <bool> compact: root.collapsed || root.width < 670px;
+    private property <length> rail: root.compact ? 56px : 244px;
+    private property <length> nav-end: root.rail + (root.width < 535px ? 80px : 112px);
+    callback resize-page;
+    changed viewport-width => {root.resize-page();}
+    changed viewport-height => {root.resize-page();}
+    callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);
+    callback filter-tabs(string); callback open-address(string); callback click-document(float,float); callback scroll-document(float);
+    public function focus-address() { address-box.select-text(); }
+    public function shortcut(ev: KeyEvent) -> EventResult {
+        if ev.text == Key.Escape && root.panel != "" {root.action("dismiss"); return accept;}
+        if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
+            if ev.text == "t" || ev.text == "T" { root.action("new"); return accept; }
+            if ev.text == "l" || ev.text == "L" {root.focus-address(); return accept;}
+            if ev.text == "w" || ev.text == "W" {root.action("close");return accept;}
+            if ev.text == "r" || ev.text == "R" {root.action("reload");return accept;}
+            if ev.text == "d" || ev.text == "D" {root.action("bookmark");return accept;}
+            if ev.text == "b" || ev.text == "B" {root.action("rail");return accept;}
+            if ev.text == "k" || ev.text == "K" {root.action("find-tabs");return accept;}
+        }
+        if ev.modifiers.alt && ev.text == Key.LeftArrow {root.action("back");return accept;}
+        if ev.modifiers.alt && ev.text == Key.RightArrow {root.action("forward");return accept;}
+        if ev.text == Key.F5 {root.action("reload");return accept;}
+        return reject;
+    }
+    forward-focus: address-box;
+    chrome := FocusScope {
+        width: root.width; height: root.height;
+        key-pressed(ev) => { root.shortcut(ev) }
+        IconButton { x: 11px; y: 12px; glyph: @image-url("icons/workspace.svg"); label: "Switch workspace"; activated => {root.action("workspaces");} }
+        if !root.compact : TextButton { x: 47px; y: 11px; width: root.rail - 63px; label: root.workspace-title; activated => {root.action("workspaces");} }
+        IconButton { x: root.rail+8px; y: 12px; glyph: @image-url("icons/back.svg"); label: "Back"; available: root.back-enabled; activated => {root.action("back");} }
+        if root.width >= 535px : IconButton { x: root.rail+40px; y: 12px; glyph: @image-url("icons/next.svg"); label: "Forward"; available: root.forward-enabled; activated => {root.action("forward");} }
+        IconButton { x: root.nav-end - 40px; y: 12px; glyph: @image-url("icons/reload.svg"); label: "Reload"; available: !root.is-new; activated => {root.action("reload");} }
+        address-box := Field { x: root.nav-end; y: 9px; width: root.width - self.x - 55px; height: 38px; hint: "Open a local page"; right-gap: root.width>=730px ? 104px : 4px;
+            shortcuts(ev) => { root.shortcut(ev) } submitted(s) => { root.open-address(s); }
+        }
+        if root.width >= 730px : Rectangle { x: address-box.x+address-box.width - 102px; y: 16px; width: 1px; height: 24px; background: #494548; }
+        if root.width >= 730px : TextButton { x: address-box.x+address-box.width - 99px; y: 12px; width: 95px; height: 32px; label: root.container-title; activated => {root.action("containers");} }
+        IconButton { x: address-box.x+address-box.width+8px; y:12px; glyph: @image-url("icons/bookmark.svg"); icon-offset: -2px; label: "Bookmark this page"; selected: root.bookmarked; available: !root.is-new; activated => {root.action("bookmark");} }
+        tab-scroll := Flickable { x: 0px; y: 62px; width: root.rail; height: max(1px,root.height - self.y - (root.compact ? 162px : 88px)); viewport-width: self.width; viewport-height: max(self.height,root.tabs.length*40px + 47px); 
+            for item[i] in root.tabs : Rectangle { x: root.compact ? 10px : 8px; y: i*40px; width: root.compact ? 36px : root.rail - 16px; height:36px; border-radius:6px; background: item.active ? #342b30 : (tab-hit.has-hover ? #302f30 : transparent);
+                accessible-role: button; accessible-label: item.title; accessible-action-default => {root.select-tab(item.id);}
+                Image { x: root.compact ? 8px : 10px; y:8px; width:20px; height:20px; source: item.is-new ? @image-url("../../../assets/branding/flat/katakage-mark-ivory.svg") : @image-url("icons/plain.svg"); colorize: item.active ? #f1e8ed : #c8c4c6; }
+                if !root.compact : Text { x:37px; width:parent.width - 71px; height:parent.height; vertical-alignment:center; text:item.title; color:#f0eeef; font-size:13px; overflow:elide; }
+                tab-hit := TouchArea { mouse-cursor:pointer; clicked=>{root.select-tab(item.id);} }
+                if !root.compact : IconButton { x:parent.width - 32px; y:2px; glyph:@image-url("icons/close.svg"); label:"Close " + item.title; activated=>{root.close-tab(item.id);} }
+            }
+            IconButton { x:12px; y:root.tabs.length*40px+2px; glyph:@image-url("icons/plus.svg"); label:"New tab"; activated=>{root.action("new");} }
+        }
+        // Footer find is a real text input when open; a compact rail provides the same editor in a popup.
+        if !root.compact : Field { x: 9px; y:root.height - 87px; width:root.rail - 18px; height:33px; hint:"Find tabs"; value:root.query; modified(q)=>{root.filter-tabs(q);} shortcuts(ev)=>{root.shortcut(ev)} }
+        if root.compact : IconButton { x:12px; y:root.height - 149px; glyph:@image-url("icons/search.svg"); label:"Find tabs"; activated=>{root.action("find-tabs");} }
+        IconButton { x:root.compact ? 12px : 8px; y:root.height - (root.compact ? 112px : 43px); glyph:@image-url("icons/extension.svg"); label:"Extensions"; activated=>{root.action("extensions");} }
+        IconButton { x:root.compact ? 12px : 48px; y:root.height - (root.compact ? 76px : 43px); glyph:@image-url("icons/more.svg"); label:"Menu"; activated=>{root.action("menu");} }
+        IconButton { x:root.compact ? 12px : root.rail - 42px; y:root.height - 40px; glyph:root.compact ? @image-url("icons/rail.svg") : @image-url("icons/sidebar.svg"); label:"Toggle sidebar"; activated=>{root.action("rail");} }
+        page-frame := Rectangle { x:root.rail+8px;y:64px;width:max(1px,root.width - self.x - 9px);height:max(1px,root.height - self.y - 9px);border-radius:12px;background:#494548;
+            page-inner := Rectangle { x:1px;y:1px;width:max(1px,parent.width - 2px);height:max(1px,parent.height - 2px);border-radius:11px;clip:true;background:#1f1f22;
+                if root.is-new : Image { width:parent.width;height:parent.height; source:@image-url("../assets/west-wall.jpg"); image-fit:cover; }
+                if root.is-new && !root.classic : Text { x:0px;y:parent.height/2 - self.height - 1px;width:parent.width;height: min(122px, parent.width/3);text:root.clock-text; color:#f4eff0;font-size:min(108px,parent.width/4);horizontal-alignment:center;vertical-alignment:bottom; }
+                if root.is-new && !root.classic : Text { x:0px;y:parent.height/2+15px;width:parent.width;height:32px;text:root.greeting;color:#f4eff0;font-size:19px;horizontal-alignment:center;vertical-alignment:center; }
+                if root.is-new && root.classic : Image { x:(parent.width - self.width)/2;y:parent.height/2 - 101px;width:min(256px,parent.width - 50px);height:57px; source:@image-url("../../../assets/branding/flat/katakage-lockup-on-dark.svg"); image-fit:contain; }
+                if root.is-new && root.classic : Field { x:(parent.width - self.width)/2;y:parent.height/2 - 18px;width:min(496px,parent.width - 32px);height:42px; hint:"Find a local page";shortcuts(ev)=>{root.shortcut(ev)} submitted(q)=>{root.open-address(q);} }
+                if root.is-new && root.classic : HorizontalLayout { x:12px;y:parent.height/2+43px;width:parent.width - 24px;height:36px;alignment:center;spacing:7px; for fav[j] in root.favorites : TextButton { width: min(142px,(page-inner.width - 38px)/max(1,root.favorites.length)); label:fav.title; activated=>{root.choose-favorite(fav.id);} } }
+                if !root.is-new : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
+                if !root.is-new : TouchArea { clicked=>{root.click-document(self.mouse-x/1px,self.mouse-y/1px);}scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
+                if root.notice != "" : Rectangle { x:8px;y:parent.height - self.height - 8px;width:min(470px,parent.width - 16px);height:48px;border-radius:6px;background:#282629; Text { x:9px;width:parent.width - 40px;height:parent.height;vertical-alignment:center;wrap:word-wrap;font-size:12px;color:#f0eeef;text:root.notice; } IconButton{x:parent.width - 33px;y:8px;glyph:@image-url("icons/close.svg");label:"Dismiss message";activated=>{root.action("clear-notice");}} }
+            }
+            for corner[idx] in root.corner-masks : Image { x: mod(idx,2) == 1 ? parent.width - self.width : 0px; y: idx >= 2 ? parent.height - self.height : 0px; width:12px; height:12px; source:corner; image-fit:fill; }
+        }
+        if root.panel != "" : Rectangle { width:parent.width;height:parent.height; TouchArea {clicked=>{root.action("dismiss");}}
+            panel-box := Rectangle { x:9px; y:max(8px,root.height - self.height - 10px);width:min(310px,root.width - 18px);height:min(root.height - 18px, 66px + root.menu-items.length*36px + (root.panel-note!="" ? 55px : 0px) + (root.panel=="find-tabs" || root.panel=="workspaces" ? 41px : 0px) + (root.panel=="about" ? 92px : 0px));border-radius:9px;border-width:1px;border-color:#555054;background:#272628;
+                TouchArea {}
+                Text {x:13px;y:10px;width:parent.width - 55px;height:30px; text:root.panel-title;font-size:15px;font-weight:600; color:#f0eeef;vertical-alignment:center;}
+                IconButton{x:parent.width - 39px;y:8px;glyph:@image-url("icons/close.svg");label:"Close menu";activated=>{root.action("dismiss");}}
+                if root.panel=="find-tabs" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"Find tabs";value:root.query; init=>{self.activate();} modified(q)=>{root.filter-tabs(q);}shortcuts(ev)=>{root.shortcut(ev)} }
+                if root.panel=="workspaces" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"New workspace name";submitted(q)=>{root.action("add-workspace:"+q);}shortcuts(ev)=>{root.shortcut(ev)} }
+                if root.panel-note!="" : Text { x:13px;y:45px;width:parent.width - 27px;height:53px; text:root.panel-note;vertical-alignment:center;color:#c8c4c6;wrap:word-wrap; font-size:13px; }
+                if root.panel=="about" : AboutSlint { x:14px;y:99px;width:parent.width - 28px;height:71px; }
+                Flickable { x:6px;y:47px+(root.panel-note!="" ? 54px : 0px)+(root.panel=="find-tabs" || root.panel=="workspaces" ? 38px : 0px);width:parent.width - 12px;height:max(1px,parent.height - self.y - 7px);viewport-width:self.width;viewport-height:max(self.height, root.menu-items.length*36px);
+                    for row[k] in root.menu-items : TextButton {x:0px;y:k*36px;width:parent.width;height:34px;label:row.title;chosen:row.chosen;activated=>{root.action(row.action);} }
+                }
+            }
+        }
+    }
+}
