@@ -6,7 +6,7 @@ An independent browser engine, starting with a small local-document renderer in 
 
 ![The Lightwell fixture drawn by Katakage at 900 pixels](docs/field-note-wide.png)
 
-[See the same page reflowed at 320 pixels.](docs/field-note-narrow.png) These are frames from the engine, not mockups or desktop screenshots.
+[Same page at 320 pixels](docs/field-note-narrow.png) · [Responsive cards at 830 pixels](docs/rendered/cards-wide.png) · [Cards at 390 pixels](docs/rendered/cards-narrow.png) · [Unicode letterforms](docs/rendered/letterforms.png). These are actual engine frames, not mockups.
 
 ## Run
 
@@ -29,7 +29,7 @@ In the desktop shell, type `index.html` to open the field note. See [desktop con
 
 For the headless tool, use `--height` and `--scroll` for slices of a document, and `--map links.tsv` for document-relative link rectangles. A `.ppm` output gives raw RGB; PNG uses stored DEFLATE blocks and is intentionally larger.
 
-Linux preview: X11 or XWayland (the X11 client libraries are required). The Rust window crate has Windows/macOS backends. Linux compilation and the headless flow have been checked; native Windows/macOS and live window input need their own successful runs. The CI definition is not a test result.
+Linux preview: X11 or XWayland (the X11 client libraries are required). The old framebuffer window and new Slint shell have Windows/macOS backends. GitHub CI checks the engine and starts the desktop renderer off-screen. Physical display, IME and accessibility testing remain separate. Only Linux has an automated native window input check.
 
 ## What is ours?
 
@@ -37,13 +37,13 @@ Linux preview: X11 or XWayland (the X11 client libraries are required). The Rust
 | --- | --- | --- |
 | DOM | Owned DOM from the pinned html5ever static parser: proper document scaffolding, entity decoding, character normalization and tree recovery | Scripting, document encodings besides UTF-8, browser quirks rendering, SVG/MathML |
 | CSS | Embedded styles, inline style, local sheets, simple/compound selectors with descendant and child relations, width media queries, specificity, source order, `!important`, basic inheritance | Combinators, pseudo-classes, style sheets over the network, full CSSOM |
-| Layout | Block and inline flow, word wrapping and long-word breaks, typed width/min/max, directional padding and margins, shared line baselines, aspect-preserving image sizing | Flex/grid, floats, margin collapsing, complete inline formatting |
-| Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, nearest-neighbour PNG/P3 input with alpha blending, PNG/PPM output | General image codecs, video, GPU, full Unicode shaping |
+| Layout | Block and inline flow, word wrapping and long-word breaks, width/min/max, directional padding and auto margins, preformatted lines, responsive flex rows and columns, semantic tables with colspan, aspect-preserving images | CSS Grid, floats, margin collapsing, rowspan, complete inline/flex/table algorithms |
+| Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, antialiased borders and corners, local PNG/JPEG/P3/SVG, alpha blending, Unicode glyph runs, PNG/PPM output | Video, GPU, full complex-script, font fallback and paragraph bidi conformance |
 | Session | Hit testing, local links and block fragments, back/forward/reload, per-document relative references | Origins, storage isolation, permissions, tabs/containers, sandbox, extensions |
 
-The fixed grayscale font atlas is derived from DejaVu Sans. Display text currently covers printable ASCII (unsupported characters show a fallback glyph); the parser itself keeps UTF-8. [Font attribution and permission](assets/FONT-LICENSE.txt). The included arcade illustration is original procedural art, reproducible with `python3 tools/make_fixture.py`.
+The grayscale ASCII glyph atlas and scalable Unicode fallback are derived from DejaVu Sans 2.37. The core shapes non-ASCII runs and positions common LTR/RTL runs on each line. It does not claim full script coverage; missing glyphs show a fallback mark. [Font attribution and permission](assets/FONT-LICENSE.txt). The included arcade illustration is original procedural art, reproducible with `python3 tools/make_fixture.py`.
 
-The core crate is platform-neutral. The small Rust `preview/` uses minifb only to present pixels and receive input; it neither interprets HTML nor lays out text. This keeps the framebuffer contract testable independently of the final browser shell. Native shell design, advanced typography, web compatibility and security review are separate milestones.
+The core crate is platform-neutral. SVG input decodes static vectors only; no nested file or data URL resolution. Each open local document caches its own bounded stylesheets and decoded images until Reload. The small Rust `preview/` uses minifb only to present pixels and receive input; it neither interprets HTML nor lays out text. This keeps the framebuffer contract testable independently of the final browser shell. Native shell design, advanced typography, web compatibility and security review are separate milestones.
 
 ## Check
 
