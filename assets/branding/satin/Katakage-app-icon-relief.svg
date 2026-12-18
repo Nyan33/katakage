@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 64 64" role="img"><title>Katakage app badge</title>
+<desc>Attentive fennec in satin raspberry relief on graphite.</desc>
+<defs>
+ <path id="fennec-outline" fill-rule="evenodd" d="M8.1 16.2 C7.4 12.2 6.7 6.9 8.5 5.9 C10.3 4.9 17.5 8.4 20.4 10.3 C26.9 14.6 31.8 21.1 34.8 27.3 L38.8 27.9 C42.8 21.4 47 16.8 51.6 15.1 C52.3 14.7 53.0 15.2 52.9 16.3 C52.3 23.1 50.5 27.7 46.9 32.7 C48.8 34.4 50.6 35.9 52.4 37.3 L58.8 40.3 C60.8 41.4 60.8 42.8 58.7 44.1 L53.3 47 C51 48.4 48 48.5 45.6 49.1 C40.9 50.2 37.6 53.7 37 58 C36.9 59 36 59.6 34.8 59.2 L12.4 51.4 C11 50.9 11.0 50.0 12 49.2 C17.5 45.1 17.7 38.8 14.6 32 C12.5 28.1 9.5 23.5 8.1 16.2 Z M14.4 13.6 C14.3 12.8 14.8 12.5 15.5 12.9 C23.2 17.1 29.6 24.4 32.1 32.6 L33.3 36.6 C33.5 37.5 34.0 38.2 34.9 38.6 L41.8 41.8 C42.5 42.1 42.3 42.7 41.6 42.7 L32.4 42.7 C30.1 42.7 28.6 41.9 26.8 40.0 C21.1 34.4 16.5 24.7 14.4 13.6 Z"/>
+ <linearGradient id="surface" x1="0" y1="0" x2=".88" y2="1" gradientUnits="objectBoundingBox">
+  <stop offset="0" stop-color="#333033"/>
+  <stop offset=".20" stop-color="#2a282a"/>
+  <stop offset=".60" stop-color="#222123"/>
+  <stop offset="1" stop-color="#19181a"/>
+ </linearGradient>
+ <linearGradient id="perimeter" x1="0" y1="0" x2=".83" y2="1" gradientUnits="objectBoundingBox">
+  <stop offset="0" stop-color="#615B60" stop-opacity=".56"/>
+  <stop offset=".28" stop-color="#454043" stop-opacity=".34"/>
+  <stop offset=".62" stop-color="#0d0c0e" stop-opacity=".34"/>
+  <stop offset="1" stop-color="#121114" stop-opacity=".58"/>
+ </linearGradient>
+ <linearGradient id="rose-glaze" x1=".07" y1="0" x2=".84" y2="1" gradientUnits="objectBoundingBox">
+  <stop offset="0" stop-color="#E76690"/>
+  <stop offset=".53" stop-color="#D64D78"/>
+  <stop offset="1" stop-color="#AF385C"/>
+ </linearGradient>
+ <linearGradient id="bevel-warmth" x1=".22" y1="0" x2=".68" y2="1" gradientUnits="objectBoundingBox">
+  <stop offset="0" stop-color="#A83B60"/>
+  <stop offset="1" stop-color="#792944"/>
+ </linearGradient>
+ <filter id="contact" x="-4" y="-4" width="72" height="72" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+  <feGaussianBlur in="SourceAlpha" stdDeviation=".61" result="soft"/>
+  <feOffset in="soft" dx=".47" dy=".87" result="moved"/>
+  <feFlood flood-color="#0b070c" flood-opacity="0.58" result="ink"/>
+  <feComposite in="ink" in2="moved" operator="in"/>
+ </filter>
+ <filter id="upper-bevel" x="-4" y="-4" width="72" height="72" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+  <feOffset in="SourceAlpha" dx=".36" dy=".51" result="inner"/>
+  <feComposite in="SourceAlpha" in2="inner" operator="out" result="rim"/>
+  <feGaussianBlur in="rim" stdDeviation=".16" result="diffused"/>
+  <feComposite in="diffused" in2="SourceAlpha" operator="in" result="clipped"/>
+  <feFlood flood-color="#ffd8d1" flood-opacity="0.43" result="rim-color"/>
+  <feComposite in="rim-color" in2="clipped" operator="in"/>
+ </filter>
+ <filter id="inner-shadow" x="-4" y="-4" width="72" height="72" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+  <feOffset in="SourceAlpha" dx="-.30" dy="-.49" result="inner"/>
+  <feComposite in="SourceAlpha" in2="inner" operator="out" result="rim"/>
+  <feGaussianBlur in="rim" stdDeviation=".15" result="diffused"/>
+  <feComposite in="diffused" in2="SourceAlpha" operator="in" result="clipped"/>
+  <feFlood flood-color="#380e21" flood-opacity=".23" result="ink"/>
+  <feComposite in="ink" in2="clipped" operator="in"/>
+ </filter>
+ </defs>
+  <rect width="64" height="64" rx="12.8" fill="url(#surface)"/>
+  <rect x=".29" y=".29" width="63.42" height="63.42" rx="12.51" fill="none" stroke="url(#perimeter)" stroke-width=".58"/>
+  <g filter="url(#contact)"><use href="#fennec-outline" xlink:href="#fennec-outline" transform="translate(8.96 8.96) scale(.72) translate(.35 -1.5)" fill="#000000"/></g>
+  <use href="#fennec-outline" xlink:href="#fennec-outline" transform="translate(8.96 8.96) scale(.72) translate(.35 -1.5) translate(.30 .59)" fill="url(#bevel-warmth)"/>
+  <use href="#fennec-outline" xlink:href="#fennec-outline" transform="translate(8.96 8.96) scale(.72) translate(.35 -1.5)" fill="url(#rose-glaze)"/>
+  <g filter="url(#inner-shadow)"><use href="#fennec-outline" xlink:href="#fennec-outline" transform="translate(8.96 8.96) scale(.72) translate(.35 -1.5)" fill="url(#rose-glaze)"/></g>
+  <g filter="url(#upper-bevel)"><use href="#fennec-outline" xlink:href="#fennec-outline" transform="translate(8.96 8.96) scale(.72) translate(.35 -1.5)" fill="url(#rose-glaze)"/></g>
+</svg>
