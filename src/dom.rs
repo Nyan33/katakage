@@ -1,4 +1,16 @@
-use std::collections::BTreeMap;
+//! The engine's owned document tree. html5ever handles static HTML tokenization and
+//! tree construction, not style, script execution, resource loading, layout or rendering.
+use html5ever::{
+    interface::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink},
+    tendril::{StrTendril, TendrilSink},
+    Attribute, ParseOpts, QualName,
+};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::{BTreeMap, HashSet},
+    rc::{Rc, Weak},
+};
 
 pub type Id = usize;
 #[derive(Debug, Clone)]
@@ -13,6 +25,7 @@ pub enum Kind {
 pub struct Node {
     pub kind: Kind,
     pub children: Vec<Id>,
+    pub parent: Option<Id>,
 }
 impl Node {
     pub fn tag(&self) -> &str {
@@ -32,179 +45,132 @@ impl Node {
 pub struct Document {
     pub nodes: Vec<Node>,
 }
-fn name(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'-' | b':' | b'_')
-}
-fn entities(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i + 1..];
-        let val = rest.find(';').filter(|&j| j <= 12).and_then(|j| {
-            let e = &rest[..j];
-            let ch = match e {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "nbsp" => '\u{a0}',
-                _ => {
-                    let n = if let Some(h) = e.strip_prefix("#x") {
-                        u32::from_str_radix(h, 16).ok()
-                    } else {
-                        e.strip_prefix('#')?.parse().ok()
-                    };
-                    char::from_u32(n?)?
-                }
-            };
-            Some((ch, j + 1))
-        });
-        if let Some((c, n)) = val {
-            out.push(c);
-            rest = &rest[n..]
-        } else {
-            out.push('&')
-        }
-    }
-    out.push_str(rest);
-    out
-}
 impl Document {
     pub fn parse(html: &str) -> Result<Self, String> {
         if html.len() > 2_000_000 {
             return Err("Fixture exceeds 2 MB".into());
         }
-        let mut d = Self {
-            nodes: vec![Node {
-                kind: Kind::Element {
+        let mut opts = ParseOpts::default();
+        opts.tree_builder.scripting_enabled = false;
+        html5ever::parse_document(Collect::new(), opts)
+            .one(html.strip_prefix('\u{feff}').unwrap_or(html))
+    }
+    pub fn text(&self, id: Id) -> String {
+        let mut stack = vec![id];
+        let mut text = String::new();
+        while let Some(i) = stack.pop() {
+            match &self.nodes[i].kind {
+                Kind::Text(s) => text.push_str(s),
+                _ => stack.extend(self.nodes[i].children.iter().copied().rev()),
+            }
+        }
+        text
+    }
+}
+
+type Handle = Rc<Raw>;
+struct Raw {
+    kind: RawKind,
+    parent: RefCell<Weak<Raw>>,
+    kids: RefCell<Vec<Handle>>,
+}
+enum RawKind {
+    Document,
+    Ignored,
+    Text(RefCell<StrTendril>),
+    El {
+        name: QualName,
+        attrs: RefCell<Vec<Attribute>>,
+        template: Option<Handle>,
+        integration_point: bool,
+    },
+}
+fn raw(kind: RawKind) -> Handle {
+    Rc::new(Raw {
+        kind,
+        parent: RefCell::new(Weak::new()),
+        kids: RefCell::new(vec![]),
+    })
+}
+fn detach(node: &Handle) {
+    if let Some(parent) = node.parent.take().upgrade() {
+        parent.kids.borrow_mut().retain(|n| !Rc::ptr_eq(n, node));
+    }
+}
+struct Collect {
+    doc: Handle,
+    // Keep an arena's worth of strong references until all child edges can be
+    // removed iteratively, including when a very deep fixture is rejected.
+    allocated: RefCell<Vec<Handle>>,
+}
+impl Collect {
+    fn new() -> Self {
+        let doc = raw(RawKind::Document);
+        Self {
+            allocated: RefCell::new(vec![doc.clone()]),
+            doc,
+        }
+    }
+    fn alloc(&self, kind: RawKind) -> Handle {
+        let n = raw(kind);
+        self.allocated.borrow_mut().push(n.clone());
+        n
+    }
+    fn insert(&self, parent: &Handle, before: Option<&Handle>, child: NodeOrText<Handle>) {
+        // Detach before borrowing 'kids'; the old parent can be 'parent' itself.
+        if let NodeOrText::AppendNode(n) = &child {
+            detach(n);
+        }
+        let mut kids = parent.kids.borrow_mut();
+        let pos = before
+            .and_then(|b| kids.iter().position(|n| Rc::ptr_eq(n, b)))
+            .unwrap_or(kids.len());
+        let next = match child {
+            NodeOrText::AppendNode(n) => n,
+            NodeOrText::AppendText(text) => {
+                if let Some(last) = pos.checked_sub(1).and_then(|i| kids.get(i)) {
+                    if let RawKind::Text(previous) = &last.kind {
+                        previous.borrow_mut().push_tendril(&text);
+                        return;
+                    }
+                }
+                self.alloc(RawKind::Text(RefCell::new(text)))
+            }
+        };
+        next.parent.replace(Rc::downgrade(parent));
+        kids.insert(pos, next);
+    }
+    fn finish_tree(&self) -> Result<Document, String> {
+        let mut d = Document { nodes: Vec::new() };
+        let mut queue = vec![(self.doc.clone(), None::<Id>, 0usize)];
+        while let Some((src, parent, depth)) = queue.pop() {
+            let kind = match &src.kind {
+                RawKind::Ignored => continue,
+                RawKind::Document => Kind::Element {
                     tag: "#document".into(),
                     attrs: BTreeMap::new(),
                 },
-                children: vec![],
-            }],
-        };
-        let mut parents = vec![0usize];
-        let mut i = 0;
-        let b = html.as_bytes();
-        while i < b.len() {
-            let parent = *parents.last().unwrap();
-            let kind = if b[i] != b'<'
-                || !b
-                    .get(i + 1)
-                    .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!' | b'?'))
-            {
-                let end = b[i + 1..]
-                    .iter()
-                    .position(|&c| c == b'<')
-                    .map_or(b.len(), |j| i + j + 1);
-                let text = entities(&html[i..end]);
-                i = end;
-                Kind::Text(text)
-            } else if html[i..].starts_with("<!--") {
-                i = html[i + 4..].find("-->").map_or(b.len(), |j| i + 4 + j + 3);
-                continue;
-            } else if matches!(b[i + 1], b'!' | b'?') {
-                i = html[i..].find('>').map_or(b.len(), |j| i + j + 1);
-                continue;
-            } else {
-                let close = b[i + 1] == b'/';
-                i += if close { 2 } else { 1 };
-                let n = i;
-                while i < b.len() && name(b[i]) {
-                    i += 1
-                }
-                let tag = html[n..i].to_ascii_lowercase();
-                let mut attrs = BTreeMap::new();
-                let mut self_close = false;
-                while i < b.len() {
-                    while i < b.len() && b[i].is_ascii_whitespace() {
-                        i += 1
-                    }
-                    if i >= b.len() {
-                        break;
-                    }
-                    if b[i] == b'>' {
-                        i += 1;
-                        break;
-                    }
-                    if b[i] == b'/' && b.get(i + 1) == Some(&b'>') {
-                        i += 2;
-                        self_close = true;
-                        break;
-                    }
-                    let a = i;
-                    while i < b.len() && name(b[i]) {
-                        i += 1
-                    }
-                    if a == i {
-                        i += 1;
+                RawKind::Text(t) => Kind::Text(t.borrow().to_string()),
+                RawKind::El { name, attrs, .. } => {
+                    // MathML/SVG are parsed for correct HTML boundary recovery,
+                    // but do not enter the current renderer's HTML-only DOM.
+                    if name.ns != html5ever::ns!(html) {
                         continue;
                     }
-                    let key = html[a..i].to_ascii_lowercase();
-                    let mut value = String::new();
-                    while i < b.len() && b[i].is_ascii_whitespace() {
-                        i += 1
+                    Kind::Element {
+                        tag: name.local.to_string(),
+                        attrs: attrs
+                            .borrow()
+                            .iter()
+                            .filter(|a| a.name.ns == html5ever::ns!())
+                            .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                            .collect(),
                     }
-                    if b.get(i) == Some(&b'=') {
-                        i += 1;
-                        while i < b.len() && b[i].is_ascii_whitespace() {
-                            i += 1
-                        }
-                        if let Some(&q) = b.get(i).filter(|q| matches!(q, b'\'' | b'"')) {
-                            i += 1;
-                            let start = i;
-                            while i < b.len() && b[i] != q {
-                                i += 1
-                            }
-                            value = entities(&html[start..i]);
-                            if i < b.len() {
-                                i += 1
-                            }
-                        } else {
-                            let start = i;
-                            while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
-                                i += 1
-                            }
-                            value = entities(&html[start..i])
-                        }
-                    }
-                    attrs.entry(key).or_insert(value);
                 }
-                if close {
-                    if let Some(p) = parents.iter().rposition(|&id| d.nodes[id].tag() == tag) {
-                        if p > 0 {
-                            parents.truncate(p)
-                        }
-                    }
-                    continue;
-                }
-                let void = matches!(
-                    tag.as_str(),
-                    "area"
-                        | "base"
-                        | "br"
-                        | "img"
-                        | "meta"
-                        | "link"
-                        | "input"
-                        | "hr"
-                        | "source"
-                        | "wbr"
-                        | "track"
-                        | "col"
-                        | "embed"
-                        | "param"
-                );
-                if !void && !self_close {
-                    if parents.len() >= 160 {
-                        return Err("Fixture nesting exceeds 160".into());
-                    }
-                    parents.push(d.nodes.len())
-                }
-                Kind::Element { tag, attrs }
             };
+            if depth > 160 {
+                return Err("Fixture nesting exceeds 160".into());
+            }
             let id = d.nodes.len();
             if id >= 50_000 {
                 return Err("Fixture exceeds node budget".into());
@@ -212,41 +178,173 @@ impl Document {
             d.nodes.push(Node {
                 kind,
                 children: vec![],
+                parent,
             });
-            d.nodes[parent].children.push(id)
+            if let Some(p) = parent {
+                d.nodes[p].children.push(id);
+            }
+            queue.extend(
+                src.kids
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .map(|n| (n.clone(), Some(id), depth + 1)),
+            );
         }
         Ok(d)
     }
-    pub fn text(&self, id: Id) -> String {
-        match &self.nodes[id].kind {
-            Kind::Text(s) => s.clone(),
-            _ => self.nodes[id]
-                .children
-                .iter()
-                .map(|&i| self.text(i))
-                .collect(),
+}
+impl Drop for Collect {
+    fn drop(&mut self) {
+        for node in self.allocated.get_mut() {
+            node.kids.borrow_mut().clear();
         }
     }
 }
+impl TreeSink for Collect {
+    type Handle = Handle;
+    type Output = Result<Document, String>;
+    type ElemName<'a>
+        = &'a QualName
+    where
+        Self: 'a;
+    fn finish(self) -> Self::Output {
+        self.finish_tree()
+    }
+    fn get_document(&self) -> Handle {
+        self.doc.clone()
+    }
+    fn parse_error(&self, _: Cow<'static, str>) {}
+    fn set_quirks_mode(&self, _: QuirksMode) {}
+    fn elem_name<'a>(&'a self, target: &'a Handle) -> &'a QualName {
+        match &target.kind {
+            RawKind::El { name, .. } => name,
+            _ => unreachable!("parser contract: element handle"),
+        }
+    }
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        self.alloc(RawKind::El {
+            name,
+            attrs: RefCell::new(attrs),
+            template: flags.template.then(|| self.alloc(RawKind::Document)),
+            integration_point: flags.mathml_annotation_xml_integration_point,
+        })
+    }
+    fn get_template_contents(&self, target: &Handle) -> Handle {
+        match &target.kind {
+            RawKind::El {
+                template: Some(c), ..
+            } => c.clone(),
+            _ => unreachable!("parser contract: template handle"),
+        }
+    }
+    fn is_mathml_annotation_xml_integration_point(&self, target: &Handle) -> bool {
+        matches!(
+            target.kind,
+            RawKind::El {
+                integration_point: true,
+                ..
+            }
+        )
+    }
+    fn create_comment(&self, _: StrTendril) -> Handle {
+        self.alloc(RawKind::Ignored)
+    }
+    fn create_pi(&self, _: StrTendril, _: StrTendril) -> Handle {
+        self.alloc(RawKind::Ignored)
+    }
+    fn same_node(&self, x: &Handle, y: &Handle) -> bool {
+        Rc::ptr_eq(x, y)
+    }
+    fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
+        self.insert(parent, None, child);
+    }
+    fn append_before_sibling(&self, sibling: &Handle, child: NodeOrText<Handle>) {
+        let parent = sibling.parent.borrow().upgrade();
+        if let Some(parent) = parent {
+            self.insert(&parent, Some(sibling), child);
+        }
+    }
+    fn append_based_on_parent_node(&self, el: &Handle, prev: &Handle, child: NodeOrText<Handle>) {
+        let parent = el.parent.borrow().upgrade();
+        if let Some(parent) = parent {
+            self.insert(&parent, Some(el), child);
+        } else {
+            self.append(prev, child);
+        }
+    }
+    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        if let RawKind::El { attrs: present, .. } = &target.kind {
+            let mut present = present.borrow_mut();
+            let mut seen: HashSet<_> = present.iter().map(|a| a.name.clone()).collect();
+            present.extend(attrs.into_iter().filter(|a| seen.insert(a.name.clone())));
+        }
+    }
+    fn remove_from_parent(&self, target: &Handle) {
+        detach(target);
+    }
+    fn reparent_children(&self, node: &Handle, dest: &Handle) {
+        let children = node.kids.take();
+        let mut list = dest.kids.borrow_mut();
+        for ch in children {
+            ch.parent.replace(Rc::downgrade(dest));
+            list.push(ch);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn nested_utf8() {
-        let d = Document::parse("<p title='a > b'>Été &amp; air <b>♥</b></p>尾").unwrap();
-        assert_eq!(d.text(0), "Été & air ♥尾");
-        assert_eq!(d.nodes[1].attr("title"), Some("a > b"));
-        assert_eq!(d.nodes[0].children.len(), 2);
+    fn node<'a>(d: &'a Document, t: &str) -> &'a Node {
+        d.nodes.iter().find(|n| n.tag() == t).unwrap()
     }
     #[test]
-    fn void_and_comments() {
-        let d = Document::parse("<!-- x -->a<br>b<img src=x>c").unwrap();
-        assert_eq!(d.text(0), "abc");
-        assert_eq!(d.nodes[0].children.len(), 5);
+    fn implied_structure_and_entities() {
+        let d = Document::parse("<p title='a > b'>Été &amp; air <b>♥</b></p>尾 &euro;").unwrap();
+        assert_eq!(d.text(0), "Été & air ♥尾 €");
+        assert_eq!(node(&d, "p").attr("title"), Some("a > b"));
+        assert_eq!(d.nodes[d.nodes[0].children[0]].tag(), "html");
+        assert_eq!(node(&d, "body").children.len(), 2);
+    }
+    #[test]
+    fn void_comments_and_raw_text() {
+        let d = Document::parse(
+            "<!-- x --><style>p::before{content:'<i>&amp;'}</style>a<br>b<img src=x>c",
+        )
+        .unwrap();
+        assert_eq!(node(&d, "body").children.len(), 5);
+        let style = node(&d, "style");
+        assert_eq!(d.text(style.children[0]), "p::before{content:'<i>&amp;'}");
     }
     #[test]
     fn literal_less() {
-        let d = Document::parse("3 < 4 and &#65;").unwrap();
-        assert_eq!(d.text(0), "3 < 4 and A");
+        assert_eq!(
+            Document::parse("3 < 4 and &#65;").unwrap().text(0),
+            "3 < 4 and A"
+        );
+    }
+    #[test]
+    fn automatic_paragraph_and_table_recovery() {
+        let d = Document::parse("<!doctype html><p>one<p>two<table>stray<tr><td>cell</table>tail")
+            .unwrap();
+        let body = node(&d, "body");
+        let kids = body
+            .children
+            .iter()
+            .map(|i| d.nodes[*i].tag())
+            .collect::<Vec<_>>();
+        assert_eq!(kids, ["p", "p", "", "table", ""]);
+        let tr = node(&d, "tr");
+        assert_eq!(d.nodes[tr.parent.unwrap()].tag(), "tbody");
+        let text = d.text(0);
+        assert_eq!(text, "onetwostraycelltail");
+    }
+    #[test]
+    fn template_not_rendered_and_depth_is_bounded() {
+        let d = Document::parse("<template>not visible</template><p>visible</p>").unwrap();
+        assert_eq!(d.text(0), "visible");
+        assert!(Document::parse(&"<div>".repeat(512)).is_err());
     }
 }

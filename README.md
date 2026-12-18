@@ -16,7 +16,8 @@ Install Rust with Cargo (pinned toolchain: 1.85.1). From the root of the checkou
 # Open the native framebuffer preview. The first build downloads locked window dependencies.
 cargo run --manifest-path preview/Cargo.toml --locked -- fixtures/index.html
 
-# Render without a window. The engine has no third-party Cargo dependencies.
+# Render without a window. Fetch pinned source once before offline builds.
+cargo fetch --locked
 cargo run --offline --locked -- fixtures/index.html --width 900 --height 620 --out frame.png
 cargo run --offline --locked -- fixtures/index.html --width 320 --height 620 --out narrow.png
 ```
@@ -31,7 +32,7 @@ Linux preview: X11 or XWayland (the X11 client libraries are required). The Rust
 
 | Stage | Implemented | Not implemented |
 | --- | --- | --- |
-| DOM | UTF-8 local input, element/text nodes, quoted/unquoted attributes, common/numeric entities, comments and fixture-level nesting | HTML5 tree-construction/recovery, script execution |
+| DOM | Owned DOM from the pinned html5ever static parser: proper document scaffolding, entity decoding, character normalization and tree recovery | Scripting, document encodings besides UTF-8, browser quirks rendering, SVG/MathML |
 | CSS | Embedded styles, inline style, simple tag/`.class`/`#id`/`*` selectors and comma lists; specificity, source order, `!important`, basic inheritance | Combinators, pseudo-classes, style sheets over the network, full CSSOM |
 | Layout | Block and inline flow, word wrapping and long-word breaks, simple padding/margins, shared line baselines, image sizing | Flex/grid, floats, margin collapsing, complete inline formatting |
 | Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, nearest-neighbour P3 pixmaps, PNG/PPM output | General image codecs, video, GPU, full Unicode shaping |
@@ -44,6 +45,7 @@ The core crate is platform-neutral. The small Rust `preview/` uses minifb only t
 ## Check
 
 ```sh
+cargo fetch --locked
 cargo test --locked --offline
 cargo build --locked --offline
 python3 tools/check_frames.py target/debug/katakage

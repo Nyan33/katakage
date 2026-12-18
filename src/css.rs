@@ -308,7 +308,10 @@ mod tests {
         let sheet = Sheet::parse(
             "#q{color:#000} .b{color:#abc !important}.b{color:nope !important}p{margin:8px}",
         );
-        let s = sheet.style(&d.nodes[1], &Style::default());
+        let s = sheet.style(
+            d.nodes.iter().find(|n| n.tag() == "p").unwrap(),
+            &Style::default(),
+        );
         assert_eq!(s.color, Color(170, 187, 204));
         assert_eq!(s.margin, 8);
     }
@@ -317,7 +320,12 @@ mod tests {
         let d = Document::parse("<a>link</a>").unwrap();
         let sheet = Sheet::parse("a{background:#000} a{background-color:#fff}");
         assert_eq!(
-            sheet.style(&d.nodes[1], &Style::default()).bg,
+            sheet
+                .style(
+                    d.nodes.iter().find(|n| n.tag() == "a").unwrap(),
+                    &Style::default()
+                )
+                .bg,
             Some(Color(255, 255, 255))
         );
     }
