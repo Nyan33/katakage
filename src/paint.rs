@@ -35,7 +35,7 @@ impl Scale {
         Self(q.min(4096.0 / f64::from(width.max(height))))
     }
     fn px(self, logical: i32) -> i32 {
-        (f64::from(logical) * self.0).round() as i32
+        (f64::from(logical) * self.0 + 0.5).floor() as i32
     }
     fn rect(self, r: Rect, scroll: i32) -> Rect {
         let x = self.px(r.x);
@@ -51,12 +51,42 @@ impl Scale {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollPaint {
+    Unchanged,
+    Reused { repainted_rows: usize },
+    Full,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RenderKey {
+    layout: u64,
+    width: i32,
+    height: i32,
+    canvas: Option<Color>,
+}
+impl RenderKey {
+    fn new(sc: &Scene) -> Self {
+        Self {
+            layout: sc.text_epoch,
+            width: sc.width,
+            height: sc.height,
+            canvas: sc.canvas,
+        }
+    }
+}
+
 pub struct Surface {
     pub width: usize,
     pub height: usize,
     pub bytes: Vec<u8>,
     logical_height: i32,
+    requested_scale: f32,
     scale: Scale,
+    key: RenderKey,
+    logical_scroll: i32,
+    overlay: bool,
+    clip_y0: i32,
+    clip_y1: i32,
 }
 impl Surface {
     pub fn render(sc: &Scene, height: i32, scroll: i32) -> Self {
@@ -82,10 +112,77 @@ impl Surface {
             height: h,
             bytes: vec![255; w * h * 3],
             logical_height,
+            requested_scale: device_scale,
             scale,
+            key: RenderKey::new(sc),
+            logical_scroll: scroll.clamp(0, (sc.height - logical_height).max(0)),
+            overlay: false,
+            clip_y0: 0,
+            clip_y1: h as i32,
         };
+        out.paint_region(sc, 0, h, indexed);
+        out
+    }
+    /// Repaint a clean frame after scrolling. When the phase of the physical
+    /// pixel grid is unchanged, overlapping rows are copied and only the
+    /// exposed strip is rasterized. A different layout, a painted overlay or a
+    /// fractional device-pixel step forces a clean repaint.
+    ///
+    /// Bytes are still externally readable; callers should not edit them if
+    /// they plan to reuse the frame for scrolling.
+    pub fn scroll_to(&mut self, sc: &Scene, scroll: i32) -> ScrollPaint {
+        let key = RenderKey::new(sc);
+        let w = self.scale.px(sc.width.clamp(1, 4096)).clamp(1, 4096) as usize;
+        let h = self.scale.px(self.logical_height).clamp(1, 4096) as usize;
+        if key != self.key || (self.width, self.height) != (w, h) || self.bytes.len() != w * h * 3 {
+            *self = Self::render_at_scale(sc, self.logical_height, scroll, self.requested_scale);
+            return ScrollPaint::Full;
+        }
+        let off = scroll.clamp(0, (sc.height - self.logical_height).max(0));
+        let shift = (f64::from(off) - f64::from(self.logical_scroll)) * self.scale.0;
+        if shift == 0. && !self.overlay {
+            return ScrollPaint::Unchanged;
+        }
+        self.logical_scroll = off;
+        if self.overlay || shift.fract() != 0. || shift.abs() >= self.height as f64 {
+            self.overlay = false;
+            self.paint_region(sc, 0, self.height, true);
+            return ScrollPaint::Full;
+        }
+        let rows = shift.abs() as usize;
+        let stride = self.width * 3;
+        let start = rows * stride;
+        if shift > 0. {
+            self.bytes.copy_within(start.., 0);
+            self.paint_region(sc, self.height - rows, self.height, true);
+        } else {
+            let end = (self.height - rows) * stride;
+            self.bytes.copy_within(..end, start);
+            self.paint_region(sc, 0, rows, true);
+        }
+        ScrollPaint::Reused {
+            repainted_rows: rows,
+        }
+    }
+    fn paint_region(&mut self, sc: &Scene, start: usize, end: usize, indexed: bool) {
+        let w = self.width;
+        let h = self.height;
+        let bpr = w * 3;
+        self.bytes[start * bpr..end * bpr].fill(255);
+        self.clip_y0 = start as i32;
+        self.clip_y1 = end as i32;
+        let scale = self.scale;
+        let off = self.logical_scroll;
+        let logical_height = self.logical_height;
+        let band0 = off
+            .saturating_add((start as f64 / scale.0).floor() as i32)
+            .saturating_sub(2)
+            .max(0);
+        let band1 = off
+            .saturating_add((end as f64 / scale.0).ceil() as i32)
+            .saturating_add(2);
         if let Some(c) = sc.canvas {
-            out.rect(
+            self.rect(
                 Rect {
                     x: 0,
                     y: 0,
@@ -95,10 +192,9 @@ impl Surface {
                 c,
             );
         }
-        let off = scroll.clamp(0, (sc.height - logical_height).max(0));
         let mut draw = |op: &Op| match op {
-            Op::Rect(r, c) => out.rect(scale.rect(*r, off), *c),
-            Op::Translucent(r, c, a) => out.rect_alpha(scale.rect(*r, off), *c, *a),
+            Op::Rect(r, c) => self.rect(scale.rect(*r, off), *c),
+            Op::Translucent(r, c, a) => self.rect_alpha(scale.rect(*r, off), *c, *a),
             Op::Frame {
                 rect,
                 fill,
@@ -108,7 +204,7 @@ impl Surface {
                 thickness,
                 radius,
             } => {
-                out.frame(
+                self.frame(
                     scale.rect(*rect, off),
                     *fill,
                     *stroke,
@@ -120,7 +216,7 @@ impl Surface {
             }
             Op::Image(r, img) => {
                 let r = scale.rect(*r, off);
-                for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
+                for y in r.y.max(start as i32)..(r.y + r.h).min(end as i32) {
                     for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
                         let pixel = ((y - r.y) as usize * img.height / r.h as usize) * img.width
                             + (x - r.x) as usize * img.width / r.w as usize;
@@ -128,10 +224,10 @@ impl Surface {
                         let dst = ((y as usize) * w + x as usize) * 3;
                         let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
                         if a == 255 {
-                            out.bytes[dst..dst + 3].copy_from_slice(src);
+                            self.bytes[dst..dst + 3].copy_from_slice(src);
                         } else if a != 0 {
                             for (k, &c) in src.iter().enumerate() {
-                                out.bytes[dst + k] = blend(c, out.bytes[dst + k], a);
+                                self.bytes[dst + k] = blend(c, self.bytes[dst + k], a);
                             }
                         }
                     }
@@ -152,7 +248,7 @@ impl Surface {
                 if font_fallback::requires_shape(text) {
                     let run = font_fallback::shape(text, device_font);
                     for placed in run.glyphs {
-                        out.paint_glyph(
+                        self.paint_glyph(
                             placed.glyph,
                             scale.px(rect.x) + placed.x,
                             base - placed.y,
@@ -164,7 +260,7 @@ impl Surface {
                 } else {
                     let mut x = rect.x;
                     for c in text.chars() {
-                        out.letter(
+                        self.letter(
                             c,
                             scale.px(x),
                             base,
@@ -176,7 +272,7 @@ impl Surface {
                     }
                 }
                 if style.underline {
-                    out.rect_alpha(
+                    self.rect_alpha(
                         scale.rect(
                             Rect {
                                 x: rect.x,
@@ -193,7 +289,7 @@ impl Surface {
             }
         };
         if let Some(bands) = sc.bands.as_ref().filter(|_| indexed) {
-            for index in bands.visible(off, logical_height) {
+            for index in bands.visible(band0, band1.saturating_sub(band0)) {
                 draw(&sc.ops[index]);
             }
         } else {
@@ -201,7 +297,8 @@ impl Surface {
                 draw(op);
             }
         }
-        out
+        self.clip_y0 = 0;
+        self.clip_y1 = h as i32;
     }
     /// Highlight find results from Scene::find at the current device scale.
     pub fn highlight(&mut self, matches: &[crate::TextMatch], document_height: i32, scroll: i32) {
@@ -236,10 +333,11 @@ impl Surface {
         color: [u8; 3],
         alpha: u32,
     ) {
+        self.overlay = true;
         let at = scroll.clamp(0, (document_height - self.logical_height).max(0));
         for logical in regions {
             let r = self.scale.rect(*logical, at);
-            for y in r.y.max(0)..(r.y + r.h).min(self.height as i32) {
+            for y in r.y.max(self.clip_y0)..(r.y + r.h).min(self.clip_y1) {
                 for x in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
                     let i = 3 * (y as usize * self.width + x as usize);
                     for (k, c) in color.into_iter().enumerate() {
@@ -264,8 +362,8 @@ impl Surface {
         let b = stroke.map_or(0, |_| thickness.clamp(0, half));
         let x0 = rect.x.max(0);
         let x1 = rect.x.saturating_add(rect.w).min(self.width as i32);
-        let y0 = rect.y.max(0);
-        let y1 = rect.y.saturating_add(rect.h).min(self.height as i32);
+        let y0 = rect.y.max(self.clip_y0);
+        let y1 = rect.y.saturating_add(rect.h).min(self.clip_y1);
         if x0 >= x1 || y0 >= y1 || (fill.is_none() && b == 0) {
             return;
         }
@@ -370,7 +468,7 @@ impl Surface {
         } else if alpha != 0 {
             let x0 = r.x.max(0);
             let x1 = r.x.saturating_add(r.w).min(self.width as i32);
-            for y in r.y.max(0)..r.y.saturating_add(r.h).min(self.height as i32) {
+            for y in r.y.max(self.clip_y0)..r.y.saturating_add(r.h).min(self.clip_y1) {
                 self.span_alpha(
                     y as usize * self.width * 3,
                     x0,
@@ -397,7 +495,7 @@ impl Surface {
         } else {
             0
         };
-        for y in rect.y.max(0)..(rect.y + rect.h).min(self.height as i32) {
+        for y in rect.y.max(0)..(rect.y + rect.h).min(self.clip_y1) {
             for x in rect.x.max(0)..(rect.x + rect.w).min(self.width as i32) {
                 let dx = x - rect.x;
                 let dy = y - rect.y;
@@ -435,8 +533,8 @@ impl Surface {
     fn rect(&mut self, r: Rect, c: Color) {
         let x0 = r.x.max(0);
         let x1 = r.x.saturating_add(r.w).min(self.width as i32);
-        let y0 = r.y.max(0);
-        let y1 = r.y.saturating_add(r.h).min(self.height as i32);
+        let y0 = r.y.max(self.clip_y0);
+        let y1 = r.y.saturating_add(r.h).min(self.clip_y1);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
@@ -463,7 +561,7 @@ impl Surface {
         let m = bitmap.metrics;
         let left = x + m.xmin;
         let top = baseline - m.ymin - m.height as i32;
-        for dy in top.max(0)..(top + m.height as i32).min(self.height as i32) {
+        for dy in top.max(self.clip_y0)..(top + m.height as i32).min(self.clip_y1) {
             for dx in left.max(0)..(left + m.width as i32).min(self.width as i32) {
                 let a = opacity(
                     u32::from(bitmap.mask[(dy - top) as usize * m.width + (dx - left) as usize]),
@@ -485,16 +583,19 @@ impl Surface {
             return;
         }
         let scale = size as f32 / 48.0;
-        let left = x as f32 + g.left as f32 * scale;
-        let top = base as f32 + g.top as f32 * scale;
-        for dy in (top.floor() as i32).max(0)
-            ..((top + g.h as f32 * scale).ceil() as i32).min(self.height as i32)
-        {
-            for dx in (left.floor() as i32).max(0)
-                ..((left + g.w as f32 * scale).ceil() as i32).min(self.width as i32)
-            {
-                let gx = (dx as f32 + 0.5 - left) / scale - 0.5;
-                let gy = (dy as f32 + 0.5 - top) / scale - 0.5;
+        // Position relative to the integer origin. Adding the screen-space
+        // origin before the subpixel calculation can round edge coverage
+        // differently after an exact integer row translation.
+        let left = g.left as f32 * scale;
+        let top = g.top as f32 * scale;
+        let x0 = x + left.floor() as i32;
+        let x1 = x + (left + g.w as f32 * scale).ceil() as i32;
+        let y0 = base + top.floor() as i32;
+        let y1 = base + (top + g.h as f32 * scale).ceil() as i32;
+        for dy in y0.max(self.clip_y0)..y1.min(self.clip_y1) {
+            for dx in x0.max(0)..x1.min(self.width as i32) {
+                let gx = ((dx - x) as f32 + 0.5 - left) / scale - 0.5;
+                let gy = ((dy - base) as f32 + 0.5 - top) / scale - 0.5;
                 let (ix, iy) = (gx.floor() as i32, gy.floor() as i32);
                 let (tx, ty) = (gx - ix as f32, gy - iy as f32);
                 let sample = |i: i32, j: i32| {

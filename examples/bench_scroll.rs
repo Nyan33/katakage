@@ -45,5 +45,40 @@ fn main() -> Result<(), String> {
             percentile(95)
         );
     }
+    println!("Sequential eight-CSS-pixel scroll steps on the same document:");
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let mut sample = [vec![], vec![]];
+        let mut reused = Surface::render_at_scale(&sc, 620, 0, scale);
+        for i in 1..n + 8 {
+            let at = i as i32 * 8;
+            for k in if i % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let start = Instant::now();
+                match k {
+                    0 => {
+                        black_box(Surface::render_at_scale(&sc, 620, at, scale));
+                    }
+                    _ => {
+                        assert!(matches!(
+                            reused.scroll_to(&sc, at),
+                            katakage::paint::ScrollPaint::Reused { .. }
+                        ));
+                        black_box(&reused);
+                    }
+                }
+                if i >= 8 {
+                    sample[k].push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+        for (k, v) in sample.iter_mut().enumerate() {
+            v.sort_by(f64::total_cmp);
+            let name = ["full", "strip"][k];
+            println!(
+                "{scale:.2}x {name} ({n} samples): p50 {:.3}ms p95 {:.3}ms",
+                v[(50 * n).div_ceil(100) - 1],
+                v[(95 * n).div_ceil(100) - 1]
+            );
+        }
+    }
     Ok(())
 }
