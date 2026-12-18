@@ -42,13 +42,47 @@ pub enum Display {
     Inline,
     None,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WhiteSpace {
+    #[default]
+    Normal,
+    NoWrap,
+    Pre,
+    PreWrap,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Leading {
+    #[default]
+    Normal,
+    Px(i32),
+    Unitless(i32),
+}
+impl Leading {
+    pub(crate) fn for_font(self, font: i32) -> i32 {
+        match self {
+            Self::Normal => font * 4 / 3,
+            Self::Px(px) => px,
+            Self::Unitless(m) => (font * m + 500) / 1000,
+        }
+        .max(font)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Style {
     pub display: Display,
     pub color: Color,
     pub bg: Option<Color>,
     pub font: i32,
-    pub leading: i32,
+    pub(crate) leading: Leading,
+    pub(crate) align: Align,
+    pub(crate) whitespace: WhiteSpace,
     pub(crate) box_model: BoxModel,
     pub underline: bool,
 }
@@ -59,7 +93,9 @@ impl Default for Style {
             color: Color(35, 34, 36),
             bg: None,
             font: 18,
-            leading: 0,
+            leading: Leading::Normal,
+            align: Align::Left,
+            whitespace: WhiteSpace::Normal,
             box_model: BoxModel::default(),
             underline: false,
         }
@@ -135,7 +171,7 @@ fn px(v: &str) -> Option<i32> {
         .ok()?;
     (0..=4096).contains(&x).then_some(x)
 }
-fn apply(s: &mut Style, key: &str, v: &str) -> bool {
+fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
     match key {
         "color" => {
             if let Some(c) = Color::parse(v) {
@@ -162,20 +198,43 @@ fn apply(s: &mut Style, key: &str, v: &str) -> bool {
             }
         }
         "font-size" => {
-            if let Some(n) = px(v) {
-                s.font = n.clamp(1, 128)
+            if let Some(n) = Length::parse(v) {
+                s.font = n.resolve(parent_font, parent_font).clamp(1, 128);
             } else {
                 return false;
             }
         }
         "line-height" => {
-            if v == "normal" {
-                s.leading = 0
-            } else if let Some(n) = px(v) {
-                s.leading = n
+            s.leading = if v == "normal" {
+                Leading::Normal
+            } else if let Some(p) = px(v) {
+                Leading::Px(p)
+            } else if let Some(q) = v
+                .parse::<f32>()
+                .ok()
+                .filter(|x| x.is_finite() && (0.0..=32.0).contains(x))
+            {
+                Leading::Unitless((q * 1000.0).round() as i32)
             } else {
                 return false;
-            }
+            };
+        }
+        "text-align" => {
+            s.align = match v {
+                "left" | "start" => Align::Left,
+                "center" => Align::Center,
+                "right" | "end" => Align::Right,
+                _ => return false,
+            };
+        }
+        "white-space" => {
+            s.whitespace = match v {
+                "normal" => WhiteSpace::Normal,
+                "nowrap" => WhiteSpace::NoWrap,
+                "pre" => WhiteSpace::Pre,
+                "pre-wrap" => WhiteSpace::PreWrap,
+                _ => return false,
+            };
         }
         "width" | "max-width" | "min-width" => {
             let val = if matches!(
@@ -312,14 +371,15 @@ impl Sheet {
             color: parent.color,
             font: parent.font,
             leading: parent.leading,
+            align: parent.align,
+            whitespace: parent.whitespace,
             underline: parent.underline,
             ..Default::default()
         };
         match n.tag() {
             "#document" | "html" | "body" | "section" | "article" | "aside" | "main" | "div"
-            | "p" | "header" | "footer" | "h1" | "h2" | "figure" | "ul" | "li" | "nav" => {
-                s.display = Display::Block
-            }
+            | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "pre" | "figure" | "ul" | "ol"
+            | "li" | "nav" | "blockquote" => s.display = Display::Block,
             "script" | "style" | "head" | "title" | "meta" | "link" | "template" => {
                 s.display = Display::None
             }
@@ -334,6 +394,7 @@ impl Sheet {
                 s.font = 26;
                 s.box_model.margin = [Margin::Length(Length::Px(6000)); 4]
             }
+            "pre" => s.whitespace = WhiteSpace::Pre,
             "p" => s.box_model.margin = [Margin::Length(Length::Px(6000)); 4],
             "a" => {
                 s.color = Color(124, 30, 74);
@@ -351,7 +412,9 @@ impl Sheet {
             } else {
                 d.key.as_str()
             };
-            if rank.get(key).map_or(true, |old| r >= *old) && apply(&mut s, key, &d.value) {
+            if rank.get(key).map_or(true, |old| r >= *old)
+                && apply(&mut s, key, &d.value, parent.font)
+            {
                 rank.insert(key.into(), r);
             }
         };

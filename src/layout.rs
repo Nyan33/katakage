@@ -1,5 +1,5 @@
 use crate::{
-    css::{Color, Display, Sheet, Style},
+    css::{Align, Color, Display, Sheet, Style, WhiteSpace},
     dom::{Document, Id, Kind},
     font,
     resource::{self, Image},
@@ -66,6 +66,7 @@ struct Flow {
     ascent: i32,
     descent: i32,
     space: bool,
+    align: Align,
 }
 impl Flow {
     fn new(left: i32, y: i32, width: i32) -> Self {
@@ -78,11 +79,18 @@ impl Flow {
             ascent: 0,
             descent: 0,
             space: false,
+            align: Align::Left,
         }
     }
     fn flush(&mut self, sc: &mut Scene) {
+        let remaining = (self.width - self.x).max(0);
+        let offset = match self.align {
+            Align::Left => 0,
+            Align::Center => remaining / 2,
+            Align::Right => remaining,
+        };
         for (x, i, link) in self.items.drain(..) {
-            let x = x + self.left;
+            let x = x + self.left + offset;
             let (op, r) = match i {
                 Item::Word(t, s) => {
                     let r = Rect {
@@ -125,12 +133,7 @@ impl Flow {
     fn add(&mut self, item: Item, link: Option<&str>, sc: &mut Scene) {
         let (w, a, d, space) = match &item {
             Item::Word(t, s) => {
-                let leading = (if s.leading > 0 {
-                    s.leading
-                } else {
-                    s.font * 4 / 3
-                })
-                .max(s.font);
+                let leading = s.leading.for_font(s.font);
                 (
                     font::measure(t, s.font),
                     s.font,
@@ -141,7 +144,11 @@ impl Flow {
             Item::Image(_, w, h) => (*w, *h, 0, 4),
         };
         let mut gap = if self.space && self.x > 0 { space } else { 0 };
-        if self.x > 0 && self.x + gap + w > self.width {
+        let wrap = match &item {
+            Item::Word(_, s) => matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap),
+            _ => true,
+        };
+        if wrap && self.x > 0 && self.x + gap + w > self.width {
             self.flush(sc);
             gap = 0
         }
@@ -156,7 +163,9 @@ impl Flow {
         if t.is_empty() {
             return;
         }
-        if font::measure(t, s.font) <= self.width {
+        if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
+            || font::measure(t, s.font) <= self.width
+        {
             self.add(Item::Word(t.into(), s.clone()), link, sc);
             return;
         }
@@ -180,6 +189,27 @@ impl Flow {
         }
     }
     fn text(&mut self, t: &str, s: &Style, link: Option<&str>, sc: &mut Scene) {
+        if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+            let expanded = t.replace('\t', "    ");
+            let mut rows = expanded.split('\n').peekable();
+            while let Some(row) = rows.next() {
+                if s.whitespace == WhiteSpace::Pre {
+                    self.word(row, s, link, sc);
+                } else {
+                    for run in row.split_inclusive(' ') {
+                        self.word(run, s, link, sc);
+                    }
+                }
+                if rows.peek().is_some() {
+                    if self.items.is_empty() {
+                        self.y += s.leading.for_font(s.font)
+                    } else {
+                        self.flush(sc)
+                    }
+                }
+            }
+            return;
+        }
         let mut start = 0;
         for (i, c) in t.char_indices() {
             if c.is_ascii_whitespace() {
@@ -284,6 +314,7 @@ impl Builder<'_> {
                 y + used.pad[0],
                 width - used.pad[3] - used.pad[1],
             );
+            b.align = s.align;
             for &child in &n.children {
                 self.node(child, &s, href, &mut b)
             }
