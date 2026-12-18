@@ -72,16 +72,14 @@ fn disclosure_snapshots_do_not_restore_into_other_roots_or_edited_pages() {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let dir = Temp(
-        std::env::temp_dir().join(format!(
+    let dir = Temp(std::env::temp_dir().join(format!(
             "katakage-disclosure-snapshot-{}-{:?}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        )),
-    );
+        )));
     let sub = dir.0.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     let page = sub.join("index.html");

@@ -382,7 +382,14 @@ impl Surface {
             self.bytes.copy_within(first..limit, next);
         }
     }
-    fn paint_glyph(&mut self, id: u16, x: i32, baseline: i32, size: i32, ink: Color) {
+    fn paint_glyph(
+        &mut self,
+        id: font_fallback::Glyph,
+        x: i32,
+        baseline: i32,
+        size: i32,
+        ink: Color,
+    ) {
         let bitmap = font_fallback::bitmap(id, size);
         let m = bitmap.metrics;
         let left = x + m.xmin;
