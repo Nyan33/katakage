@@ -102,6 +102,8 @@ export component ShellWindow inherits Window {
     in property <image> page-image;
     in property <[image]> corner-masks;
     in-out property <string> address <=> address-box.value; in-out property <string> query;
+    out property <float> page-origin-x:(page-frame.x+page-inner.x)/1px;
+    out property <float> page-origin-y:(page-frame.y+page-inner.y)/1px;
     out property <float> viewport-width: page-inner.width/1px;
     out property <float> viewport-height: page-inner.height/1px;
     out property <bool> address-focused: address-box.has-focus;
@@ -109,6 +111,8 @@ export component ShellWindow inherits Window {
     private property <length> rail: root.compact ? 56px : 244px;
     private property <length> nav-end: root.rail + (root.width < 535px ? 80px : 118px);
     callback resize-page;
+    out property <float> device-ratio: 1px / 1phx;
+    changed device-ratio => {root.resize-page();}
     changed viewport-width => {root.resize-page();}
     changed viewport-height => {root.resize-page();}
     callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);

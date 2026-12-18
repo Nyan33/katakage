@@ -58,14 +58,17 @@ impl FindBar {
         out.highlight(&self.hits, height, scroll);
         // Distinguish the active hit without making its glyphs harder to read.
         if let Some(hit) = self.hits.get(self.current) {
+            let scale = f64::from(out.device_scale());
+            let px = |n: i32| (f64::from(n) * scale).round() as i32;
             for r in &hit.bounds {
-                let row = r.y + r.h - 1 - scroll;
-                if row < 0 || row >= out.height as i32 {
-                    continue;
-                }
-                for x in r.x.max(0)..(r.x + r.w).min(out.width as i32) {
-                    let i = 3 * (row as usize * out.width as usize + x as usize);
-                    out.bytes[i..i + 3].copy_from_slice(&[153, 43, 82]);
+                for row in px(r.y + r.h - 1 - scroll)..px(r.y + r.h - scroll) {
+                    if row < 0 || row >= out.height as i32 {
+                        continue;
+                    }
+                    for x in px(r.x).max(0)..px(r.x + r.w).min(out.width as i32) {
+                        let i = 3 * (row as usize * out.width as usize + x as usize);
+                        out.bytes[i..i + 3].copy_from_slice(&[153, 43, 82]);
+                    }
                 }
             }
         }

@@ -35,16 +35,18 @@ impl PageFocus {
         let Some(target) = self.target(scene) else {
             return;
         };
+        let scale = f64::from(out.device_scale());
+        let px = |n: i32| (f64::from(n) * scale).round() as i32;
         let width = out.width as i32;
         let height = out.height as i32;
         let mut bands = vec![Vec::<(i32, i32)>::new(); out.height as usize + 2];
         for r in &target.rects {
-            let lo = (r.x - 2).max(0);
-            let hi = (r.x + r.w + 1).min(width - 1);
+            let lo = px(r.x - 2).max(0);
+            let hi = (px(r.x + r.w + 2) - 1).min(width - 1);
             if lo > hi {
                 continue;
             }
-            for y in (r.y - scroll - 1).max(0)..=(r.y + r.h - scroll).min(height - 1) {
+            for y in px(r.y - scroll - 1).max(0)..px(r.y + r.h - scroll + 1).min(height) {
                 bands[y as usize + 1].push((lo, hi));
             }
         }
@@ -54,7 +56,7 @@ impl PageFocus {
             let mut end = 0;
             for k in 0..band.len() {
                 let (lo, hi) = band[k];
-                if end > 0 && lo <= band[end - 1].1 + 5 {
+                if end > 0 && lo <= band[end - 1].1 + px(5) {
                     band[end - 1].1 = band[end - 1].1.max(hi);
                 } else {
                     band[end] = (lo, hi);

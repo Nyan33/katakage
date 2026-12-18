@@ -37,6 +37,8 @@ struct App {
     view: Option<View>,
     scene: Option<Scene>,
     size: (i32, i32),
+    paint_scale: f32,
+    corners_scale: f32,
     page_focus: pagefocus::PageFocus,
     icons: std::collections::VecDeque<(PathBuf, slint::Image)>,
     tab_context: Option<model::Id>,
@@ -69,6 +71,8 @@ impl App {
             view,
             scene: None,
             size: (0, 0),
+            paint_scale: 0.,
+            corners_scale: 0.,
             page_focus: Default::default(),
             icons: Default::default(),
             tab_context: None,
@@ -212,10 +216,18 @@ impl App {
             }
         }
     }
+    fn refresh_corner_dpi(&mut self) {
+        let Some(u) = self.ui.upgrade() else { return };
+        let dpi = u.window().scale_factor();
+        if self.corners_scale != dpi {
+            u.set_corner_masks(rows(frame::corners(dpi)));
+            self.corners_scale = dpi;
+        }
+    }
     fn sync_views(&mut self, reset_address: bool) {
         let Some(u) = self.ui.upgrade() else { return };
+        self.refresh_corner_dpi();
         let t = self.browser.active();
-        u.set_corner_masks(rows(frame::corners(u.window().scale_factor())));
         u.set_window_title(format!("{} | Katakage", t.title).into());
         u.set_workspace_title(self.browser.workspace().name.clone().into());
         u.set_container_title(
@@ -344,7 +356,9 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         let w = (u.get_viewport_width().round() as i32).clamp(1, 4096);
         let h = (u.get_viewport_height().round() as i32).clamp(1, 4096);
-        if (w, h) == self.size && !scroll_only && self.scene.is_some() {
+        let scale = u.window().scale_factor();
+        if (w, h) == self.size && self.paint_scale == scale && !scroll_only && self.scene.is_some()
+        {
             return;
         }
         if self.scene.is_none() || self.size.0 != w {
@@ -353,6 +367,7 @@ impl App {
             self.sync_find();
         }
         self.size = (w, h);
+        self.paint_scale = scale;
         let s = self.scene.as_ref().unwrap();
         let t = self.browser.active();
         let off = t
@@ -361,7 +376,7 @@ impl App {
             .unwrap_or(t.scroll)
             .clamp(0, (s.height - h).max(0));
         self.browser.active_mut().set_scroll(off);
-        let mut out = Surface::render(s, h, off);
+        let mut out = Surface::render_at_scale(s, h, off, scale);
         self.find.decorate(&mut out, s.height, off);
         self.page_focus.ring(s, &mut out, off);
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
@@ -707,6 +722,7 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
         Timer::single_shot(Duration::from_millis(12), move || {
             if let Some(s) = w.upgrade() {
                 let mut app = s.borrow_mut();
+                app.refresh_corner_dpi();
                 app.new_tab_art();
                 app.paint(false)
             }
@@ -722,6 +738,11 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--dpi-smoke")) {
+        return smoke::dpi(&PathBuf::from(
+            args.next().ok_or("--dpi-smoke needs an output folder")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-smoke")) {
         let out = PathBuf::from(

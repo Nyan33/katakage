@@ -644,3 +644,98 @@ pub fn document(out: &Path) -> Result<(), String> {
     println!("PASS document shell: Ctrl+F on a real fixture, two exact hits, ordinary Enter/previous/Escape, scroll to selection and back; two tabs, missing-file fallback, restore/F5, unchanged identity and private search state. Offscreen.");
     Ok(())
 }
+
+/// Change the actual platform scale event without changing the layout size. The desktop input
+/// pipeline stays in logical coordinates, while the article, corners and clock acquire new pixels.
+pub fn dpi(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("notes.html");
+    fs::write(&seed,"<title>Quiet notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Quiet notebook</h1><p>A study in graphite and ink.</p><p><a href='other.html'>Use this link</a></p>").map_err(|e|e.to_string())?;
+    fs::write(
+        tmp.path().join("other.html"),
+        "<title>Other note</title><h1>Other note</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(760., 520.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    let mut origin = None;
+    let mut logical_page = None;
+    for (tag, scale) in [("100", 1.0f32), ("125", 1.25), ("150", 1.5)] {
+        u.window().dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        u.window().set_size(LogicalSize::new(760., 520.));
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(20));
+        slint::platform::update_timers_and_animations();
+        scene(&off, &u, &app, out, &format!("document-{tag}.png"))?;
+        let (w, h) = app.borrow().size;
+        let sz = u.get_page_image().size();
+        expect(
+            (u.get_device_ratio() - scale).abs() < 0.01,
+            "toolkit physical ratio not updated",
+        )?;
+        expect(
+            sz.width == (w as f32 * scale).round() as u32
+                && sz.height == (h as f32 * scale).round() as u32,
+            "document has stale physical pixels",
+        )?;
+        expect(
+            u.get_corner_masks().row_data(0).unwrap().size().width == (12. * scale).round() as u32,
+            "matte has stale device scale",
+        )?;
+        expect(
+            *logical_page.get_or_insert((w, h)) == (w, h),
+            "logical document changed with DPI",
+        )?;
+        let r = app.borrow().scene.as_ref().unwrap().keyboard_links()[0].rects[0];
+        let xy = (r.x + r.w / 2, r.y + r.h / 2);
+        expect(
+            *origin.get_or_insert(xy) == xy,
+            "same rendered link changed its logical hit point",
+        )?;
+        click(&u, 400., 300.);
+        key(&u, Key::Tab.into());
+        expect(
+            app.borrow().page_focus.id.is_some(),
+            "Tab did not enter the link after scale change",
+        )?;
+        scene(&off, &u, &app, out, &format!("focus-{tag}.png"))?;
+        // Obtain the page position from its logical chrome offsets instead of guessing physical pixels.
+        click(
+            &u,
+            u.get_page_origin_x() + xy.0 as f32,
+            u.get_page_origin_y() + xy.1 as f32,
+        );
+        expect(
+            app.borrow().browser.active().title == "Other note",
+            "same logical point did not navigate",
+        )?;
+        app.borrow_mut().action("back")?;
+        app.borrow_mut().nav(model::NEW, false);
+        app.borrow_mut().art.audit_time = Some((23, 42));
+        app.borrow_mut().new_tab_art();
+        let cr = u.get_clock_image().size();
+        expect(
+            (cr.width as f32 - u.get_clock_width() * scale).abs() < 2.,
+            "clock resolution mismatch",
+        )?;
+        scene(&off, &u, &app, out, &format!("minimal-{tag}.png"))?;
+        app.borrow_mut().nav("notes.html", false);
+        println!(
+            "{tag}% logical article {w}x{h}; physical {}x{}; stable logical link ({},{})",
+            sz.width, sz.height, xy.0, xy.1
+        );
+    }
+    println!("PASS fractional DPI: platform scale events, physical article and matte, same logical pointer link, keyboard focus and real variable-clock render. Software display, not monitor hotplug.");
+    Ok(())
+}
