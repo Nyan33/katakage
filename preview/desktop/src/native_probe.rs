@@ -158,7 +158,9 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
                 let request=serde_json::json!({"pid":std::process::id(),"filename":selected,"dialog_title":"Open HTML in this workspace"});
                 let temp=out.join("request.writing");fs::write(&temp,serde_json::to_vec(&request).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
                 fs::rename(&temp,out.join("request.json")).map_err(|e|e.to_string())?;
-                smoke::chord(&u,if cfg!(target_os="macos"){Key::Meta}else{Key::Control},"o");
+                // Drive the same command as Menu → Open local document; the separate keyboard
+                // smoke covers Ctrl/Cmd+O. This test is intentionally about the actual OS modal.
+                u.invoke_action("choose-document".into());
                 return Ok(false);
             }
             let pending=app.borrow().pending_document.is_some();
