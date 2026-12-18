@@ -34,3 +34,27 @@ jobs:
           sudo apt-get -qq install xvfb xauth x11-utils libxtst6 python3-pil
           /usr/bin/python3 tools/check_window_x11.py preview/target/debug/katakage-preview target/debug/katakage /usr/bin/Xvfb
 
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt
+      - run: cargo fmt --manifest-path preview/desktop/Cargo.toml --all -- --check
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install xvfb xauth x11-utils libxtst6 libxkbcommon-x11-0 python3-pil fonts-dejavu-core
+          printf '%s\n' '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd"><fontconfig><dir>/usr/share/fonts/truetype/dejavu</dir><alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias></fontconfig>' > "$RUNNER_TEMP/katakage-fontconfig.xml"
+          printf '%s\n' "FONTCONFIG_FILE=$RUNNER_TEMP/katakage-fontconfig.xml" >> "$GITHUB_ENV"
+      - run: cargo fetch --manifest-path preview/desktop/Cargo.toml --locked
+      - run: cargo test --manifest-path preview/desktop/Cargo.toml --locked --offline
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --smoke out/shell
+      - if: runner.os == 'Linux'
+        run: /usr/bin/python3 preview/desktop/tests/native_x11.py preview/desktop/target/debug/katakage-desktop /usr/bin/Xvfb out/shell-native

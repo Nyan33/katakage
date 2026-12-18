@@ -2,7 +2,7 @@
 
 An independent browser engine, starting with a small local-document renderer in Rust. Open the field note, resize the window, and follow its link: Katakage parses the markup, resolves styles, breaks lines, paints the picture and maps the click to a second document. Neither Chromium, WebKit, Qt nor a system WebView is involved.
 
-**This is an early prototype for trusted fixtures, not a browser for the public web.** It does not open URLs, run scripts, load extensions or store accounts. The native preview is a test harness, not the finished Katakage interface.
+**This is an early prototype for trusted fixtures, not a browser for the public web.** It does not open URLs, run scripts, load extensions or store accounts. The native desktop preview is experimental. It opens local documents; it is not the finished Katakage interface.
 
 ![The Lightwell fixture drawn by Katakage at 900 pixels](docs/field-note-wide.png)
 
@@ -13,7 +13,10 @@ An independent browser engine, starting with a small local-document renderer in 
 Install Rust with Cargo (pinned toolchain: 1.85.1). From the root of the checkout:
 
 ```sh
-# Open the native framebuffer preview. The first build downloads locked window dependencies.
+# Open the first local desktop shell. The first build fetches pinned packages.
+cargo run --manifest-path preview/desktop/Cargo.toml --locked
+
+# Or open an engine-only framebuffer window.
 cargo run --manifest-path preview/Cargo.toml --locked -- fixtures/index.html
 
 # Render without a window. Fetch pinned source once before offline builds.
@@ -22,7 +25,7 @@ cargo run --offline --locked -- fixtures/index.html --width 900 --height 620 --o
 cargo run --offline --locked -- fixtures/index.html --width 320 --height 620 --out narrow.png
 ```
 
-Click **Read the field study**, press **Backspace** to return, or resize the window. Tab/Enter focuses and opens a link, Alt+Left/Right navigates history, Page Up/Down or the wheel scrolls, F5 reloads, Esc exits. Pass a different local HTML file on the same command line to try your own fixture. Only relative documents and resources below its directory are opened.
+In the desktop shell, type `index.html` to open the field note. See [desktop controls and checks](docs/shell.md). In the engine-only viewer, click **Read the field study**, press **Backspace** to return, or resize the window. Tab/Enter focuses and opens a link, Alt+Left/Right navigates history, Page Up/Down or the wheel scrolls, F5 reloads, Esc exits. Pass a different local HTML file on the same command line to try your own fixture. Only relative documents and resources below its directory are opened.
 
 For the headless tool, use `--height` and `--scroll` for slices of a document, and `--map links.tsv` for document-relative link rectangles. A `.ppm` output gives raw RGB; PNG uses stored DEFLATE blocks and is intentionally larger.
 
@@ -33,10 +36,10 @@ Linux preview: X11 or XWayland (the X11 client libraries are required). The Rust
 | Stage | Implemented | Not implemented |
 | --- | --- | --- |
 | DOM | Owned DOM from the pinned html5ever static parser: proper document scaffolding, entity decoding, character normalization and tree recovery | Scripting, document encodings besides UTF-8, browser quirks rendering, SVG/MathML |
-| CSS | Embedded styles, inline style, simple tag/`.class`/`#id`/`*` selectors and comma lists; specificity, source order, `!important`, basic inheritance | Combinators, pseudo-classes, style sheets over the network, full CSSOM |
-| Layout | Block and inline flow, word wrapping and long-word breaks, simple padding/margins, shared line baselines, image sizing | Flex/grid, floats, margin collapsing, complete inline formatting |
-| Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, nearest-neighbour P3 pixmaps, PNG/PPM output | General image codecs, video, GPU, full Unicode shaping |
-| Session | Hit testing, local links, back/forward/reload, per-document relative references | Origins, storage isolation, permissions, tabs/containers, sandbox, extensions |
+| CSS | Embedded styles, inline style, local sheets, simple/compound selectors with descendant and child relations, width media queries, specificity, source order, `!important`, basic inheritance | Combinators, pseudo-classes, style sheets over the network, full CSSOM |
+| Layout | Block and inline flow, word wrapping and long-word breaks, typed width/min/max, directional padding and margins, shared line baselines, aspect-preserving image sizing | Flex/grid, floats, margin collapsing, complete inline formatting |
+| Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, nearest-neighbour PNG/P3 input with alpha blending, PNG/PPM output | General image codecs, video, GPU, full Unicode shaping |
+| Session | Hit testing, local links and block fragments, back/forward/reload, per-document relative references | Origins, storage isolation, permissions, tabs/containers, sandbox, extensions |
 
 The fixed grayscale font atlas is derived from DejaVu Sans. Display text currently covers printable ASCII (unsupported characters show a fallback glyph); the parser itself keeps UTF-8. [Font attribution and permission](assets/FONT-LICENSE.txt). The included arcade illustration is original procedural art, reproducible with `python3 tools/make_fixture.py`.
 
