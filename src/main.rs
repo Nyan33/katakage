@@ -49,6 +49,11 @@ fn run() -> Result<(), String> {
     if !root.is_dir() || !page.starts_with(&root) {
         return Err("Document outside fixture root".into());
     }
+    if let Some(path) = &map {
+        if path.extension().and_then(|v| v.to_str()) != Some("tsv") {
+            return Err("Map extension must be .tsv".into());
+        }
+    }
     let d = Document::parse(&resource::text(&page, 2_000_000)?)?;
     let scene = layout::layout(&d, width, &root, &page);
     let image = Surface::render(&scene, height, scroll);
