@@ -3,32 +3,87 @@ use std::{
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
 };
+/// A user-selected local document location. No URL can widen the root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub fragment: Option<String>,
+}
 pub fn local(root: &Path, page: &Path, reference: &str) -> Result<PathBuf, String> {
-    let reference = reference.split('#').next().unwrap_or("");
-    if reference.is_empty() {
-        return Ok(page.to_owned());
+    Ok(location(root, page, reference)?.path)
+}
+fn percent_decode(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let code = bytes.get(i + 1..i + 3).ok_or("Malformed percent escape")?;
+            let s = std::str::from_utf8(code).map_err(|_| "Malformed percent escape")?;
+            out.push(u8::from_str_radix(s, 16).map_err(|_| "Malformed percent escape")?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
     }
-    if reference.contains([':', '?', '\\', '%']) || Path::new(reference).is_absolute() {
+    String::from_utf8(out).map_err(|_| "Malformed UTF-8 in reference".into())
+}
+pub fn location(root: &Path, page: &Path, reference: &str) -> Result<Location, String> {
+    let (path, frag) = reference
+        .split_once('#')
+        .map_or((reference, None), |(p, f)| (p, Some(f)));
+    let fragment = frag.map(percent_decode).transpose()?;
+    if fragment
+        .as_ref()
+        .is_some_and(|s| s.chars().any(|c| c.is_control()))
+    {
+        return Err("Invalid document fragment".into());
+    }
+    if path.contains([':', '?', '\\']) || Path::new(path).is_absolute() {
         return Err("Only relative local references are supported".into());
     }
-    if Path::new(reference).components().any(|c| {
-        !matches!(
-            c,
-            Component::Normal(_) | Component::CurDir | Component::ParentDir
-        )
-    }) {
+    let mut relative = PathBuf::new();
+    for encoded in path.split('/').filter(|s| !s.is_empty()) {
+        let d = percent_decode(encoded)?;
+        if d.contains(['/', '\\', ':', '?', '%'])
+            || d.chars().any(|c| c.is_control())
+            || ((d == "." || d == "..") && d != encoded)
+        {
+            return Err("Invalid local reference".into());
+        }
+        relative.push(d);
+    }
+    if relative.is_absolute()
+        || relative.components().any(|c| {
+            !matches!(
+                c,
+                Component::Normal(_) | Component::CurDir | Component::ParentDir
+            )
+        })
+    {
         return Err("Invalid local reference".into());
     }
-    let resolved = page
-        .parent()
-        .ok_or("Missing document directory")?
-        .join(reference)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
+    let file = if path.is_empty() {
+        page.to_owned()
+    } else {
+        page.parent()
+            .ok_or("Missing document directory")?
+            .join(relative)
+    };
+    let resolved = file.canonicalize().map_err(|e| e.to_string())?;
     if !resolved.starts_with(root) || !resolved.is_file() {
         return Err("Resource outside fixture directory".into());
     }
-    Ok(resolved)
+    Ok(Location {
+        path: resolved,
+        fragment,
+    })
+}
+pub fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("htm") || v.eq_ignore_ascii_case("html"))
 }
 pub fn text(path: &Path, limit: u64) -> Result<String, String> {
     String::from_utf8(bytes(path, limit)?).map_err(|e| e.to_string())

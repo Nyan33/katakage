@@ -35,9 +35,16 @@ pub struct Scene {
     pub height: i32,
     pub ops: Vec<Op>,
     pub links: Vec<(Rect, String)>,
+    anchors: HashMap<String, i32>,
     pub warnings: Vec<String>,
 }
 impl Scene {
+    pub fn anchor(&self, fragment: &str) -> Option<i32> {
+        if fragment.is_empty() || fragment.eq_ignore_ascii_case("top") {
+            return Some(0);
+        }
+        self.anchors.get(fragment).copied()
+    }
     pub fn hit(&self, x: i32, y: i32) -> Option<&str> {
         self.links
             .iter()
@@ -260,6 +267,9 @@ impl Builder<'_> {
             let p = s.padding.min((width - 1) / 2);
             let x = f.left + m;
             let y = f.y + m;
+            if let Some(anchor) = n.attr("id").filter(|s| !s.is_empty()) {
+                self.sc.anchors.entry(anchor.to_string()).or_insert(y);
+            }
             let ix = self.sc.ops.len();
             if let Some(c) = s.bg {
                 self.sc.ops.push(Op::Rect(
@@ -303,6 +313,7 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
             height: 0,
             ops: vec![],
             links: vec![],
+            anchors: HashMap::new(),
             warnings,
         },
         root,

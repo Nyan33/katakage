@@ -16,10 +16,7 @@ fn run() -> Result<(), String> {
     let page = PathBuf::from(first)
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    if !matches!(
-        page.extension().and_then(|e| e.to_str()),
-        Some("htm" | "html")
-    ) {
+    if !resource::is_html(&page) {
         return Err("Expected a local .html or .htm file".into());
     }
     let mut root = page.parent().ok_or("Missing directory")?.to_owned();
@@ -73,7 +70,7 @@ fn run() -> Result<(), String> {
                 continue;
             }
             if let Ok(p) = resource::local(&root, &page, href) {
-                if !matches!(p.extension().and_then(|e| e.to_str()), Some("htm" | "html")) {
+                if !resource::is_html(&p) {
                     continue;
                 }
                 if let Ok(p) = p.strip_prefix(&root) {
