@@ -1,5 +1,5 @@
 //! A framebuffer viewer for the engine, not the finished browser chrome.
-use katakage::{paint::Surface, view::View};
+use katakage::{layout::PageAction, paint::Surface, view::View};
 use minifb::{CursorStyle, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::path::PathBuf;
 fn run() -> Result<(), String> {
@@ -26,11 +26,12 @@ fn run() -> Result<(), String> {
     let mut previous_left = false;
     let mut redraw = true;
     let mut navigate = false;
+    let mut reflow = false;
     let mut selected = None;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let raw = window.get_size();
         let size_next = (raw.0.clamp(1, 4096), raw.1.clamp(1, 4096));
-        if size_next != size || navigate {
+        if size_next != size || navigate || reflow {
             size = size_next;
             sc = view.layout(size.0 as i32);
             redraw = true;
@@ -39,6 +40,7 @@ fn run() -> Result<(), String> {
                 selected = None;
             }
             navigate = false;
+            reflow = false;
             window.set_title(&format!("{} | Katakage", view.page.title));
         }
         let was = scroll;
@@ -55,7 +57,7 @@ fn run() -> Result<(), String> {
         redraw |= scroll != was;
         let hover = window
             .get_mouse_pos(MouseMode::Discard)
-            .and_then(|(x, y)| sc.hit(x as i32, y as i32 + scroll));
+            .and_then(|(x, y)| sc.action_at(x as i32, y as i32 + scroll));
         window.set_cursor_style(if hover.is_some() {
             CursorStyle::OpenHand
         } else {
@@ -63,7 +65,7 @@ fn run() -> Result<(), String> {
         });
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let left = window.get_mouse_down(MouseButton::Left);
-        let links = sc.keyboard_links();
+        let links = sc.keyboard_actions();
         if !links.is_empty() && window.is_key_pressed(Key::Tab, KeyRepeat::No) {
             let reverse = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
             let current = selected.and_then(|id| links.iter().position(|link| link.id == id));
@@ -83,13 +85,17 @@ fn run() -> Result<(), String> {
         }
         let selected_link = selected.and_then(|id| links.iter().find(|link| link.id == id));
         let key_link = if window.is_key_pressed(Key::Enter, KeyRepeat::No) {
-            selected_link.map(|link| link.href.as_str())
+            selected_link.map(|link| link.action)
         } else {
             None
         };
         let clicked = if left && !previous_left { hover } else { None };
         previous_left = left;
-        let action = if let Some(link) = clicked.or(key_link) {
+        let input = clicked.or(key_link);
+        let action = if let Some(PageAction::Disclosure(d)) = input {
+            reflow = view.toggle_disclosure(d).is_ok();
+            None
+        } else if let Some(PageAction::Link(link)) = input {
             Some(view.follow(link).map(|_| true))
         } else if window.is_key_pressed(Key::Backspace, KeyRepeat::No)
             || (alt && window.is_key_pressed(Key::Left, KeyRepeat::No))
@@ -117,7 +123,7 @@ fn run() -> Result<(), String> {
                     .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])),
             );
             if let Some(link) = selected_link {
-                for r in &link.rects {
+                for r in link.rects {
                     let y = r.y + r.h - 1 - scroll;
                     if (0..size.1 as i32).contains(&y) {
                         let row = y as usize * size.0;

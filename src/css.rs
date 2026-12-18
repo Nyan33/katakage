@@ -615,8 +615,8 @@ impl Sheet {
         };
         match n.tag() {
             "#document" | "html" | "body" | "section" | "article" | "aside" | "main" | "div"
-            | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "pre" | "figure" | "ul" | "ol"
-            | "li" | "nav" | "blockquote" => s.display = Display::Block,
+            | "details" | "summary" | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "pre"
+            | "figure" | "ul" | "ol" | "li" | "nav" | "blockquote" => s.display = Display::Block,
             "table" => s.display = Display::Table,
             "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" => {
                 s.display = Display::Block

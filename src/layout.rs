@@ -53,6 +53,30 @@ pub struct LinkTarget {
     pub href: String,
     pub rects: Vec<Rect>,
 }
+/// A local document control; the opaque key rejects use on another page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisclosureKey {
+    pub(crate) page: u64,
+    pub(crate) node: Id,
+}
+#[derive(Clone, Debug)]
+pub struct Disclosure {
+    pub key: DisclosureKey,
+    pub rect: Rect,
+    pub label: String,
+    pub open: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAction<'a> {
+    Link(&'a str),
+    Disclosure(DisclosureKey),
+}
+#[derive(Clone, Copy, Debug)]
+pub struct FocusAction<'a> {
+    pub id: Id,
+    pub rects: &'a [Rect],
+    pub action: PageAction<'a>,
+}
 #[derive(Debug)]
 pub struct Scene {
     pub canvas: Option<Color>,
@@ -67,9 +91,42 @@ pub struct Scene {
     anchors: HashMap<String, i32>,
     link_id_to_index: HashMap<Id, usize>,
     keyboard_links: Vec<LinkTarget>,
+    disclosures: Vec<Disclosure>,
     pub warnings: Vec<String>,
 }
 impl Scene {
+    pub fn disclosures(&self) -> &[Disclosure] {
+        &self.disclosures
+    }
+    /// Reading-order targets for the document's supported controls only.
+    pub fn keyboard_actions(&self) -> Vec<FocusAction<'_>> {
+        let mut v = self
+            .keyboard_links
+            .iter()
+            .map(|link| FocusAction {
+                id: link.id,
+                rects: &link.rects,
+                action: PageAction::Link(&link.href),
+            })
+            .chain(self.disclosures.iter().map(|d| FocusAction {
+                id: d.key.node,
+                rects: std::slice::from_ref(&d.rect),
+                action: PageAction::Disclosure(d.key),
+            }))
+            .collect::<Vec<_>>();
+        v.sort_by_key(|t| t.id);
+        v
+    }
+    /// Follow an authored link before treating its enclosing summary as a toggle.
+    pub fn action_at(&self, x: i32, document_y: i32) -> Option<PageAction<'_>> {
+        self.hit(x, document_y).map(PageAction::Link).or_else(|| {
+            self.disclosures
+                .iter()
+                .rev()
+                .find(|d| d.rect.contains(x, document_y))
+                .map(|d| PageAction::Disclosure(d.key))
+        })
+    }
     /// Nearest visible text caret for document-space coordinates.
     pub fn text_position(&self, x: i32, document_y: i32) -> Option<crate::TextPoint> {
         text_selection::point(self, x, document_y)
@@ -381,6 +438,8 @@ struct Builder<'a> {
     sheet: Sheet,
     sc: Scene,
     assets: &'a Assets,
+    page: u64,
+    open: &'a HashMap<Id, bool>,
 }
 impl Builder<'_> {
     fn node(&mut self, id: Id, ps: &Style, link: Option<(Id, &str)>, f: &mut Flow) {
@@ -405,6 +464,12 @@ impl Builder<'_> {
         }
         if s.display == Display::None {
             return;
+        }
+        let details = n.tag() == "details";
+        // Closed/open semantics must not disappear if author CSS changes display.
+        // This subset lays out the actual disclosure as a block.
+        if details {
+            s.display = Display::Block;
         }
         let href = if n.tag() == "a" {
             n.attr("href").map(|href| (id, href)).or(link)
@@ -503,6 +568,8 @@ impl Builder<'_> {
                 self.grid_children(id, &s, href, &mut b);
             } else if s.display == Display::Table {
                 self.table_children(id, &s, href, &mut b);
+            } else if n.tag() == "details" {
+                self.disclosure_children(id, &s, href, &mut b);
             } else if matches!(n.tag(), "ul" | "ol") {
                 self.list_children(id, &s, href, &mut b);
             } else {
@@ -526,6 +593,113 @@ impl Builder<'_> {
         } else {
             for &child in &n.children {
                 self.node(child, &s, href, f)
+            }
+        }
+    }
+    fn disclosure_children(
+        &mut self,
+        id: Id,
+        style: &Style,
+        link: Option<(Id, &str)>,
+        flow: &mut Flow,
+    ) {
+        let n = &self.d.nodes[id];
+        let open = self
+            .open
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| n.attr("open").is_some());
+        let title = n
+            .children
+            .iter()
+            .copied()
+            .find(|&c| self.d.nodes[c].tag() == "summary");
+        let text_style =
+            title.map_or_else(|| style.clone(), |t| self.sheet.style(self.d, t, style));
+        if text_style.display != Display::None {
+            let at = flow.y;
+            let inset = (text_style.font + 8).min(flow.width.saturating_sub(1));
+            let rtl = style.dir == Direction::Rtl;
+            let left = if rtl { flow.left } else { flow.left + inset };
+            let mut line = Flow::new(left, at, flow.width - inset, title.unwrap_or(id));
+            line.align = style.align;
+            line.dir = style.dir;
+            let start = self.sc.text_fragments.len();
+            if let Some(summary) = title {
+                self.node(summary, style, link, &mut line);
+            } else {
+                line.text("Details", &text_style, link, &mut self.sc);
+            }
+            line.flush(&mut self.sc);
+            flow.y = line
+                .y
+                .max(at + text_style.leading.for_font(text_style.font));
+            let mut label = String::new();
+            for f in &self.sc.text_fragments[start..] {
+                let Op::Text { text, .. } = &self.sc.ops[f.op] else {
+                    continue;
+                };
+                if !label.is_empty() && f.join != Join::Tight {
+                    label.push(' ');
+                }
+                label.push_str(text);
+                if label.len() >= 256 {
+                    break;
+                }
+            }
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            let label = if label.is_empty() {
+                "Details".into()
+            } else {
+                label.chars().take(128).collect()
+            };
+            self.sc.disclosures.push(Disclosure {
+                key: DisclosureKey {
+                    page: self.page,
+                    node: id,
+                },
+                rect: Rect {
+                    x: flow.left,
+                    y: at,
+                    w: flow.width,
+                    h: flow.y - at,
+                },
+                label,
+                open,
+            });
+            let marker = if open {
+                "▾"
+            } else if rtl {
+                "◂"
+            } else {
+                "▸"
+            };
+            let w = font::measure(marker, text_style.font);
+            if w <= inset {
+                let baseline = at + text_style.font;
+                let x = if rtl {
+                    flow.left + flow.width - w - 3
+                } else {
+                    flow.left + 3
+                };
+                self.sc.ops.push(Op::Text {
+                    rect: Rect {
+                        x,
+                        y: at,
+                        w,
+                        h: text_style.font,
+                    },
+                    baseline,
+                    text: marker.into(),
+                    style: text_style,
+                });
+            }
+        }
+        if open {
+            for &child in &n.children {
+                if Some(child) != title {
+                    self.node(child, style, link, flow);
+                }
             }
         }
     }
@@ -828,9 +1002,15 @@ impl Builder<'_> {
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
     let assets = Assets::new(root, page);
-    layout_cached(d, width, &assets)
+    layout_cached(d, width, &assets, 0, &HashMap::new())
 }
-pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene {
+pub(crate) fn layout_cached(
+    d: &Document,
+    width: i32,
+    assets: &Assets,
+    page: u64,
+    open: &HashMap<Id, bool>,
+) -> Scene {
     let width = width.clamp(1, 4096);
     let (sheet, warnings) = Sheet::document(d, assets, width);
     let mut b = Builder {
@@ -849,9 +1029,12 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
             anchors: HashMap::new(),
             link_id_to_index: HashMap::new(),
             keyboard_links: vec![],
+            disclosures: vec![],
             warnings,
         },
         assets,
+        page,
+        open,
     };
     let mut flow = Flow::new(0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);

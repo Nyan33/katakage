@@ -2,10 +2,13 @@
 use crate::{
     assets_cache::Assets,
     dom::Document,
-    layout::{layout_cached, Scene},
+    layout::{layout_cached, DisclosureKey, Scene},
     resource::{self, Location},
 };
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 mod page_icon;
 pub use page_icon::PageIcon;
@@ -14,6 +17,8 @@ pub struct Page {
     pub path: PathBuf,
     pub title: String,
     icon: Option<PageIcon>,
+    instance: u64,
+    disclosures: HashMap<usize, bool>,
     document: Document,
     assets: Assets,
 }
@@ -46,6 +51,8 @@ impl Page {
             path,
             title,
             icon,
+            instance: crate::text_selection::epoch(),
+            disclosures: HashMap::new(),
             document: doc,
             assets,
         })
@@ -93,7 +100,33 @@ impl View {
         &self.current
     }
     pub fn layout(&self, width: i32) -> Scene {
-        layout_cached(&self.page.document, width, &self.page.assets)
+        layout_cached(
+            &self.page.document,
+            width,
+            &self.page.assets,
+            self.page.instance,
+            &self.page.disclosures,
+        )
+    }
+    /// Toggle a disclosure in this one local page. No script, navigation or I/O.
+    pub fn toggle_disclosure(&mut self, key: DisclosureKey) -> Result<bool, String> {
+        if key.page != self.page.instance {
+            return Err("Disclosure belongs to another page instance".into());
+        }
+        let node = self
+            .page
+            .document
+            .nodes
+            .get(key.node)
+            .filter(|n| n.tag() == "details")
+            .ok_or("Unknown disclosure")?;
+        let on = self
+            .page
+            .disclosures
+            .entry(key.node)
+            .or_insert_with(|| node.attr("open").is_some());
+        *on = !*on;
+        Ok(*on)
     }
     fn visit(&mut self, mut next: Location) -> Result<Location, String> {
         // A fragment change does not reread or reparse the current document.
