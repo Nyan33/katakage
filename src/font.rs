@@ -38,8 +38,17 @@ pub fn glyph(c: char) -> &'static Glyph {
     &atlas()[(n - 32) as usize]
 }
 pub fn advance(c: char, size: i32) -> i32 {
-    ((glyph(c).advance * size + 1536) / 3072).max(1)
+    if !c.is_ascii() && c != '\u{a0}' {
+        let mut data = [0; 4];
+        crate::font_fallback::shape(c.encode_utf8(&mut data), size).width
+    } else {
+        ((glyph(c).advance * size + 1536) / 3072).max(1)
+    }
 }
 pub fn measure(s: &str, size: i32) -> i32 {
-    s.chars().map(|c| advance(c, size)).sum()
+    if crate::font_fallback::requires_shape(s) {
+        crate::font_fallback::shape(s, size).width
+    } else {
+        s.chars().map(|c| advance(c, size)).sum()
+    }
 }

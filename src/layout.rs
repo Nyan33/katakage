@@ -5,6 +5,7 @@ use crate::{
     resource::{self, Image},
 };
 use std::{collections::HashMap, path::Path, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
@@ -174,14 +175,14 @@ impl Flow {
         }
         let mut part = String::new();
         let mut width = 0;
-        for c in t.chars() {
-            let adv = font::advance(c, s.font);
+        for cluster in t.graphemes(true) {
+            let adv = font::measure(cluster, s.font);
             if width + adv > self.width && !part.is_empty() {
                 self.add(Item::Word(std::mem::take(&mut part), s.clone()), link, sc);
                 self.flush(sc);
                 width = 0
             }
-            part.push(c);
+            part.push_str(cluster);
             width += adv
         }
         if !part.is_empty() {

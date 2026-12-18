@@ -2,9 +2,12 @@
 name = "katakage"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.85"
 publish = false
 description = "Independent local document rendering experiment"
 [dependencies]
 html5ever = "=0.35.0"
 png = "=0.17.16"
+fontdue = "=0.9.3"
+rustybuzz = "=0.20.1"
+unicode-segmentation = "=1.14.0"

@@ -1,6 +1,6 @@
 use crate::{
     css::Color,
-    font,
+    font, font_fallback,
     layout::{Op, Rect, Scene},
 };
 fn blend(fg: u8, bg: u8, alpha: u32) -> u8 {
@@ -65,10 +65,23 @@ impl Surface {
                     if base + style.font < 0 || base - style.font > h as i32 {
                         continue;
                     }
-                    let mut x = rect.x;
-                    for c in text.chars() {
-                        out.letter(c, x, base, style.font, style.color);
-                        x += font::advance(c, style.font)
+                    if font_fallback::requires_shape(text) {
+                        let run = font_fallback::shape(text, style.font);
+                        for placed in run.glyphs {
+                            out.paint_glyph(
+                                placed.glyph,
+                                rect.x + placed.x,
+                                base - placed.y,
+                                style.font,
+                                style.color,
+                            );
+                        }
+                    } else {
+                        let mut x = rect.x;
+                        for c in text.chars() {
+                            out.letter(c, x, base, style.font, style.color);
+                            x += font::advance(c, style.font)
+                        }
                     }
                     if style.underline {
                         out.rect(
@@ -91,6 +104,25 @@ impl Surface {
             for x in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
                 let i = (y as usize * self.width + x as usize) * 3;
                 self.bytes[i..i + 3].copy_from_slice(&[c.0, c.1, c.2]);
+            }
+        }
+    }
+    fn paint_glyph(&mut self, id: u16, x: i32, baseline: i32, size: i32, ink: Color) {
+        let bitmap = font_fallback::bitmap(id, size);
+        let m = bitmap.metrics;
+        let left = x + m.xmin;
+        let top = baseline - m.ymin - m.height as i32;
+        for dy in top.max(0)..(top + m.height as i32).min(self.height as i32) {
+            for dx in left.max(0)..(left + m.width as i32).min(self.width as i32) {
+                let a =
+                    u32::from(bitmap.mask[(dy - top) as usize * m.width + (dx - left) as usize]);
+                if a == 0 {
+                    continue;
+                }
+                let i = (dy as usize * self.width + dx as usize) * 3;
+                for (k, c) in [ink.0, ink.1, ink.2].iter().copied().enumerate() {
+                    self.bytes[i + k] = blend(c, self.bytes[i + k], a);
+                }
             }
         }
     }
