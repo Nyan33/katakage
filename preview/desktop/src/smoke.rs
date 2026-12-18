@@ -10,7 +10,20 @@ use slint::{
 };
 use std::fs;
 struct Offscreen(Rc<MinimalSoftwareWindow>);
+thread_local! { static TEST_CLIP:RefCell<Option<String>>=const{RefCell::new(None)}; }
 impl Platform for Offscreen {
+    fn set_clipboard_text(&self, text: &str, which: slint::platform::Clipboard) {
+        if matches!(which, slint::platform::Clipboard::DefaultClipboard) {
+            TEST_CLIP.with(|c| *c.borrow_mut() = Some(text.to_owned()));
+        }
+    }
+    fn clipboard_text(&self, which: slint::platform::Clipboard) -> Option<String> {
+        match which {
+            slint::platform::Clipboard::DefaultClipboard => TEST_CLIP.with(|c| c.borrow().clone()),
+            _ => None,
+        }
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
     }
@@ -737,5 +750,116 @@ pub fn dpi(out: &Path) -> Result<(), String> {
         );
     }
     println!("PASS fractional DPI: platform scale events, physical article and matte, same logical pointer link, keyboard focus and real variable-clock render. Software display, not monitor hotplug.");
+    Ok(())
+}
+
+/// The only clipboard here is a process-local memory cell, supplied by the test platform through
+/// exactly the same API the native Winit backend uses. Never touches the caller's clipboard.
+pub fn selection(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("notes.html");
+    fs::write(&seed,"<title>Notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Notebook</h1><p style='width:120px'><a href='other.html'>Graphite and raspberry</a></p><p>Quiet morning</p><p>日本語</p><p style='margin-top:630px'>Last line</p>").map_err(|e|e.to_string())?;
+    fs::write(
+        tmp.path().join("other.html"),
+        "<title>Other note</title><p>Another file.</p>",
+    )
+    .map_err(|e| e.to_string())?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(820., 580.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-initial.png")?;
+    let endpoints = |phrase: &str| -> Result<(LogicalPosition, LogicalPosition), String> {
+        let a = app.borrow();
+        let scene = a.scene.as_ref().unwrap();
+        let found = scene.find(phrase, 2);
+        let bs = &found
+            .first()
+            .ok_or_else(|| format!("couldn't find {phrase}"))?
+            .bounds;
+        let l = bs.first().unwrap();
+        let r = bs.last().unwrap();
+        let y = |r: &katakage::layout::Rect| {
+            u.get_page_origin_y() + (r.y + r.h / 2 - a.browser.active().scroll) as f32
+        };
+        Ok((
+            LogicalPosition::new(u.get_page_origin_x() + l.x as f32, y(l)),
+            LogicalPosition::new(u.get_page_origin_x() + (r.x + r.w - 1) as f32, y(r)),
+        ))
+    };
+    let drag = |from: LogicalPosition, to: LogicalPosition| {
+        u.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: from });
+        u.window().dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button: PointerEventButton::Left,
+        });
+        u.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: to });
+        u.window().dispatch_event(WindowEvent::PointerReleased {
+            position: to,
+            button: PointerEventButton::Left,
+        });
+    };
+    let clip = || TEST_CLIP.with(|c| c.borrow().clone());
+    let (a, b) = endpoints("Graphite and raspberry")?;
+    drag(a, b);
+    expect(
+        app.borrow().browser.active().title == "Notebook",
+        "drag on an anchor unexpectedly followed its href",
+    )?;
+    expect(
+        u.invoke_selection_text().as_str() == "Graphite and raspberry",
+        "wrapped link text did not select exactly",
+    )?;
+    expect(
+        clip().is_none(),
+        "simple selection overwrote the default clipboard",
+    )?;
+    chord(&u, Key::Control, "c");
+    expect(
+        clip().as_deref() == Some("Graphite and raspberry"),
+        "explicit Ctrl+C did not copy through desktop clipboard API",
+    )?;
+    scene(&off, &u, &app, out, "02-wrapped-selection.png")?;
+    let (c, _) = endpoints("Quiet morning")?;
+    let (_, d) = endpoints("日本語")?;
+    drag(d, c);
+    expect(
+        u.invoke_selection_text().as_str() == "Quiet morning\n日本語",
+        "reverse multilingual paragraph selection mismatch",
+    )?;
+    chord(&u, Key::Control, "c");
+    expect(
+        clip().as_deref() == Some("Quiet morning\n日本語"),
+        "multiline Unicode clipboard was flattened",
+    )?;
+    key(&u, Key::Escape.into());
+    expect(
+        u.invoke_selection_text().is_empty(),
+        "Escape did not clear document selection",
+    )?;
+    drag(a, b);
+    chord(&u, Key::Control, "l");
+    key(&u, "x".into());
+    chord(&u, Key::Control, "c");
+    expect(
+        clip().as_deref() != Some("Graphite and raspberry"),
+        "address focus hijacked Ctrl+C and copied the article",
+    )?;
+    let pt = LogicalPosition::new(a.x + 2., a.y);
+    click(&u, pt.x, pt.y);
+    expect(
+        app.borrow().browser.active().title == "Other note" && u.invoke_selection_text().is_empty(),
+        "simple click/clear across navigation failed",
+    )?;
+    println!("PASS document selection: forward wrap, reverse CJK + newline, drag over link vs click, explicit Ctrl+C through memory test clipboard, Escape and address focus; no OS clipboard access.");
     Ok(())
 }

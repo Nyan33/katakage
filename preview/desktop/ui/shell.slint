@@ -116,7 +116,7 @@ export component ShellWindow inherits Window {
     changed viewport-width => {root.resize-page();}
     changed viewport-height => {root.resize-page();}
     callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);
-    callback filter-tabs(string); callback open-address(string); callback click-document(float,float); callback scroll-document(float);
+    callback filter-tabs(string); callback open-address(string); callback page-pointer(int,float,float); callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
     public function focus-address() { address-box.select-text(); }
     public function resume-address() { address-box.activate(); }
     public function shortcut(ev: KeyEvent) -> EventResult {
@@ -206,8 +206,16 @@ export component ShellWindow inherits Window {
                     IconButton{x:1px;y:1px;glyph:@image-url("icons/settings.svg");label:"New tab settings";activated=>{root.action("settings");}}
                 }
                 if !root.is-new && !root.missing-file : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
+                // Native clipboard bridge, deliberately never focused, displayed or bound to the document text.
+                clip-proxy:=TextInput { visible:false; width:0px;height:0px; read-only:true; }
                 doc-input := FocusScope {enabled: !root.is-new && !root.missing-file;
                   key-pressed(ev)=>{
+                    if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && (ev.text=="c" || ev.text=="C") {
+                        if root.selection-text()!="" {
+                            clip-proxy.text=root.selection-text();clip-proxy.select-all();clip-proxy.copy();clip-proxy.text="";return accept;
+                        }
+                    }
+                    if ev.text==Key.Escape && !root.finding && root.clear-selection() {return accept;}
                     if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
                         if ev.text==Key.Tab {if root.focus-step(ev.modifiers.shift){return accept;} return reject;}
                         if ev.text==Key.Return && root.follow-focus(){return accept;}
@@ -219,7 +227,13 @@ export component ShellWindow inherits Window {
                     return root.shortcut(ev);
                   }
                 }
-                if !root.is-new && !root.missing-file : TouchArea { clicked=>{doc-input.focus();root.click-document(self.mouse-x/1px,self.mouse-y/1px);}scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
+                if !root.is-new && !root.missing-file : TouchArea {
+                    pointer-event(e)=>{if e.button==PointerEventButton.left {
+                        if e.kind==PointerEventKind.down {doc-input.focus();root.page-pointer(0,self.mouse-x/1px,self.mouse-y/1px);}
+                        if e.kind==PointerEventKind.up {root.page-pointer(2,self.mouse-x/1px,self.mouse-y/1px);}
+                    }if e.kind==PointerEventKind.cancel{root.page-pointer(3,0,0);}}
+                    moved=>{if self.pressed {root.page-pointer(1,self.mouse-x/1px,self.mouse-y/1px);}}
+                    scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
                 Rectangle {
                     visible:root.finding && !root.is-new && !root.missing-file;
                     width:min(parent.width - 16px,400px);height:43px;x:parent.width - self.width - 8px;y:8px;

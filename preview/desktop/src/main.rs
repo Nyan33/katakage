@@ -8,6 +8,7 @@ mod native_probe;
 mod newtab;
 mod pagefocus;
 mod profile;
+mod selection;
 mod smoke;
 mod wallpaper;
 use katakage::{layout::Scene, paint::Surface, view::View};
@@ -39,6 +40,7 @@ struct App {
     size: (i32, i32),
     paint_scale: f32,
     corners_scale: f32,
+    selection: selection::Selection,
     page_focus: pagefocus::PageFocus,
     icons: std::collections::VecDeque<(PathBuf, slint::Image)>,
     tab_context: Option<model::Id>,
@@ -73,6 +75,7 @@ impl App {
             size: (0, 0),
             paint_scale: 0.,
             corners_scale: 0.,
+            selection: Default::default(),
             page_focus: Default::default(),
             icons: Default::default(),
             tab_context: None,
@@ -197,6 +200,7 @@ impl App {
     fn reset_view(&mut self, v: Option<View>) {
         self.find = Default::default();
         self.page_focus = Default::default();
+        self.selection = Default::default();
         self.view = v;
         self.cache_current_icon();
         self.scene = None;
@@ -362,6 +366,7 @@ impl App {
             return;
         }
         if self.scene.is_none() || self.size.0 != w {
+            self.selection = Default::default(); // A width reflow creates a new text-position epoch.
             self.scene = Some(v.layout(w));
             self.find.layout_changed(self.scene.as_ref());
             self.sync_find();
@@ -378,6 +383,9 @@ impl App {
         self.browser.active_mut().set_scroll(off);
         let mut out = Surface::render_at_scale(s, h, off, scale);
         self.find.decorate(&mut out, s.height, off);
+        if let Some(sel) = &self.selection.contents {
+            out.mark_selection(sel, s.height, off);
+        }
         self.page_focus.ring(s, &mut out, off);
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
         buffer.make_mut_bytes().copy_from_slice(&out.bytes);
@@ -698,21 +706,61 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
         b.sync_views(false)
     });
     let s = a.clone();
-    u.on_click_document(move |x, y| {
+    u.on_page_pointer(move |phase, x, y| {
         let mut b = s.borrow_mut();
-        let hit = b
-            .scene
-            .as_ref()
-            .and_then(|sc| {
-                sc.hit(
-                    x.floor() as i32,
-                    y.floor() as i32 + b.browser.active().scroll,
-                )
-            })
-            .map(str::to_owned);
-        if let Some(h) = hit {
-            b.nav(&h, true)
+        let x = x.floor() as i32;
+        let y = y.floor() as i32;
+        let scroll = b.browser.active().scroll;
+        let App {
+            scene, selection, ..
+        } = &mut *b;
+        let Some(sc) = scene.as_ref() else { return };
+        match phase {
+            0 => {
+                let dirty = selection.contents.is_some();
+                selection.down(sc, x, y, scroll);
+                if dirty {
+                    b.paint(true);
+                }
+            }
+            1 => {
+                if selection.update(sc, x, y, scroll) {
+                    b.paint(true);
+                }
+            }
+            2 => {
+                let dirty = selection.update(sc, x, y, scroll);
+                let follow = selection.release();
+                let hit = follow
+                    .then(|| sc.hit(x, y + scroll).map(str::to_owned))
+                    .flatten();
+                if let Some(h) = hit {
+                    b.nav(&h, true);
+                } else if dirty {
+                    b.paint(true);
+                }
+            }
+            _ => selection.cancel(),
         }
+    });
+    let s = a.clone();
+    u.on_selection_text(move || {
+        s.borrow()
+            .selection
+            .contents
+            .as_ref()
+            .map(|s| s.text.as_str().into())
+            .unwrap_or_default()
+    });
+    let s = a.clone();
+    u.on_clear_selection(move || {
+        let mut b = s.borrow_mut();
+        let had = b.selection.contents.take().is_some();
+        b.selection.cancel();
+        if had {
+            b.paint(true);
+        }
+        had
     });
     let s = a.clone();
     u.on_scroll_document(move |d| s.borrow_mut().scroll(d));
@@ -738,6 +786,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--selection-smoke")) {
+        return smoke::selection(&PathBuf::from(
+            args.next()
+                .ok_or("--selection-smoke needs an output folder")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--dpi-smoke")) {
         return smoke::dpi(&PathBuf::from(
