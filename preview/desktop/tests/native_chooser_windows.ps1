@@ -15,6 +15,20 @@ public static class KatakageOwnedDialog {
   [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint tid, EnumWindow callback, IntPtr param);
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder name,int n);
+  [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent,IntPtr child);
+  [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+  // Only for descendants of this exact verified common dialog in our own test process.
+  public static bool IsFileField(IntPtr dlg,IntPtr input,int pid) {
+    if(input==IntPtr.Zero || !IsChild(dlg,input))return false;
+    bool field=false;IntPtr h=input;
+    for(int i=0;i<16 && h!=IntPtr.Zero && h!=dlg;i++,h=GetParent(h)) {
+      uint owner;GetWindowThreadProcessId(h,out owner);if(owner!=pid)return false;
+      int id=GetDlgCtrlID(h); if(id==1148 || id==1152)field=true;
+      if(field && GetParent(h)==dlg)return true;
+    }
+    return field && h==dlg;
+  }
   public static IntPtr[] Get(Process process) {
     var list=new List<IntPtr>();int child=process.Id;process.Refresh();
     foreach(ProcessThread thread in process.Threads) EnumThreadWindows((uint)thread.Id,delegate(IntPtr h,IntPtr p) {
@@ -39,25 +53,59 @@ try {
   $requestFile=Join-Path $dir 'request.json'
   $clicked=$false
   $seenDialog=$false;$matchedTitle=$false;$sawEdit=$false;$sawOpen=$false
+  $script:chooserCandidates=[Collections.Generic.HashSet[string]]::new()
   function Save-Diagnostic([string]$stage) {
-    $proof=@{stage=$stage;request=(Test-Path $requestFile);pending=(Test-Path (Join-Path $dir 'chooser-requested-and-pending.json'));returned=(Test-Path (Join-Path $dir 'chooser-returned-to-application.json'));ownedDialog=$seenDialog;expectedTitle=$matchedTitle;filenameControl=$sawEdit;openControl=$sawOpen;invoked=$clicked;childExited=$child.HasExited}
+    $proof=@{stage=$stage;request=(Test-Path $requestFile);pending=(Test-Path (Join-Path $dir 'chooser-requested-and-pending.json'));returned=(Test-Path (Join-Path $dir 'chooser-returned-to-application.json'));ownedDialog=$seenDialog;expectedTitle=$matchedTitle;filenameControl=$sawEdit;openControl=$sawOpen;invoked=$clicked;childExited=$child.HasExited;candidateKinds=@($script:chooserCandidates|Sort-Object)}
     [IO.File]::WriteAllText((Join-Path $dir 'native-chooser-diagnostic.json'),($proof|ConvertTo-Json -Compress))
     Write-Output ("Chooser: "+($proof|ConvertTo-Json -Compress))
   }
-  function Find-FilenameEdit($dialog,$scope,$ids) {
-    # Common Item Dialog versions differ: the named FileNameControlHost can hold
-    # a distinct editable child even when the legacy numeric combo id is absent.
-    $role=[Windows.Automation.AutomationElement]::ControlTypeProperty
+  function Test-FileLabel([string]$name) {
+    if([string]::IsNullOrWhiteSpace($name)){return $false}
+    # This CI is en-US; common translations are safe exact values for other runners.
+    $label=($name -replace '[&_:：]','').Trim().ToLowerInvariant()
+    return $label -in @('file name','filename','nom du fichier','dateiname','nombre de archivo','имя файла','ファイル名')
+  }
+  function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope,$ids) {
+    $ae=[Windows.Automation.AutomationElement]
+    $role=$ae::ControlTypeProperty
     $edit=[Windows.Automation.ControlType]::Edit
-    foreach($name in @('FileNameControlHost','1148','1152')) {
-      $hostElement=$dialog.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ids,$name))
-      if($null -eq $hostElement -or $hostElement.Current.ProcessId -ne $child.Id){continue}
-      if($hostElement.Current.ControlType -eq $edit){return $hostElement}
-      $edits=$hostElement.FindAll($scope,[Windows.Automation.PropertyCondition]::new($role,$edit))
-      foreach($el in $edits){if($el.Current.ProcessId -eq $child.Id -and $el.Current.IsEnabled -and -not $el.Current.IsOffscreen){return $el}}
+    $combo=[Windows.Automation.ControlType]::ComboBox
+    $cond=[Windows.Automation.OrCondition]::new(
+      [Windows.Automation.PropertyCondition]::new($role,$edit),
+      [Windows.Automation.PropertyCondition]::new($role,$combo))
+    $edits=[Collections.Generic.List[object]]::new()
+    $combos=[Collections.Generic.List[object]]::new()
+    foreach($el in $dialog.FindAll($scope,$cond)){
+      if($el.Current.ProcessId -ne $child.Id -or -not $el.Current.IsEnabled){continue}
+      $isEdit=$el.Current.ControlType -eq $edit
+      $tag=if($isEdit){'edit'}else{'combo'}
       $pv=$null
-      if($hostElement.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pv) -and -not $pv.Current.IsReadOnly){return $hostElement}
+      $writable=$el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pv) -and -not $pv.Current.IsReadOnly
+      $linked=$false;$known=$false;$negative=$false
+      $walker=[Windows.Automation.TreeWalker]::RawViewWalker;$cur=$el
+      # Exact name, LabeledBy or well-known common-dialog control ID on this
+      # candidate or its containing *file field*, never merely a sibling.
+      for($depth=0;$depth -lt 6 -and $null -ne $cur;$depth++){
+        if([Windows.Automation.Automation]::Compare($cur,$dialog) -or $cur.Current.ProcessId -ne $child.Id){break}
+        if($cur.Current.ControlType -eq [Windows.Automation.ControlType]::ToolBar){$negative=$true;break}
+        $id=[string]$cur.Current.AutomationId;$name=[string]$cur.Current.Name
+        if($id -match '(?i)search|addressband' -or $name -match '^(?i:search)(?: |$)'){$negative=$true;break}
+        if($id -in @('FileNameControlHost','1148','1152')){$known=$true}
+        if(Test-FileLabel $name){$linked=$true}
+        $label=$cur.Current.LabeledBy
+        if($null -ne $label -and $label.Current.ProcessId -eq $child.Id -and (Test-FileLabel $label.Current.Name)){$linked=$true}
+        $cur=$walker.GetParent($cur)
+      }
+      $hwnd=[IntPtr]$el.Current.NativeWindowHandle
+      if([KatakageOwnedDialog]::IsFileField($handle,$hwnd,$child.Id)){$known=$true}
+      # Diagnostics deliberately contain no control captions, typed text, file paths,
+      # unknown automation IDs or unrelated window data.
+      [void]$script:chooserCandidates.Add(("$tag known=$known label=$linked writable=$writable excluded=$negative"))
+      if($negative -or -not $writable -or (-not $known -and -not $linked)){continue}
+      if($isEdit){$edits.Add($el)}else{$combos.Add($el)}
     }
+    if($edits.Count -eq 1){return $edits[0]}
+    if($edits.Count -eq 0 -and $combos.Count -eq 1){return $combos[0]}
     return $null
   }
   while([DateTime]::UtcNow -lt $until -and -not $child.HasExited -and -not $clicked) {
@@ -74,7 +122,7 @@ try {
         $matchedTitle=$true
         $scope=[Windows.Automation.TreeScope]::Descendants
         $ids=[Windows.Automation.AutomationElement]::AutomationIdProperty
-        $text=Find-FilenameEdit $dlg $scope $ids
+        $text=Find-FilenameEdit $dlg $h $scope $ids
         $open=$dlg.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ids,'1'))
         if($null -ne $text){$sawEdit=$true}
         if($null -ne $open -and $open.Current.ProcessId -eq $child.Id){$sawOpen=$true}
