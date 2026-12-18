@@ -1,11 +1,10 @@
 //! Pointer mapping and logical document-order selection for laid-out text.
-//! Non-ASCII shaped runs currently snap as one cluster group.
+//! Shaped glyph clusters stay indivisible, including combining marks and ligatures.
 use crate::{
     font, font_fallback,
     layout::{Op, Rect, Scene},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
-use unicode_bidi::{bidi_class, BidiClass};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Join {
@@ -45,14 +44,54 @@ fn dist(v: i32, a: i32, size: i32) -> i64 {
     let a = i64::from(a);
     (a - v).max(v - (a + i64::from(size))).max(0)
 }
-fn is_rtl(text: &str) -> bool {
-    text.chars()
-        .find_map(|c| match bidi_class(c) {
-            BidiClass::R | BidiClass::AL => Some(true),
-            BidiClass::L => Some(false),
-            _ => None,
+fn shaped_offset(text: &str, font: i32, x: i32) -> usize {
+    let clusters = font_fallback::clusters(text, font);
+    clusters
+        .iter()
+        .flat_map(|c| {
+            [
+                (c.left, if c.rtl { c.end } else { c.start }),
+                (c.right, if c.rtl { c.start } else { c.end }),
+            ]
         })
-        .unwrap_or(false)
+        .min_by_key(|&(at, _)| i64::from(x).abs_diff(i64::from(at)))
+        .map_or(0, |p| p.1)
+}
+pub(crate) fn run_rects(r: Rect, text: &str, font: i32, from: usize, to: usize) -> Vec<Rect> {
+    if from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+        return vec![];
+    }
+    if !font_fallback::requires_shape(text) {
+        return vec![Rect {
+            x: r.x + font::measure(&text[..from], font),
+            w: font::measure(&text[from..to], font),
+            ..r
+        }];
+    }
+    let mut spans: Vec<_> = font_fallback::clusters(text, font)
+        .into_iter()
+        .filter(|c| c.start < to && c.end > from && c.right > c.left)
+        .map(|c| (c.left, c.right))
+        .collect();
+    spans.sort_unstable();
+    let mut rects: Vec<Rect> = Vec::new();
+    for (left, right) in spans {
+        let (left, right) = (left.clamp(0, r.w), right.clamp(0, r.w));
+        if right <= left {
+            continue;
+        }
+        let x = r.x + left;
+        if let Some(prev) = rects.last_mut().filter(|z| z.x + z.w >= x) {
+            prev.w = prev.w.max(r.x + right - prev.x);
+        } else {
+            rects.push(Rect {
+                x,
+                w: right - left,
+                ..r
+            });
+        }
+    }
+    rects
 }
 pub(crate) fn point(sc: &Scene, x: i32, y: i32) -> Option<TextPoint> {
     let (index, fragment) = sc.text_fragments.iter().enumerate().min_by_key(|(_, f)| {
@@ -72,11 +111,7 @@ pub(crate) fn point(sc: &Scene, x: i32, y: i32) -> Option<TextPoint> {
     };
     let dx = x.saturating_sub(r.x).clamp(0, r.w.max(0));
     let offset = if font_fallback::requires_shape(text) {
-        if (dx >= r.w / 2) != is_rtl(text) {
-            text.len()
-        } else {
-            0
-        }
+        shaped_offset(text, style.font, dx)
     } else {
         let mut x = 0;
         let mut result = text.len();
@@ -141,18 +176,9 @@ pub(crate) fn select(sc: &Scene, a: TextPoint, b: TextPoint) -> Option<TextSelec
         }
         if from < to {
             result.text.push_str(text.get(from..to)?);
-            let clipped = if font_fallback::requires_shape(text) {
-                *r
-            } else {
-                Rect {
-                    x: r.x + font::measure(&text[..from], style.font),
-                    w: font::measure(&text[from..to], style.font),
-                    ..*r
-                }
-            };
-            if clipped.w > 0 && clipped.h > 0 {
-                result.bounds.push(clipped);
-            }
+            result
+                .bounds
+                .extend(run_rects(*r, text, style.font, from, to));
         }
         paragraph = Some(f.paragraph);
     }

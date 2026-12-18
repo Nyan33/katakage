@@ -64,3 +64,29 @@ fn no_text_point_when_page_has_only_paint() {
     let sc = layout::layout(&doc, 300, Path::new("."), Path::new("index.html"));
     assert!(sc.text_position(50, 20).is_none());
 }
+
+#[test]
+fn japanese_copy_and_highlight_can_target_a_single_shaped_character() {
+    let doc = Document::parse("<main style='font-size:30px'>日本語で書く</main>").unwrap();
+    let s = layout::layout_viewport(&doc, 450, 280, Path::new("."), Path::new("index.html"));
+    let (r, font) = s
+        .ops()
+        .iter()
+        .find_map(|op| match op {
+            Op::Text {
+                text, rect, style, ..
+            } if text == "日本語で書く" => Some((*rect, style.font)),
+            _ => None,
+        })
+        .unwrap();
+    let x = |n: &str| r.x + font::measure(n, font);
+    let start = s.text_position(x("日本"), r.y + 10).unwrap();
+    let end = s.text_position(x("日本語"), r.y + 10).unwrap();
+    let selection = s.select_text(start, end).unwrap();
+    assert_eq!(selection.text, "語");
+    assert_eq!(selection.bounds[0].w, font::measure("語", font));
+    let found = s.find("語", 4);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bounds, selection.bounds);
+    assert!(found[0].bounds[0].w < r.w / 2);
+}

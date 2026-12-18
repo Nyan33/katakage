@@ -64,36 +64,52 @@ pub(crate) struct Placement {
     pub(crate) x: i32,
     pub(crate) y: i32,
 }
+#[derive(Clone, Copy)]
+pub(crate) struct Cluster {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) left: i32,
+    pub(crate) right: i32,
+    pub(crate) rtl: bool,
+}
 pub(crate) struct Run {
     pub(crate) glyphs: Vec<Placement>,
     pub(crate) width: i32,
     pub(crate) missing: usize,
+    clusters: Vec<Cluster>,
 }
 pub(crate) fn requires_shape(s: &str) -> bool {
     s.chars().any(|c| !c.is_ascii() && c != '\u{a0}')
 }
 pub(crate) fn shape(s: &str, size: i32) -> Run {
+    shape_mode(s, size, false)
+}
+pub(crate) fn clusters(s: &str, size: i32) -> Vec<Cluster> {
+    shape_mode(s, size, true).clusters
+}
+fn shape_mode(s: &str, size: i32, capture: bool) -> Run {
     let mut run = Run {
         glyphs: Vec::new(),
         width: 0,
         missing: 0,
+        clusters: vec![],
     };
     if !s.chars().any(cjk::is_japanese_script) {
-        BASE.with(|f| append(&mut run, s, size, Slot::Base, f));
+        BASE.with(|f| append(&mut run, s, 0, size, Slot::Base, capture, f));
         return run;
     }
     let mut start = 0;
     let mut face = None;
     for (offset, g) in s.grapheme_indices(true) {
         let slot = choose_face(g);
-        if face.is_some_and(|p| p != slot) {
-            append_span(&mut run, &s[start..offset], size, face.unwrap());
+        if let Some(old) = face.filter(|p| *p != slot) {
+            append_span(&mut run, &s[start..offset], start, size, old, capture);
             start = offset;
         }
         face = Some(slot);
     }
     if let Some(face) = face {
-        append_span(&mut run, &s[start..], size, face);
+        append_span(&mut run, &s[start..], start, size, face, capture);
     }
     run
 }
@@ -114,18 +130,26 @@ fn choose_face(text: &str) -> Slot {
     }
     Slot::Base
 }
-fn append_span(out: &mut Run, text: &str, size: i32, slot: Slot) {
+fn append_span(out: &mut Run, text: &str, offset: usize, size: i32, slot: Slot, capture: bool) {
     match slot {
-        Slot::Base => BASE.with(|f| append(out, text, size, slot, f)),
-        Slot::Fixture => FIXTURE.with(|f| append(out, text, size, slot, f)),
+        Slot::Base => BASE.with(|f| append(out, text, offset, size, slot, capture, f)),
+        Slot::Fixture => FIXTURE.with(|f| append(out, text, offset, size, slot, capture, f)),
         Slot::System => SYSTEM.with(|f| {
             if let Some(f) = f {
-                append(out, text, size, slot, f);
+                append(out, text, offset, size, slot, capture, f);
             }
         }),
     }
 }
-fn append(out: &mut Run, text: &str, size: i32, slot: Slot, face: &rustybuzz::Face<'_>) {
+fn append(
+    out: &mut Run,
+    text: &str,
+    offset: usize,
+    size: i32,
+    slot: Slot,
+    capture: bool,
+    face: &rustybuzz::Face<'_>,
+) {
     let mut input = rustybuzz::UnicodeBuffer::new();
     input.push_str(text);
     input.guess_segment_properties();
@@ -134,12 +158,48 @@ fn append(out: &mut Run, text: &str, size: i32, slot: Slot, face: &rustybuzz::Fa
             input.set_language(lang);
         }
     }
+    let rtl = input.direction() == rustybuzz::Direction::RightToLeft;
     let shaped = rustybuzz::shape(face, &[], input);
+    let mut ends = Vec::new();
+    if capture {
+        ends.extend(shaped.glyph_infos().iter().map(|g| g.cluster as usize));
+        ends.push(text.len());
+        ends.sort_unstable();
+        ends.dedup();
+    }
     let scale = size as f32 / (face.units_per_em() as f32);
     let px = |u: i64| (u as f32 * scale).round() as i32;
     let mut at = 0i64;
     let x = out.width;
+    let first_cluster = out.clusters.len();
     for (glyph, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+        if capture {
+            let from = glyph.cluster as usize;
+            if let Some(&next) = ends.get(ends.partition_point(|&z| z <= from)) {
+                if text.is_char_boundary(from) && text.is_char_boundary(next) {
+                    let p = x + px(at);
+                    let q = x + px(at + i64::from(pos.x_advance));
+                    let start = offset + from;
+                    if let Some(z) = out
+                        .clusters
+                        .get_mut(first_cluster..)
+                        .and_then(|v| v.last_mut())
+                        .filter(|z| z.start == start)
+                    {
+                        z.left = z.left.min(p.min(q));
+                        z.right = z.right.max(p.max(q));
+                    } else {
+                        out.clusters.push(Cluster {
+                            start,
+                            end: offset + next,
+                            left: p.min(q),
+                            right: p.max(q),
+                            rtl,
+                        });
+                    }
+                }
+            }
+        }
         let id = glyph.glyph_id as u16;
         let glyph = if id == 0 {
             out.missing += 1;

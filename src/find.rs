@@ -1,8 +1,7 @@
 //! Case-insensitive find over laid-out, visible document text only.
 use crate::{
-    font,
     layout::{Op, Rect, Scene},
-    text_selection::Join,
+    text_selection::{self, Join},
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
@@ -87,28 +86,28 @@ pub(crate) fn matches(scene: &Scene, query: &str, limit: usize) -> Vec<Match> {
             let bounds = idx.runs[next..]
                 .iter()
                 .take_while(|r| r.start < end)
-                .filter_map(|r| {
+                .flat_map(|r| {
                     let Op::Text {
                         text, rect, style, ..
                     } = &scene.ops[r.op]
                     else {
-                        return None;
+                        return vec![];
                     };
-                    // Use exact ASCII advance; a shaped run stays together to preserve
-                    // ligatures and right-to-left shaping.
-                    let bound = if text.is_ascii() && !text.contains(char::is_whitespace) {
-                        let a = start.saturating_sub(r.start).min(text.len());
-                        let b = end.saturating_sub(r.start).min(text.len());
-                        Rect {
-                            x: rect.x + font::measure(&text[..a], style.font),
-                            w: font::measure(&text[a..b], style.font),
-                            ..*rect
-                        }
-                    } else {
-                        *rect
-                    };
-                    (bound.w > 0 && bound.h > 0).then_some(bound)
+                    // Map exact logical bytes only when lowercasing and whitespace
+                    // collapse preserve the original byte offsets. Otherwise keep
+                    // the entire shaping run rather than guess at a UTF-8 boundary.
+                    let map_exact = text.chars().all(|c| {
+                        !c.is_whitespace()
+                            && c.to_lowercase().map(|q| q.len_utf8()).sum::<usize>() == c.len_utf8()
+                    });
+                    if !map_exact {
+                        return vec![*rect];
+                    }
+                    let a = start.saturating_sub(r.start).min(text.len());
+                    let b = end.saturating_sub(r.start).min(text.len());
+                    text_selection::run_rects(*rect, text, style.font, a, b)
                 })
+                .filter(|r| r.w > 0 && r.h > 0)
                 .collect::<Vec<_>>();
             (!bounds.is_empty()).then_some(Match { bounds })
         })
