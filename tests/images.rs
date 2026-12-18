@@ -37,3 +37,19 @@ fn jpeg_decodes_to_expected_local_pixels() {
     assert!(near(px(2, 7), [196, 72, 98]));
     assert!(near(px(14, 7), [43, 37, 44]));
 }
+
+#[test]
+fn svg_renders_vector_but_does_not_resolve_any_nested_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/workbench")
+        .canonicalize()
+        .unwrap();
+    let d = Document::parse("<style>body{background:#fff}</style><img src='diagram.svg'>").unwrap();
+    let scene = layout(&d, 180, &root, &root.join("index.html"));
+    assert!(scene.warnings.is_empty());
+    let rgb = Surface::render(&scene, 96, 0).bytes;
+    let px = |x: usize, y: usize| &rgb[(y * 180 + x) * 3..(y * 180 + x + 1) * 3];
+    assert_eq!(px(159, 95), [255, 255, 255]);
+    assert_eq!(px(30, 50), [40, 35, 38]);
+    assert_eq!(px(100, 20), [166, 52, 89]);
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="96" viewBox="0 0 160 96">
+  <image href="codec-test.jpg" x="0" y="0" width="160" height="96"/>
+  <rect x="12" y="10" width="48" height="76" rx="8" fill="#282326"/>
+  <rect x="71" y="10" width="76" height="21" rx="5" fill="#a63459"/>
+  <rect x="71" y="42" width="55" height="10" rx="5" fill="#7e6a71"/>
+  <rect x="71" y="64" width="34" height="10" rx="5" fill="#b9a2a3"/>
+</svg>

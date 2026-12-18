@@ -13,3 +13,4 @@ rustybuzz = "=0.20.1"
 unicode-segmentation = "=1.14.0"
 unicode-bidi = "=0.3.18"
 zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std"] }
+resvg = { version = "=0.45.1", default-features = false }

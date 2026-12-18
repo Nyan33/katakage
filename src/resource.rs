@@ -116,12 +116,18 @@ impl Image {
             Self::png(&data)
         } else if data.starts_with(&[0xff, 0xd8]) {
             Self::jpeg(&data)
+        } else if path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
+        {
+            Self::svg(&data)
         } else if data.starts_with(b"P3") {
             std::str::from_utf8(&data).ok().and_then(Self::p3)
         } else {
             None
         };
-        decoded.ok_or_else(|| "Unsupported or invalid local PNG/JPEG/P3 image".into())
+        decoded.ok_or_else(|| "Unsupported or invalid local PNG/JPEG/P3/SVG image".into())
     }
     fn jpeg(data: &[u8]) -> Option<Self> {
         use zune_jpeg::{
@@ -146,6 +152,46 @@ impl Image {
             height: h,
             rgb,
             alpha: None,
+        })
+    }
+    fn svg(data: &[u8]) -> Option<Self> {
+        use resvg::{tiny_skia, usvg};
+        // Read a small UTF-8 vector document, not SVGZ. Disable all nested
+        // image resolution: the dependency's default resolver opens files.
+        if data.len() > 512 * 1024 {
+            return None;
+        }
+        let document = std::str::from_utf8(data).ok()?;
+        let options = usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|_, _| None),
+            },
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(document, &options).ok()?;
+        if tree.size().width() > 2048. || tree.size().height() > 2048. {
+            return None;
+        }
+        let size = tree.size().to_int_size();
+        let (w, h) = (size.width() as usize, size.height() as usize);
+        if w * h > 2_097_152 {
+            return None;
+        }
+        let mut raster = tiny_skia::Pixmap::new(size.width(), size.height())?;
+        resvg::render(&tree, tiny_skia::Transform::default(), &mut raster.as_mut());
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        let mut alpha = Vec::with_capacity(w * h);
+        for px in raster.pixels() {
+            let c = px.demultiply();
+            rgb.extend([c.red(), c.green(), c.blue()]);
+            alpha.push(c.alpha());
+        }
+        Some(Self {
+            width: w,
+            height: h,
+            rgb,
+            alpha: Some(alpha),
         })
     }
     fn png(data: &[u8]) -> Option<Self> {
