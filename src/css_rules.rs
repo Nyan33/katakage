@@ -1,9 +1,10 @@
-//! Static CSS rule boundaries and a small width-media query subset.
-pub(crate) fn media_matches(query: &str, width: i32) -> bool {
+//! Static CSS rule boundaries and a small viewport-media query subset.
+pub(crate) fn media_matches(query: &str, width: i32, height: Option<i32>) -> bool {
     let q = query.trim().to_ascii_lowercase();
-    q.split(',').any(|entry| media_branch(entry.trim(), width))
+    q.split(',')
+        .any(|entry| media_branch(entry.trim(), width, height))
 }
-fn media_branch(mut q: &str, w: i32) -> bool {
+fn media_branch(mut q: &str, w: i32, h: Option<i32>) -> bool {
     if q.is_empty() {
         return false;
     }
@@ -42,6 +43,9 @@ fn media_branch(mut q: &str, w: i32) -> bool {
             "min-width" => width >= bound,
             "max-width" => width <= bound,
             "width" => width == bound,
+            "min-height" => h.is_some_and(|v| v as f32 >= bound),
+            "max-height" => h.is_some_and(|v| v as f32 <= bound),
+            "height" => h.is_some_and(|v| v as f32 == bound),
             _ => false,
         } {
             return false;
@@ -213,12 +217,13 @@ mod tests {
     fn basic_width_media() {
         assert!(media_matches(
             "screen and (min-width: 500px) and (max-width: 700px)",
-            600
+            600,
+            None
         ));
-        assert!(media_matches("print, (max-width: 400px)", 300));
-        assert!(!media_matches("(width: 200px)", 201));
-        assert!(!media_matches("screening, (unknown: 200px)", 200));
-        assert!(!media_matches("not screen", 200));
+        assert!(media_matches("print, (max-width: 400px)", 300, None));
+        assert!(!media_matches("(width: 200px)", 201, None));
+        assert!(!media_matches("screening, (unknown: 200px)", 200, None));
+        assert!(!media_matches("not screen", 200, None));
     }
     #[test]
     fn nested_rules_preserve_following_rules() {

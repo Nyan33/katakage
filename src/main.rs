@@ -64,7 +64,7 @@ fn run() -> Result<(), String> {
         }
     }
     let d = Document::parse(&resource::text(&page, 2_000_000)?)?;
-    let scene = layout::layout(&d, width, &root, &page);
+    let scene = layout::layout_viewport(&d, width, height, &root, &page);
     let mut image = Surface::render_at_scale(&scene, height, scroll, device_scale);
     let matches = find.as_ref().map_or_else(Vec::new, |q| scene.find(q, 128));
     image.highlight(&matches, scene.height, scroll);

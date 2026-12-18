@@ -186,6 +186,7 @@ enum Item {
 struct Flow {
     left: i32,
     width: i32,
+    definite_height: Option<i32>,
     x: i32,
     y: i32,
     items: Vec<(i32, Item, Option<(Id, String)>, Join)>,
@@ -202,6 +203,7 @@ impl Flow {
         Self {
             left,
             width: width.max(1),
+            definite_height: None,
             x: 0,
             y,
             items: vec![],
@@ -440,6 +442,8 @@ struct Builder<'a> {
     assets: &'a Assets,
     page: u64,
     open: &'a HashMap<Id, bool>,
+    viewport_height: Option<i32>,
+    overflow_bottom: i32,
 }
 impl Builder<'_> {
     fn node(&mut self, id: Id, ps: &Style, link: Option<(Id, &str)>, f: &mut Flow) {
@@ -494,10 +498,15 @@ impl Builder<'_> {
                     .and_then(|a| a.parse().ok())
                     .unwrap_or(im.width as i32);
                 let want = s.box_model.image_width(f.width, s.font, desired);
-                let req_h = n
+                let raw_h = n
                     .attr("height")
                     .and_then(|a| a.parse::<i32>().ok())
                     .unwrap_or((im.height as i32 * want / im.width as i32).max(1))
+                    .clamp(1, 2048);
+                let req_h = s
+                    .box_model
+                    .vertical(f.definite_height, self.viewport_height, s.font, 0)
+                    .outer_height(raw_h)
                     .clamp(1, 2048);
                 let w = want.min(f.width);
                 let h = (req_h * w / want).max(1);
@@ -525,6 +534,12 @@ impl Builder<'_> {
             f.flush(&mut self.sc);
             let used = s.box_model.block(f.width, s.font);
             let width = used.outer_w;
+            let vertical = s.box_model.vertical(
+                f.definite_height,
+                self.viewport_height,
+                s.font,
+                used.pad[0] + used.pad[2],
+            );
             let x = f.left + used.margin_l;
             let y = f.y + used.margin_t;
             if let Some(anchor) = n.attr("id").filter(|s| !s.is_empty()) {
@@ -562,6 +577,13 @@ impl Builder<'_> {
             );
             b.align = s.align;
             b.dir = s.dir;
+            b.definite_height = vertical.definite_content_height().or_else(|| {
+                if n.tag() == "#document" {
+                    self.viewport_height
+                } else {
+                    None
+                }
+            });
             if s.display == Display::Flex {
                 self.flex_children(id, &s, href, &mut b);
             } else if s.display == Display::Grid {
@@ -578,7 +600,11 @@ impl Builder<'_> {
                 }
             }
             b.flush(&mut self.sc);
-            let h = b.y + used.pad[2] - y;
+            let natural = b.y + used.pad[2] - y;
+            let h = vertical.outer_height(natural);
+            if natural > h {
+                self.overflow_bottom = self.overflow_bottom.max(b.y + used.pad[2]);
+            }
             if has_box {
                 match &mut self.sc.ops[ix] {
                     Op::Rect(rect, _) => rect.h = h,
@@ -1002,17 +1028,24 @@ impl Builder<'_> {
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
     let assets = Assets::new(root, page);
-    layout_cached(d, width, &assets, 0, &HashMap::new())
+    layout_cached(d, width, None, &assets, 0, &HashMap::new())
+}
+/// Layout with the CSS viewport height known, independent of physical DPI.
+pub fn layout_viewport(d: &Document, width: i32, height: i32, root: &Path, page: &Path) -> Scene {
+    let assets = Assets::new(root, page);
+    layout_cached(d, width, Some(height), &assets, 0, &HashMap::new())
 }
 pub(crate) fn layout_cached(
     d: &Document,
     width: i32,
+    height: Option<i32>,
     assets: &Assets,
     page: u64,
     open: &HashMap<Id, bool>,
 ) -> Scene {
     let width = width.clamp(1, 4096);
-    let (sheet, warnings) = Sheet::document(d, assets, width);
+    let height = height.map(|h| h.clamp(1, 4096));
+    let (sheet, warnings) = Sheet::document(d, assets, width, height);
     let mut b = Builder {
         d,
         sheet,
@@ -1035,11 +1068,13 @@ pub(crate) fn layout_cached(
         assets,
         page,
         open,
+        viewport_height: height,
+        overflow_bottom: 0,
     };
     let mut flow = Flow::new(0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
-    b.sc.height = flow.y;
+    b.sc.height = flow.y.max(b.overflow_bottom);
     b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
     b.sc

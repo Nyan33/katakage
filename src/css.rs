@@ -1,7 +1,7 @@
 //! An intentionally bounded CSS subset for static, local documents.
 use crate::assets_cache::Assets;
 use crate::bidi::Direction;
-use crate::box_model::{self, BoxModel, Length, Margin};
+use crate::box_model::{self, BoxModel, Height, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
 use crate::grid::{self, Grid};
@@ -194,12 +194,12 @@ impl Program {
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
-    fn apply_to(&self, width: i32, sheet: &mut Sheet) {
+    fn apply_to(&self, width: i32, height: Option<i32>, sheet: &mut Sheet) {
         let mut prior = None::<&Rc<[Rc<str>]>>;
         let mut applies = true;
         for r in &self.rules {
             if prior.map_or(true, |p| !Rc::ptr_eq(p, &r.when)) {
-                applies = r.when.iter().all(|q| media_matches(q, width));
+                applies = r.when.iter().all(|q| media_matches(q, width, height));
                 prior = Some(&r.when);
             }
             if applies {
@@ -467,6 +467,23 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
                 _ => s.box_model.min = val,
             }
         }
+        "height" | "min-height" | "max-height" => {
+            let val = if matches!(
+                (key, v),
+                ("height", "auto") | ("min-height", "auto") | ("max-height", "none")
+            ) {
+                None
+            } else if let Some(h) = Height::parse(v) {
+                Some(h)
+            } else {
+                return false;
+            };
+            match key {
+                "height" => s.box_model.height = val,
+                "min-height" => s.box_model.min_height = val,
+                _ => s.box_model.max_height = val,
+            }
+        }
         "list-style-type" => {
             s.marker = match v {
                 "none" => Marker::None,
@@ -546,8 +563,10 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
     };
     true
 }
-fn enabled_media(media: Option<&str>, width: i32) -> bool {
-    media.map_or(true, |m| m.trim().is_empty() || media_matches(m, width))
+fn enabled_media(media: Option<&str>, width: i32, height: Option<i32>) -> bool {
+    media.map_or(true, |m| {
+        m.trim().is_empty() || media_matches(m, width, height)
+    })
 }
 impl Sheet {
     pub fn parse(source: &str) -> Self {
@@ -555,16 +574,21 @@ impl Sheet {
     }
     pub fn parse_at(source: &str, width: i32) -> Self {
         let mut sheet = Self::default();
-        Program::compile(source).apply_to(width, &mut sheet);
+        Program::compile(source).apply_to(width, None, &mut sheet);
         sheet
     }
-    pub(crate) fn document(d: &Document, assets: &Assets, width: i32) -> (Self, Vec<String>) {
+    pub(crate) fn document(
+        d: &Document,
+        assets: &Assets,
+        width: i32,
+        height: Option<i32>,
+    ) -> (Self, Vec<String>) {
         let mut sheets = Self::default();
         let mut warnings = vec![];
         let mut budget = 1_000_000;
         for (i, n) in d.nodes.iter().enumerate() {
             let css = match n.tag() {
-                "style" if enabled_media(n.attr("media"), width) => {
+                "style" if enabled_media(n.attr("media"), width, height) => {
                     let Some(css) = assets.inline_stylesheet(i, || d.text(i)) else {
                         warnings.push("Inline stylesheets exceed document budget".into());
                         break;
@@ -576,7 +600,7 @@ impl Sheet {
                         v.split_ascii_whitespace()
                             .any(|w| w.eq_ignore_ascii_case("stylesheet"))
                     }) && n.attr("disabled").is_none()
-                        && enabled_media(n.attr("media"), width) =>
+                        && enabled_media(n.attr("media"), width, height) =>
                 {
                     let href = n.attr("href").unwrap_or("");
                     let css = assets.stylesheet(href);
@@ -596,7 +620,7 @@ impl Sheet {
                 break;
             }
             budget -= css.bytes();
-            css.apply_to(width, &mut sheets);
+            css.apply_to(width, height, &mut sheets);
         }
         (sheets, warnings)
     }

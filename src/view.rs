@@ -100,9 +100,16 @@ impl View {
         &self.current
     }
     pub fn layout(&self, width: i32) -> Scene {
+        self.layout_size(width, None)
+    }
+    pub fn layout_viewport(&self, width: i32, height: i32) -> Scene {
+        self.layout_size(width, Some(height))
+    }
+    fn layout_size(&self, width: i32, height: Option<i32>) -> Scene {
         layout_cached(
             &self.page.document,
             width,
+            height,
             &self.page.assets,
             self.page.instance,
             &self.page.disclosures,

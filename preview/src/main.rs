@@ -21,7 +21,7 @@ fn run() -> Result<(), String> {
     window.set_target_fps(30);
     let mut size = (0, 0);
     let mut scroll = 0;
-    let mut sc = view.layout(900);
+    let mut sc = view.layout_viewport(900, 620);
     let mut pixels: Vec<u32> = vec![];
     let mut previous_left = false;
     let mut redraw = true;
@@ -33,7 +33,7 @@ fn run() -> Result<(), String> {
         let size_next = (raw.0.clamp(1, 4096), raw.1.clamp(1, 4096));
         if size_next != size || navigate || reflow {
             size = size_next;
-            sc = view.layout(size.0 as i32);
+            sc = view.layout_viewport(size.0 as i32, size.1 as i32);
             redraw = true;
             if navigate {
                 scroll = 0;

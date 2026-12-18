@@ -63,11 +63,55 @@ impl Margin {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Height {
+    Local(Length),
+    Viewport(i32),
+}
+impl Height {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        if let Some(v) = text.strip_suffix("vh") {
+            let percent = v.parse::<f32>().ok()?;
+            if !percent.is_finite() || !(0.0..=4096.0).contains(&percent) {
+                return None;
+            }
+            return Some(Self::Viewport((percent * 1000.).round() as i32));
+        }
+        Length::parse(text).map(Self::Local)
+    }
+    fn resolve(self, parent_h: Option<i32>, viewport_h: Option<i32>, font: i32) -> Option<i32> {
+        match self {
+            Self::Local(x @ Length::Percent(_)) => parent_h.map(|v| x.resolve(v, font)),
+            Self::Local(x) => Some(x.resolve(0, font)),
+            Self::Viewport(pct) => viewport_h.map(|v| Length::Percent(pct).resolve(v, font)),
+        }
+    }
+}
+pub(crate) struct VerticalBox {
+    height: Option<i32>,
+    min: i32,
+    max: i32,
+    edges: i32,
+}
+impl VerticalBox {
+    pub(crate) fn definite_content_height(&self) -> Option<i32> {
+        self.height.map(|v| self.clamp_outer(v) - self.edges)
+    }
+    fn clamp_outer(&self, outer: i32) -> i32 {
+        outer.min(self.max).max(self.min).max(self.edges)
+    }
+    pub(crate) fn outer_height(&self, natural_outer: i32) -> i32 {
+        self.clamp_outer(self.height.unwrap_or(natural_outer))
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct BoxModel {
     pub(crate) width: Option<Length>,
     pub(crate) max: Option<Length>,
     pub(crate) min: Option<Length>,
+    pub(crate) height: Option<Height>,
+    pub(crate) min_height: Option<Height>,
+    pub(crate) max_height: Option<Height>,
     pub(crate) padding: [Length; 4],
     pub(crate) margin: [Margin; 4],
     pub(crate) border_box: bool,
@@ -80,6 +124,9 @@ impl Default for BoxModel {
             width: None,
             max: None,
             min: None,
+            height: None,
+            min_height: None,
+            max_height: None,
             padding: [Length::ZERO; 4],
             margin: [Margin::ZERO; 4],
             border_box: false,
@@ -98,6 +145,25 @@ pub(crate) struct UsedBox {
     pub(crate) stroke: i32,
 }
 impl BoxModel {
+    pub(crate) fn vertical(
+        &self,
+        containing: Option<i32>,
+        viewport: Option<i32>,
+        font: i32,
+        edges: i32,
+    ) -> VerticalBox {
+        let inset = if self.border_box { 0 } else { edges };
+        let resolve = |h: Option<Height>| {
+            h.and_then(|m| m.resolve(containing, viewport, font))
+                .map(|v| v + inset)
+        };
+        VerticalBox {
+            height: resolve(self.height),
+            min: resolve(self.min_height).unwrap_or(0),
+            max: resolve(self.max_height).unwrap_or(i32::MAX),
+            edges,
+        }
+    }
     pub(crate) fn block(&self, w: i32, font: i32) -> UsedBox {
         let mut m = self.margin.map(|l| l.resolve(w, font));
         m[3] = m[3].min(w.saturating_sub(1));
