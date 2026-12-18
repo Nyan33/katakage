@@ -1,6 +1,10 @@
 //! Local static asset cache scoped to one parsed document, reset on reload.
 //! There is no global CSS/image cache or web storage.
-use crate::resource::{self, Image};
+use crate::{
+    css::Program,
+    dom::Id,
+    resource::{self, Image},
+};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -13,7 +17,8 @@ const MAX_IMAGES_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) struct Assets {
     root: PathBuf,
     page: PathBuf,
-    styles: RefCell<Memo<str>>,
+    styles: RefCell<Memo<Program>>,
+    inline: RefCell<(usize, HashMap<Id, Rc<Program>>)>,
     images: RefCell<Memo<Image>>,
 }
 struct Memo<T: ?Sized> {
@@ -34,10 +39,11 @@ impl Assets {
             root: root.to_owned(),
             page: page.to_owned(),
             styles: RefCell::default(),
+            inline: RefCell::default(),
             images: RefCell::default(),
         }
     }
-    pub(crate) fn stylesheet(&self, href: &str) -> Option<Rc<str>> {
+    pub(crate) fn stylesheet(&self, href: &str) -> Option<Rc<Program>> {
         let mut m = self.styles.borrow_mut();
         if let Some(value) = m.map.get(href) {
             return value.clone();
@@ -59,12 +65,33 @@ impl Assets {
                 )
                 .ok()
             })
-            .map(Rc::<str>::from);
+            .map(|src| Rc::new(Program::compile(&src)));
         if let Some(src) = &source {
-            m.written += src.len();
+            m.written += src.bytes();
         }
         m.map.insert(href.into(), source.clone());
         source
+    }
+    pub(crate) fn inline_stylesheet(
+        &self,
+        id: Id,
+        read: impl FnOnce() -> String,
+    ) -> Option<Rc<Program>> {
+        let mut m = self.inline.borrow_mut();
+        if let Some(p) = m.1.get(&id) {
+            return Some(p.clone());
+        }
+        if m.1.len() >= MAX_VALUES {
+            return None;
+        }
+        let src = read();
+        if src.len() > MAX_CSS_BYTES.saturating_sub(m.0) {
+            return None;
+        }
+        let p = Rc::new(Program::compile(&src));
+        m.0 += p.bytes();
+        m.1.insert(id, p.clone());
+        Some(p)
     }
     pub(crate) fn image(&self, src: &str) -> Option<Rc<Image>> {
         let mut m = self.images.borrow_mut();

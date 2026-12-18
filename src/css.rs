@@ -135,10 +135,75 @@ struct Declaration {
 #[derive(Debug)]
 struct Rule {
     selector: Selector,
-    decls: Vec<Declaration>,
+    decls: Rc<[Declaration]>,
+    when: Rc<[Rc<str>]>,
 }
 #[derive(Debug, Default)]
-pub struct Sheet(Vec<Rule>);
+pub struct Sheet(Vec<Rc<Rule>>);
+#[derive(Debug)]
+pub(crate) struct Program {
+    bytes: usize,
+    rules: Vec<Rc<Rule>>,
+}
+impl Program {
+    pub(crate) fn compile(source: &str) -> Self {
+        let cleaned = strip_comments(source);
+        let mut rules = vec![];
+        fn add(source: &str, when: Rc<[Rc<str>]>, depth: usize, out: &mut Vec<Rc<Rule>>) {
+            if depth > 16 {
+                return;
+            }
+            for (head, body) in Rules::new(source) {
+                if out.len() >= 4096 {
+                    break;
+                }
+                if let Some(q) = head
+                    .strip_prefix("@media")
+                    .filter(|q| q.starts_with(char::is_whitespace) || q.starts_with('('))
+                {
+                    let mut children = when.to_vec();
+                    children.push(Rc::from(q.trim()));
+                    add(body, Rc::from(children), depth + 1, out);
+                } else if !head.starts_with('@') {
+                    let decls: Rc<[Declaration]> = Rc::from(decls(body));
+                    for s in Parts::new(head, b',').take(64) {
+                        if out.len() == 4096 {
+                            break;
+                        }
+                        if let Some(selector) = Selector::parse(s) {
+                            out.push(Rc::new(Rule {
+                                selector,
+                                decls: decls.clone(),
+                                when: when.clone(),
+                            }))
+                        }
+                    }
+                }
+            }
+        }
+        add(&cleaned, Rc::from([]), 0, &mut rules);
+        Self {
+            bytes: source.len(),
+            rules,
+        }
+    }
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+    fn apply_to(&self, width: i32, sheet: &mut Sheet) {
+        let mut prior = None::<&Rc<[Rc<str>]>>;
+        let mut applies = true;
+        for r in &self.rules {
+            if prior.map_or(true, |p| !Rc::ptr_eq(p, &r.when)) {
+                applies = r.when.iter().all(|q| media_matches(q, width));
+                prior = Some(&r.when);
+            }
+            if applies {
+                sheet.0.push(r.clone());
+            }
+        }
+    }
+}
 const MARGIN: [&str; 4] = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
 const PAD: [&str; 4] = [
     "padding-top",
@@ -463,46 +528,23 @@ impl Sheet {
         Self::parse_at(source, 800)
     }
     pub fn parse_at(source: &str, width: i32) -> Self {
-        let cleaned = strip_comments(source);
-        let mut rules = vec![];
-        fn add(source: &str, w: i32, depth: usize, out: &mut Vec<Rule>) {
-            if depth > 16 {
-                return;
-            }
-            for (head, body) in Rules::new(source) {
-                if out.len() >= 4096 {
-                    break;
-                }
-                if let Some(q) = head
-                    .strip_prefix("@media")
-                    .filter(|q| q.starts_with(char::is_whitespace) || q.starts_with('('))
-                {
-                    if media_matches(q, w) {
-                        add(body, w, depth + 1, out)
-                    }
-                } else if !head.starts_with('@') {
-                    let ds = decls(body);
-                    for s in Parts::new(head, b',').take(64) {
-                        if let Some(selector) = Selector::parse(s) {
-                            out.push(Rule {
-                                selector,
-                                decls: ds.clone(),
-                            })
-                        }
-                    }
-                }
-            }
-        }
-        add(&cleaned, width, 0, &mut rules);
-        Self(rules)
+        let mut sheet = Self::default();
+        Program::compile(source).apply_to(width, &mut sheet);
+        sheet
     }
     pub(crate) fn document(d: &Document, assets: &Assets, width: i32) -> (Self, Vec<String>) {
         let mut sheets = Self::default();
         let mut warnings = vec![];
         let mut budget = 1_000_000;
         for (i, n) in d.nodes.iter().enumerate() {
-            let css: Rc<str> = match n.tag() {
-                "style" if enabled_media(n.attr("media"), width) => Rc::from(d.text(i)),
+            let css = match n.tag() {
+                "style" if enabled_media(n.attr("media"), width) => {
+                    let Some(css) = assets.inline_stylesheet(i, || d.text(i)) else {
+                        warnings.push("Inline stylesheets exceed document budget".into());
+                        break;
+                    };
+                    css
+                }
                 "link"
                     if n.attr("rel").is_some_and(|v| {
                         v.split_ascii_whitespace()
@@ -523,12 +565,12 @@ impl Sheet {
                 }
                 _ => continue,
             };
-            if css.len() > budget {
+            if css.bytes() > budget {
                 warnings.push("Stylesheets exceed document budget".into());
                 break;
             }
-            budget -= css.len();
-            sheets.0.extend(Self::parse_at(&css, width).0);
+            budget -= css.bytes();
+            css.apply_to(width, &mut sheets);
         }
         (sheets, warnings)
     }
@@ -605,7 +647,7 @@ impl Sheet {
         };
         for rule in &self.0 {
             if rule.selector.matches(doc, id) {
-                for d in &rule.decls {
+                for d in rule.decls.iter() {
                     consider(d, false, rule.selector.rank)
                 }
             }
