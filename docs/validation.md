@@ -10,6 +10,7 @@ This project has two runnable entry points backed by the same layout: a command-
 | Desktop `--smoke` and `--document-smoke` | Actual Slint component, offscreen renderer, text input and application callbacks. A temporary isolated *test profile* and fixture directory are used. This is not OS mouse/keyboard injection. |
 | Desktop `--visual-audit` | Actual rendered 1440×900 Classic/Minimal/settings and 390px settings captures. Generated clock time and profile are fixed only for the test. The private approved reference is optional and not bundled. |
 | Linux native X11 harness | Isolated native window, mouse click, Back, initial address keyboard entry, Ctrl+T and resize. Requires a private X server; a sandbox without Unix socket support cannot establish this result locally. |
+| Windows/macOS native-surface job | Opens a real Winit window, verifies physical surface dimensions and saves own-window frames. Sends events only inside that application. Real platform launch and resize, not OS-level input or physical devices. Failed/missing is not a pass. |
 
 [First native shell CI run on the three operating systems](https://github.com/Nyan33/katakage/actions/runs/50253605625) passed its Linux, Windows and macOS matrix. Linux got the native X11 harness. Windows and macOS compiled, tested and ran the software smoke path, not a physical desktop interaction. [Latest checks on develop](https://github.com/Nyan33/katakage/actions?query=branch%3Adevelop) show the status of newer trees; an old green run does not certify a later branch tip.
 
