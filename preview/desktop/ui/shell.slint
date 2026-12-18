@@ -27,6 +27,7 @@ component IconButton inherits Rectangle {
     in property <bool> available: true;
     in property <bool> selected: false;
     in property <length> icon-offset: 0px;
+    in property <bool> reveal-glyph:true;
     callback activated;
     width: 32px; height: 32px; border-radius: 6px;
     background: selected ? #342b30 : (area.has-hover && available ? #323132 : transparent);
@@ -34,7 +35,7 @@ component IconButton inherits Rectangle {
     accessible-role: button; accessible-label: label; accessible-enabled: available;
     accessible-action-default => { if (root.available) { root.activated(); } }
     forward-focus: key;
-    Image { x: (parent.width - self.width)/2 + root.icon-offset; y: (parent.height - self.height)/2; width: 19px; height: 19px; source: root.glyph; colorize: !root.available ? #777476 : (root.selected ? #e77b9b : #d1ced0); }
+    Image { x: (parent.width - self.width)/2 + root.icon-offset; y: (parent.height - self.height)/2; width: 19px; height: 19px; source: root.glyph; opacity:root.reveal-glyph || area.has-hover || key.has-focus ? 1 : 0; colorize: !root.available ? #777476 : (root.selected ? #e77b9b : #d1ced0); }
     key := FocusScope { enabled: root.available; key-pressed(ev) => { if (ev.text == " " || ev.text == "\n") { root.activated(); return accept; } return reject; } }
     area := TouchArea { enabled: root.available; mouse-cursor: pointer; clicked => { key.focus(); root.activated(); } }
 }
@@ -165,6 +166,7 @@ export component ShellWindow inherits Window {
         width: root.width; height: root.height;
         key-pressed(ev) => { root.shortcut(ev) }
         IconButton { x: 11px; y: 12px; glyph: @image-url("icons/workspace.svg"); label: "Switch workspace"; activated => {root.action("workspaces");} }
+        Image {x:35px;y:22px;width:12px;height:12px;source:@image-url("icons/down.svg");colorize:#c4bdc1;accessible-role:none;}
         if !root.compact : TextButton { x: 47px; y: 11px; width: root.rail - 63px; label: root.workspace-title; activated => {root.action("workspaces");} }
         IconButton { x: root.rail+10px; y: 12px; glyph: @image-url("icons/back.svg"); label: "Back"; available: root.back-enabled; activated => {root.action("back");} }
         if root.width >= 535px : IconButton { x: root.rail+44px; y: 12px; glyph: @image-url("icons/next.svg"); label: "Forward"; available: root.forward-enabled; activated => {root.action("forward");} }
@@ -189,7 +191,10 @@ export component ShellWindow inherits Window {
                     pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.tab-context(item.id,(tab-scroll.y+tab-scroll.viewport-y+parent.y+self.mouse-y)/1px);}}
                 }
                 if !root.compact && item.pinned : Image{x:parent.width - 27px;y:10px;width:15px;height:15px;source:@image-url("icons/pin.svg");colorize:#b7acb3;}
-                if !root.compact && !item.pinned : IconButton { x:parent.width - 32px; y:2px; glyph:@image-url("icons/close.svg"); label:"Close " + item.title; activated=>{root.close-tab(item.id);} }
+                if root.compact && item.pinned : Rectangle{x:21px;y:0px;width:14px;height:14px;border-radius:4px;background:item.active ? #342b30 : #212022;
+                    Image{x:0px;y:0px;width:14px;height:14px;source:@image-url("icons/pin.svg");colorize:#ded6db;accessible-role:none;}
+                }
+                if !root.compact && !item.pinned : IconButton { x:parent.width - 32px; y:2px; glyph:@image-url("icons/close.svg");reveal-glyph:item.active || tab-hit.has-hover; label:"Close " + item.title; activated=>{root.close-tab(item.id);} }
             }
             IconButton { x:12px; y:root.tabs.length*40px+(root.tab-group-gap ? 8px : 0px)+2px; glyph:@image-url("icons/plus.svg"); label:"New tab"; activated=>{root.action("new");} }
         }

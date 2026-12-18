@@ -364,6 +364,10 @@ pub fn visual(out: &Path) -> Result<(), String> {
             if i > 0 {
                 a.browser.new_tab(0)?;
             }
+            if i == 0 {
+                let id = a.browser.active().id;
+                a.browser.toggle_pin(id)?;
+            }
             let v = a.browser.go(page, false)?;
             a.reset_view(v);
             a.browser.bookmark();
@@ -395,6 +399,42 @@ pub fn visual(out: &Path) -> Result<(), String> {
         "Minimal did not accept direct address input",
     )?;
     scene(&off, &u, &app, out, "02-minimal-1440.png")?;
+    // A pin must remain recognisable in the original square tile. Compare the same
+    // real component with only its pinned state changed, without injecting a fake audio badge.
+    let pinned = {
+        let a = app.borrow();
+        a.browser
+            .tabs
+            .iter()
+            .find(|t| t.workspace == a.browser.workspace && t.pinned)
+            .map(|t| t.id)
+            .ok_or("missing pinned fixture tab")?
+    };
+    {
+        let mut a = app.borrow_mut();
+        a.browser.toggle_pin(pinned)?;
+        a.sync_views(false);
+    }
+    scene(&off, &u, &app, out, "02b-unpinned.png")?;
+    let pin = image::open(out.join("02-minimal-1440.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let no = image::open(out.join("02b-unpinned.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let changed = (62..75)
+        .flat_map(|y| (32..46).map(move |x| (x, y)))
+        .filter(|&(x, y)| pin.get_pixel(x, y)[0].abs_diff(no.get_pixel(x, y)[0]) > 24)
+        .count();
+    expect(
+        changed >= 4,
+        "compact pinned state made no visible difference inside the 36px tab tile",
+    )?;
+    {
+        let mut a = app.borrow_mut();
+        a.browser.toggle_pin(pinned)?;
+        a.sync_views(false);
+    }
     app.borrow_mut().handle("settings");
     card(267., 325.);
     card(249., 513.);
@@ -457,6 +497,72 @@ pub fn visual(out: &Path) -> Result<(), String> {
         app.borrow().settings.time_format == profile::TimeFormat::Twelve,
         "narrow settings wheel did not expose a working time-format menu",
     )?;
+    // Unlike the new-tab capture, this frame shows the normal enabled Reload/Bookmark and
+    // the application's chrome around text painted by the independent document engine.
+    app.borrow_mut().handle("dismiss");
+    u.window().set_size(LogicalSize::new(1440., 900.));
+    let article = {
+        let a = app.borrow();
+        a.browser
+            .tabs
+            .iter()
+            .find(|t| {
+                t.workspace == a.browser.workspace
+                    && t.place()
+                        .path()
+                        .is_some_and(|p| p.ends_with("workbench/index.html"))
+            })
+            .map(|t| t.id)
+            .ok_or("article tab missing")?
+    };
+    {
+        let mut a = app.borrow_mut();
+        a.compact = false;
+        a.action(&format!("tab:{article}"))?;
+        a.sync_views(true);
+    }
+    scene(&off, &u, &app, out, "08-wide-article.png")?;
+    expect(
+        !u.get_is_new() && u.get_tabs().row_count() >= 4,
+        "article visual audit did not exercise the real tab shelf",
+    )?;
+    {
+        let mut a = app.borrow_mut();
+        a.compact = true;
+        a.sync_views(false);
+    }
+    scene(&off, &u, &app, out, "09-compact-article.png")?;
+    u.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    u.window().set_size(LogicalSize::new(1440., 900.));
+    scene(&off, &u, &app, out, "10-compact-article-125.png")?;
+    let raster = image::image_dimensions(out.join("10-compact-article-125.png"))
+        .map_err(|e| e.to_string())?;
+    expect(
+        raster == (1800, 1125),
+        "compact 125% audit was not a genuine device render",
+    )?;
+    let before = image::open(out.join("10-compact-article-125.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    {
+        let mut a = app.borrow_mut();
+        a.browser.toggle_pin(pinned)?;
+        a.sync_views(false);
+    }
+    scene(&off, &u, &app, out, "10b-unpinned-125.png")?;
+    let after = image::open(out.join("10b-unpinned-125.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let delta = (78..94)
+        .flat_map(|y| (39..59).map(move |x| (x, y)))
+        .filter(|&(x, y)| before.get_pixel(x, y)[0].abs_diff(after.get_pixel(x, y)[0]) > 24)
+        .count();
+    expect(
+        delta >= 6,
+        "original pin was not visibly distinct inside its 125% tile",
+    )?;
+
     println!("PASS visual audit: desktop 1440×900 + 390×520 actual rendered frames; Classic/Minimal, centered settings, first two sections and real wallpaper Reset above the font tiles in either layout. Fixed QA time 23:42, fixture titles local; not screenshots of an interactive OS.");
     Ok(())
 }
