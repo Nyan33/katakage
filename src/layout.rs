@@ -45,6 +45,13 @@ pub enum Op {
     },
     Image(Rect, Rc<Image>),
 }
+/// One keyboard-focusable anchor, regardless of how many lines or words it spans.
+#[derive(Clone, Debug)]
+pub struct LinkTarget {
+    pub id: Id,
+    pub href: String,
+    pub rects: Vec<Rect>,
+}
 #[derive(Debug)]
 pub struct Scene {
     pub canvas: Option<Color>,
@@ -54,9 +61,29 @@ pub struct Scene {
     pub(crate) bands: Option<PaintBands>,
     pub links: Vec<(Rect, String)>,
     anchors: HashMap<String, i32>,
+    link_id_to_index: HashMap<Id, usize>,
+    keyboard_links: Vec<LinkTarget>,
     pub warnings: Vec<String>,
 }
 impl Scene {
+    /// Links in reading/focus order. Distinct anchors to the same destination
+    /// retain distinct entries, wrapping does not create extra tab stops.
+    pub fn keyboard_links(&self) -> &[LinkTarget] {
+        &self.keyboard_links
+    }
+    fn add_link(&mut self, r: Rect, id: Id, href: String) {
+        if let Some(&slot) = self.link_id_to_index.get(&id) {
+            self.keyboard_links[slot].rects.push(r);
+        } else {
+            self.link_id_to_index.insert(id, self.keyboard_links.len());
+            self.keyboard_links.push(LinkTarget {
+                id,
+                href: href.clone(),
+                rects: vec![r],
+            });
+        }
+        self.links.push((r, href));
+    }
     pub fn ops(&self) -> &[Op] {
         &self.ops
     }
@@ -87,7 +114,7 @@ struct Flow {
     width: i32,
     x: i32,
     y: i32,
-    items: Vec<(i32, Item, Option<String>)>,
+    items: Vec<(i32, Item, Option<(Id, String)>)>,
     ascent: i32,
     descent: i32,
     space: bool,
@@ -162,8 +189,8 @@ impl Flow {
                 }
             };
             sc.ops.push(op);
-            if let Some(link) = link {
-                sc.links.push((r, link))
+            if let Some((id, href)) = link {
+                sc.add_link(r, id, href)
             }
         }
         self.y += self.ascent + self.descent;
@@ -216,7 +243,7 @@ impl Flow {
         }
         rtl
     }
-    fn add(&mut self, item: Item, link: Option<&str>, sc: &mut Scene) {
+    fn add(&mut self, item: Item, link: Option<(Id, &str)>, sc: &mut Scene) {
         let (w, a, d, space) = match &item {
             Item::Word(t, s) => {
                 let leading = s.leading.for_font(s.font);
@@ -239,13 +266,14 @@ impl Flow {
             gap = 0
         }
         self.x += gap;
-        self.items.push((self.x, item, link.map(str::to_owned)));
+        self.items
+            .push((self.x, item, link.map(|(id, href)| (id, href.to_owned()))));
         self.x += w;
         self.ascent = self.ascent.max(a);
         self.descent = self.descent.max(d);
         self.space = false;
     }
-    fn word(&mut self, t: &str, s: &Style, link: Option<&str>, sc: &mut Scene) {
+    fn word(&mut self, t: &str, s: &Style, link: Option<(Id, &str)>, sc: &mut Scene) {
         if t.is_empty() {
             return;
         }
@@ -274,7 +302,7 @@ impl Flow {
             self.add(Item::Word(part, s.clone()), link, sc)
         }
     }
-    fn text(&mut self, t: &str, s: &Style, link: Option<&str>, sc: &mut Scene) {
+    fn text(&mut self, t: &str, s: &Style, link: Option<(Id, &str)>, sc: &mut Scene) {
         if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::PreWrap) {
             let expanded = t.replace('\t', "    ");
             let mut rows = expanded.split('\n').peekable();
@@ -314,14 +342,14 @@ struct Builder<'a> {
     assets: &'a Assets,
 }
 impl Builder<'_> {
-    fn node(&mut self, id: Id, ps: &Style, link: Option<&str>, f: &mut Flow) {
+    fn node(&mut self, id: Id, ps: &Style, link: Option<(Id, &str)>, f: &mut Flow) {
         self.node_forced(id, ps, link, f, None)
     }
     fn node_forced(
         &mut self,
         id: Id,
         ps: &Style,
-        link: Option<&str>,
+        link: Option<(Id, &str)>,
         f: &mut Flow,
         forced: Option<i32>,
     ) {
@@ -338,7 +366,7 @@ impl Builder<'_> {
             return;
         }
         let href = if n.tag() == "a" {
-            n.attr("href").or(link)
+            n.attr("href").map(|href| (id, href)).or(link)
         } else {
             link
         };
@@ -458,7 +486,7 @@ impl Builder<'_> {
             }
         }
     }
-    fn list_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+    fn list_children(&mut self, id: Id, style: &Style, link: Option<(Id, &str)>, flow: &mut Flow) {
         let n = &self.d.nodes[id];
         let reverse = n.attr("reversed").is_some();
         let stride = if reverse { -1i64 } else { 1 };
@@ -542,7 +570,7 @@ impl Builder<'_> {
             flow.y = item_flow.y;
         }
     }
-    fn table_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+    fn table_children(&mut self, id: Id, style: &Style, link: Option<(Id, &str)>, flow: &mut Flow) {
         let mut rows = vec![];
         let mut caption = vec![];
         for &ch in &self.d.nodes[id].children {
@@ -654,7 +682,7 @@ impl Builder<'_> {
             flow.y = bottom;
         }
     }
-    fn grid_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+    fn grid_children(&mut self, id: Id, style: &Style, link: Option<(Id, &str)>, flow: &mut Flow) {
         let t = GridTracks::new(
             &style.grid.template,
             flow.width,
@@ -689,7 +717,7 @@ impl Builder<'_> {
         }
         flow.y = bottom;
     }
-    fn flex_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+    fn flex_children(&mut self, id: Id, style: &Style, link: Option<(Id, &str)>, flow: &mut Flow) {
         let gap = style.flex.gap.resolve(flow.width, style.font);
         let mut kids = Vec::new();
         let mut measures = Vec::new();
@@ -773,6 +801,8 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
             bands: None,
             links: vec![],
             anchors: HashMap::new(),
+            link_id_to_index: HashMap::new(),
+            keyboard_links: vec![],
             warnings,
         },
         assets,
@@ -781,6 +811,7 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y;
+    b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
     b.sc
 }

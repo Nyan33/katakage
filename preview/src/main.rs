@@ -1,16 +1,7 @@
 //! A framebuffer viewer for the engine, not the finished browser chrome.
-use katakage::{layout::Scene, paint::Surface, view::View};
+use katakage::{paint::Surface, view::View};
 use minifb::{CursorStyle, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::path::PathBuf;
-fn targets(scene: &Scene) -> Vec<&str> {
-    let mut out = vec![];
-    for (_, s) in &scene.links {
-        if out.last().copied() != Some(s.as_str()) {
-            out.push(s.as_str())
-        }
-    }
-    out
-}
 fn run() -> Result<(), String> {
     let path = std::env::args_os()
         .nth(1)
@@ -35,7 +26,7 @@ fn run() -> Result<(), String> {
     let mut previous_left = false;
     let mut redraw = true;
     let mut navigate = false;
-    let mut selected = None::<usize>;
+    let mut selected = None;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let raw = window.get_size();
         let size_next = (raw.0.clamp(1, 4096), raw.1.clamp(1, 4096));
@@ -72,18 +63,27 @@ fn run() -> Result<(), String> {
         });
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let left = window.get_mouse_down(MouseButton::Left);
-        let links = targets(&sc);
+        let links = sc.keyboard_links();
         if !links.is_empty() && window.is_key_pressed(Key::Tab, KeyRepeat::No) {
-            selected = Some(selected.map_or(0, |v| (v + 1) % links.len()));
+            let reverse = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+            let current = selected.and_then(|id| links.iter().position(|link| link.id == id));
+            let next = match (current, reverse) {
+                (Some(i), false) => (i + 1) % links.len(),
+                (Some(i), true) => (i + links.len() - 1) % links.len(),
+                (None, false) => 0,
+                (None, true) => links.len() - 1,
+            };
+            let target = &links[next];
+            selected = Some(target.id);
             redraw = true;
-            if let Some((r, _)) = sc.links.iter().find(|(_, s)| s == links[selected.unwrap()]) {
-                if r.y < scroll || r.y + r.h > scroll + size.1 as i32 {
-                    scroll = r.y.max(0).min((sc.height - size.1 as i32).max(0))
-                }
+            let r = target.rects[0];
+            if r.y < scroll || r.y + r.h > scroll + size.1 as i32 {
+                scroll = r.y.max(0).min((sc.height - size.1 as i32).max(0))
             }
         }
+        let selected_link = selected.and_then(|id| links.iter().find(|link| link.id == id));
         let key_link = if window.is_key_pressed(Key::Enter, KeyRepeat::No) {
-            selected.and_then(|i| links.get(i).copied())
+            selected_link.map(|link| link.href.as_str())
         } else {
             None
         };
@@ -116,15 +116,13 @@ fn run() -> Result<(), String> {
                     .chunks_exact(3)
                     .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])),
             );
-            if let Some(link) = selected.and_then(|i| links.get(i)) {
-                for (r, s) in &sc.links {
-                    if s == link {
-                        let y = r.y + r.h - 1 - scroll;
-                        if (0..size.1 as i32).contains(&y) {
-                            let row = y as usize * size.0;
-                            for x in r.x.max(0)..(r.x + r.w).min(size.0 as i32) {
-                                pixels[row + x as usize] = 0x9a3459;
-                            }
+            if let Some(link) = selected_link {
+                for r in &link.rects {
+                    let y = r.y + r.h - 1 - scroll;
+                    if (0..size.1 as i32).contains(&y) {
+                        let row = y as usize * size.0;
+                        for x in r.x.max(0)..(r.x + r.w).min(size.0 as i32) {
+                            pixels[row + x as usize] = 0x9a3459;
                         }
                     }
                 }
