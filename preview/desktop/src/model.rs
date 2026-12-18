@@ -125,7 +125,14 @@ fn name_ok(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 40 && !s.chars().any(|c| c.is_control())
 }
 #[derive(Debug)]
+struct Closed {
+    tab: Tab,
+    index: usize,
+    placeholder: Option<Id>,
+}
+#[derive(Debug)]
 pub struct Browser {
+    closed: std::collections::VecDeque<Closed>,
     pub workspaces: Vec<Workspace>,
     pub containers: Vec<Container>,
     pub tabs: Vec<Tab>,
@@ -148,6 +155,7 @@ impl Browser {
             }],
             containers: initial_containers(),
             tabs: vec![],
+            closed: Default::default(),
             workspace: 0,
             bookmarks: vec![],
             next: 1,
@@ -315,15 +323,67 @@ impl Browser {
             .get(pos + 1)
             .or_else(|| pos.checked_sub(1).and_then(|n| ordered.get(n)))
             .copied();
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        let mut placeholder = None;
         if id == active {
             if let Some(next) = alternate {
                 self.select(next)?;
             } else {
-                self.new_tab(scope)?;
+                placeholder = Some(self.new_tab(scope)?);
             }
         }
+        self.closed.push_front(Closed {
+            tab: closed,
+            index,
+            placeholder,
+        });
+        self.closed.truncate(20);
         Ok(())
+    }
+    pub fn can_reopen(&self) -> bool {
+        self.closed
+            .iter()
+            .any(|c| c.tab.workspace == self.workspace)
+    }
+    pub fn reopen(&mut self) -> Result<bool, String> {
+        let Some(i) = self
+            .closed
+            .iter()
+            .position(|c| c.tab.workspace == self.workspace)
+        else {
+            return Ok(false);
+        };
+        let replacement = self.closed[i].placeholder.and_then(|id| {
+            self.tabs.iter().position(|t| {
+                t.id == id && t.workspace == self.workspace && !t.pinned && t.trail == [Place::New]
+            })
+        });
+        if replacement.is_none() && self.tabs.len() >= MAX_TABS {
+            return Err("Close a tab before restoring another.".into());
+        }
+        let Closed { tab, index, .. } = self.closed.remove(i).unwrap();
+        if let Some(i) = replacement {
+            self.tabs.remove(i);
+        }
+        let id = tab.id;
+        self.tabs.insert(index.min(self.tabs.len()), tab);
+        self.select(id)?;
+        Ok(true)
+    }
+    /// Validate and load first: a broken/external href must not create even an empty tab.
+    pub fn link_in_background(&mut self, href: &str) -> Result<Id, String> {
+        let place = self.resolve(href, true)?;
+        let view = self.load(&place)?;
+        let current = self.active().id;
+        let scope = self.active().container;
+        let id = self.new_tab(scope)?;
+        let tab = self.active_mut();
+        tab.trail = vec![place];
+        tab.offsets = vec![None];
+        tab.cursor = 0;
+        Self::update(tab, view.as_ref());
+        self.select(current)?;
+        Ok(id)
     }
     pub fn toggle_pin(&mut self, id: Id) -> Result<(), String> {
         let t = self
@@ -577,6 +637,7 @@ impl Browser {
             return Err("Invalid bookmark.".into());
         }
         self.containers = s.containers;
+        self.closed.clear();
         self.workspaces = s.workspaces;
         self.tabs = s.tabs;
         self.workspace = s.active_workspace;
@@ -764,5 +825,56 @@ mod tests {
         let only = b.active().id;
         b.close(only).unwrap();
         assert_ne!(only, b.active().id);
+    }
+}
+
+#[cfg(test)]
+mod closed_tests {
+    use super::*;
+    #[test]
+    fn reopen_is_workspace_scoped_and_keeps_real_identity_order_history() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("first.html");
+        std::fs::write(&p, "<title>One</title>").unwrap();
+        std::fs::write(d.path().join("second.html"), "<title>Two</title>").unwrap();
+        let mut b = Browser::new(&p).unwrap();
+        let id = b.active().id;
+        b.go("first.html", false).unwrap();
+        b.go("second.html", false).unwrap();
+        b.active_mut().set_scroll(47);
+        b.toggle_pin(id).unwrap();
+        let w = b.workspace;
+        b.close(id).unwrap();
+        let standby = b.active().id;
+        let other = b.new_workspace("Separate").unwrap();
+        assert_eq!(b.workspace, other);
+        assert!(!b.can_reopen());
+        assert!(!b.reopen().unwrap());
+        b.switch(w).unwrap();
+        assert_eq!(b.active().id, standby);
+        assert!(b.reopen().unwrap());
+        assert_eq!(b.active().id, id);
+        assert!(b.active().pinned);
+        assert_eq!(b.active().stored_scroll(), Some(47));
+        assert_eq!(b.active().title, "Two");
+        assert!(!b.tabs.iter().any(|t| t.id == standby));
+        assert!(b.active().can_back());
+        b.travel(-1).unwrap();
+        assert_eq!(b.active().title, "One");
+        b.close(id).unwrap();
+        let standby = b.active().id;
+        b.go("second.html", false).unwrap();
+        b.reopen().unwrap();
+        assert!(
+            b.tabs.iter().any(|t| t.id == standby && t.title == "Two"),
+            "used replacement tab must survive"
+        );
+        let s = b.snapshot();
+        let mut fresh = Browser::new(&p).unwrap();
+        fresh.restore(s).unwrap();
+        assert!(
+            !fresh.can_reopen(),
+            "closed list is deliberately memory-only"
+        );
     }
 }

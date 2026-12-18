@@ -116,7 +116,7 @@ export component ShellWindow inherits Window {
     changed viewport-width => {root.resize-page();}
     changed viewport-height => {root.resize-page();}
     callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);
-    callback filter-tabs(string); callback open-address(string); callback page-pointer(int,float,float); callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
+    callback filter-tabs(string); callback open-address(string); callback auxiliary-link(bool,float,float); callback page-pointer(int,float,float); callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
     public function focus-address() { address-box.select-text(); }
     public function resume-address() { address-box.activate(); }
     public function shortcut(ev: KeyEvent) -> EventResult {
@@ -127,7 +127,7 @@ export component ShellWindow inherits Window {
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
             if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file {root.action("find-page");}return accept;}
             if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
-            if ev.text == "t" || ev.text == "T" { root.action("new"); return accept; }
+            if ev.text == "t" || ev.text == "T" {root.action(ev.modifiers.shift ? "reopen" : "new"); return accept; }
             if ev.text == "l" || ev.text == "L" {root.focus-address(); return accept;}
             if ev.text == "w" || ev.text == "W" {root.action("close");return accept;}
             if ev.text == "r" || ev.text == "R" {root.action("reload");return accept;}
@@ -229,7 +229,9 @@ export component ShellWindow inherits Window {
                   }
                 }
                 if !root.is-new && !root.missing-file : TouchArea {
-                    pointer-event(e)=>{if e.button==PointerEventButton.left {
+                    pointer-event(e)=>{if e.button==PointerEventButton.middle && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up) {
+                        root.auxiliary-link(e.kind==PointerEventKind.down,self.mouse-x/1px,self.mouse-y/1px);
+                    } if e.button==PointerEventButton.left {
                         if e.kind==PointerEventKind.down {doc-input.focus();root.page-pointer(0,self.mouse-x/1px,self.mouse-y/1px);}
                         if e.kind==PointerEventKind.up {root.page-pointer(2,self.mouse-x/1px,self.mouse-y/1px);}
                     }if e.kind==PointerEventKind.cancel{root.page-pointer(3,0,0);}}

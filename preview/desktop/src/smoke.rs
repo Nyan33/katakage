@@ -1034,3 +1034,98 @@ pub fn disclosure(out: &Path) -> Result<(), String> {
     println!("PASS native HTML disclosure: nested pointer/Tab/Enter/Space, hidden find results, reopened child state and unchanged tab/address. Local article only.");
     Ok(())
 }
+
+pub fn tabs(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("notes.html");
+    fs::write(&seed,"<title>Notebook</title><p><a href='other.html'>Open the study</a></p><p><a href='https://invalid.example'>Unavailable site</a></p>").map_err(|e|e.to_string())?;
+    fs::write(
+        tmp.path().join("other.html"),
+        "<title>Study</title><a href='notes.html'>Back to notes</a>",
+    )
+    .map_err(|e| e.to_string())?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-tab.png")?;
+    let middle = |query: &str| -> Result<(), String> {
+        let p = {
+            let a = app.borrow();
+            let sc = a.scene.as_ref().unwrap();
+            let r = sc.find(query, 1).first().ok_or("link absent")?.bounds[0];
+            LogicalPosition::new(
+                u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+                u.get_page_origin_y() + (r.y + r.h / 2) as f32,
+            )
+        };
+        u.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: p });
+        u.window().dispatch_event(WindowEvent::PointerPressed {
+            position: p,
+            button: PointerEventButton::Middle,
+        });
+        u.window().dispatch_event(WindowEvent::PointerReleased {
+            position: p,
+            button: PointerEventButton::Middle,
+        });
+        Ok(())
+    };
+    let original = app.borrow().browser.active().id;
+    middle("Open the study")?;
+    expect(
+        app.borrow().browser.active().id == original && app.borrow().browser.tabs.len() == 2,
+        "middle click did not preserve foreground",
+    )?;
+    let child = app.borrow().browser.tabs[1].clone();
+    expect(
+        child.title == "Study" && child.container == app.borrow().browser.active().container,
+        "background changed title/scope",
+    )?;
+    middle("Unavailable site")?;
+    expect(
+        app.borrow().browser.tabs.len() == 2,
+        "unsupported address added a background tab",
+    )?;
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        app.borrow().browser.active().id == child.id,
+        "cannot visit background article",
+    )?;
+    chord(&u, Key::Control, "w");
+    expect(
+        app.borrow().browser.active().id == original && app.borrow().browser.tabs.len() == 1,
+        "unexpected close result",
+    )?;
+    let ctrl: SharedString = Key::Control.into();
+    let shift: SharedString = Key::Shift.into();
+    u.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    u.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    key(&u, "T".into());
+    u.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    u.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    expect(
+        app.borrow().browser.active().id == child.id
+            && app.borrow().browser.active().title == "Study",
+        "Ctrl+Shift+T did not reopen exact tab",
+    )?;
+    scene(&off, &u, &app, out, "02-reopened.png")?;
+    println!("PASS native tab input: background middle click retains current tab and container; unsupported target creates no ghost tab; Ctrl+Tab, Ctrl+W and Ctrl+Shift+T recover the same tab ID, article and scope.");
+    Ok(())
+}

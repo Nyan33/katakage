@@ -50,6 +50,7 @@ struct App {
     browser: Browser,
     view: Option<View>,
     view_owner: model::Id,
+    auxiliary: Option<(i32, i32, String)>,
     // These are tiny UI overrides, never page content, and never serialized to the profile.
     document_states:
         std::collections::VecDeque<(model::Id, PathBuf, katakage::view::DisclosureState)>,
@@ -88,6 +89,7 @@ impl App {
             ui: ui.as_weak(),
             view_owner: browser.active().id,
             document_states: Default::default(),
+            auxiliary: None,
             browser,
             view,
             scene: None,
@@ -246,6 +248,7 @@ impl App {
     }
     fn reset_view(&mut self, mut v: Option<View>) {
         self.remember_disclosures();
+        self.auxiliary = None;
         self.view_owner = self.browser.active().id;
         if let Some(next) = &mut v {
             if let Some(i) = self
@@ -398,7 +401,7 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
- "menu"=>("Katakage","",vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)]),
+ "menu"=>("Katakage","",{let mut items=vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}items}),
  "tab-actions"=>{
     let target=self.browser.tabs.iter().find(|t|Some(t.id)==self.tab_context && t.workspace==self.browser.workspace);
     if let Some(t)=target {(t.title.as_str(),"",vec![menu(&format!("pin:{}",t.id),if t.pinned{"Unpin tab"}else{"Pin tab"},false),menu(&format!("close-tab:{}",t.id),"Close tab",false)])} else {("Tab","",vec![])}
@@ -653,6 +656,16 @@ impl App {
                 self.reset_view(v);
                 sync_addr = true;
             }
+            "reopen" => {
+                if !self.browser.reopen()? {
+                    return Ok(());
+                }
+                self.mount_selected(None);
+                self.save();
+                self.sync_views(true);
+                self.restore_content_focus();
+                return Ok(());
+            }
             "reload" => {
                 self.reload_clean();
                 sync_addr = true;
@@ -791,6 +804,31 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
         b.sync_views(false)
     });
     let s = a.clone();
+    u.on_auxiliary_link(move |down, x, y| {
+        let mut b = s.borrow_mut();
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let hit = b
+            .scene
+            .as_ref()
+            .and_then(|sc| sc.hit(x, y + b.browser.active().scroll))
+            .map(str::to_owned);
+        if down {
+            b.auxiliary = hit.map(|s| (x, y, s));
+            return;
+        }
+        let Some((sx, sy, old)) = b.auxiliary.take() else {
+            return;
+        };
+        if (x - sx).abs().max((y - sy).abs()) >= 4 || hit.as_deref() != Some(&old) {
+            return;
+        }
+        if let Err(message) = b.browser.link_in_background(&old) {
+            b.notice = message;
+        }
+        b.save();
+        b.sync_views(false);
+    });
+    let s = a.clone();
     u.on_page_pointer(move |phase, x, y| {
         let mut b = s.borrow_mut();
         let x = x.floor() as i32;
@@ -879,6 +917,11 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--tab-smoke")) {
+        return smoke::tabs(&PathBuf::from(
+            args.next().ok_or("--tab-smoke needs an output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--disclosure-smoke")) {
         return smoke::disclosure(&PathBuf::from(
