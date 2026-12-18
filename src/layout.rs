@@ -30,6 +30,7 @@ pub enum Op {
 }
 #[derive(Debug)]
 pub struct Scene {
+    pub canvas: Option<Color>,
     pub width: i32,
     pub height: i32,
     pub ops: Vec<Op>,
@@ -199,6 +200,9 @@ impl Builder<'_> {
             return;
         }
         let s = self.sheet.style(n, ps);
+        if matches!(n.tag(), "html" | "body") && self.sc.canvas.is_none() {
+            self.sc.canvas = s.bg;
+        }
         if s.display == Display::None {
             return;
         }
@@ -294,6 +298,7 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
         d,
         sheet: Sheet::document(d),
         sc: Scene {
+            canvas: None,
             width,
             height: 0,
             ops: vec![],

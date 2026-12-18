@@ -17,7 +17,18 @@ impl Surface {
             height: h,
             bytes: vec![255; w * h * 3],
         };
-        let off = scroll.max(0);
+        if let Some(c) = sc.canvas {
+            out.rect(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: w as i32,
+                    h: h as i32,
+                },
+                c,
+            );
+        }
+        let off = scroll.clamp(0, (sc.height - h as i32).max(0));
         for op in &sc.ops {
             match op {
                 Op::Rect(r, c) => out.rect(Rect { y: r.y - off, ..*r }, *c),

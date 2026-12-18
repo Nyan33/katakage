@@ -5,3 +5,5 @@ pub mod font;
 pub mod layout;
 pub mod paint;
 pub mod resource;
+
+pub mod view;
