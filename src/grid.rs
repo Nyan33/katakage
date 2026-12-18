@@ -100,7 +100,7 @@ impl Tracks {
             template
         };
         let count = template.len() as i32;
-        let gap = gap.clamp(0, ((width - count).max(0) / (count - 1).max(1)));
+        let gap = gap.clamp(0, (width - count).max(0) / (count - 1).max(1));
         let pixels = (width - gap * (count - 1)).max(count);
         let mut widths = template
             .iter()

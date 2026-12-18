@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sketch Index / Katakage</title>
+<link rel="stylesheet" href="styles/base.css"><style>
+main { max-width: 720px; margin: 0 auto; padding: 18px; }
+.catalog { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.catalog article { box-sizing: border-box; padding: 13px; border: 1px solid #d5c8bf; border-radius: 12px; background: #f7f0e9; }
+.catalog h2 { font-size: 21px; line-height: 28px; margin: 0; }
+.catalog .wide { grid-column: span 2; background: #292426; color: #fff; }
+.catalog .wide a { color: #ffa8ba; }
+@media (max-width: 460px) {
+  .catalog { grid-template-columns: 1fr; }
+  .catalog .wide { grid-column: auto; }
+}
+</style></head>
+<body><header><span>Workbench</span><h1>Sketch index</h1></header>
+<main><section class="catalog">
+<article class="wide"><h2>Light in the arcade</h2><p>The field note that started the workbench.</p><p><a href="../index.html">Read it</a></p></article>
+<article><h2>Letterforms</h2><p><a href="typography.html">Accents and right-to-left runs</a></p></article>
+<article><h2>Diagram</h2><img src="diagram.svg" width="160" alt="Sketch of a navigation panel"></article>
+<article><h2>Records</h2><p><a href="records.html">Tables and lists</a></p></article>
+<article><h2>Cards</h2><p><a href="cards.html">The flexible layout</a></p></article>
+</section></main>
+</body></html>
