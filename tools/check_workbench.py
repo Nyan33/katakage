@@ -60,6 +60,13 @@ with tempfile.TemporaryDirectory(prefix="katakage-workbench-") as name:
     assert set(wr) == set(nr) == {"index.html", "workbench/typography.html", "workbench/index.html"}
     assert abs(wr["index.html"] - wr["workbench/typography.html"]) < 90
     assert nr["index.html"] < nr["workbench/typography.html"] < nr["workbench/index.html"]
+    gw, gm1 = render("gallery.html", 830)
+    gn, gm2 = render("gallery.html", 390)
+    wgrid, ngrid = rows(gm1), rows(gm2)
+    assert gw[:2] == (830, 620) and gn[:2] == (390, 620)
+    assert set(wgrid) == set(ngrid) == {"index.html", "workbench/typography.html", "workbench/cards.html", "workbench/records.html"}
+    assert abs(wgrid["index.html"] - wgrid["workbench/typography.html"]) < 90
+    assert ngrid["index.html"] < ngrid["workbench/typography.html"] < ngrid["workbench/records.html"] < ngrid["workbench/cards.html"]
     table, tm = render("records.html", 700)
     found, fm = render("records.html", 700, "sandsTone")
     assert table[:2] == found[:2]
@@ -70,5 +77,5 @@ with tempfile.TemporaryDirectory(prefix="katakage-workbench-") as name:
     assert not [r for r in matches if r[0] == "find"]  # not in this fixture
     letters, matches = render("typography.html", 700, "CAFÉ")
     assert len([r for r in matches if r[0] == "find"]) == 1
-    print("Workbench CLI: responsive link geometry, tables, find pixels, Unicode case folding: OK")
+    print("Workbench CLI: responsive flex/grid link geometry, tables, find pixels, Unicode case folding: OK")
 

@@ -25,9 +25,13 @@ jobs:
       - run: cargo build --locked --offline
       - run: cargo build --manifest-path preview/Cargo.toml --locked
       - if: runner.os != 'Windows'
-        run: python3 tools/check_frames.py target/debug/katakage
+        run: |
+          python3 tools/check_frames.py target/debug/katakage
+          python3 tools/check_workbench.py target/debug/katakage
       - if: runner.os == 'Windows'
-        run: python tools/check_frames.py target/debug/katakage.exe
+        run: |
+          python tools/check_frames.py target/debug/katakage.exe
+          python tools/check_workbench.py target/debug/katakage.exe
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get -qq update
@@ -55,6 +59,10 @@ jobs:
           printf '%s\n' "FONTCONFIG_FILE=$RUNNER_TEMP/katakage-fontconfig.xml" >> "$GITHUB_ENV"
       - run: cargo fetch --manifest-path preview/desktop/Cargo.toml --locked
       - run: cargo test --manifest-path preview/desktop/Cargo.toml --locked --offline
+      - run: cargo build --manifest-path preview/desktop/Cargo.toml --locked --offline
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --smoke out/shell
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --document-smoke out/document
+      - if: runner.os == 'Linux'
+        run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --visual-audit out/design
       - if: runner.os == 'Linux'
         run: /usr/bin/python3 preview/desktop/tests/native_x11.py preview/desktop/target/debug/katakage-desktop /usr/bin/Xvfb out/shell-native

@@ -1,20 +1,18 @@
-# First local-document engine milestone
+# Validation: local prototype, not public-web readiness
 
-| Procedure | Evidence |
+This project has two runnable entry points backed by the same layout: a command-line image tool and a native Slint desktop. The old framebuffer preview remains useful for an independent pixel comparison.
+
+| Check | What it establishes |
 | --- | --- |
-| Linux Rust 1.85.1, Cargo locked/offline | Core compiled; all 13 unit and integration tests passed. No third-party crates in the core. |
-| CLI rendering of `fixtures/index.html` | 900×620: document height 512 px; 320×620: 565 px. Both yielded 50 paint operations; the arrangement, not the content, changed. |
-| Pixel check | PNG CRC and zlib stream checked; decoded RGB identical to PPM at both widths. Header and canvas used the expected stylesheet colors. |
-| Navigation state | Hit rectangle leads to the second local file; backward and forward restore the expected page. A missing file leaves the current page unchanged. |
-| Native preview | Rust binary built on Linux x86_64. This VM denies creating a Unix display socket (`EPERM`); the X11 runner could not start a screen. No claim of an interactive pass on this VM. |
-| Other operating systems | Cross-target `cargo check --all-targets` passed for the core on x86_64-pc-windows-msvc and aarch64-apple-darwin (type checks only). Native Windows/macOS build and core checks are configured in CI. No native results are claimed from the Linux development VM. |
-| Full web engine | Not claimed. No networking, JS, sandbox, user sign-in, extensions, performance benchmark or compatibility certification. |
+| `cargo test --locked --offline` | Local parser recovery, CSS cascade, wrapping, flex/grid/tables/lists, image decoding/scope, font shaping, fragments/history, explicit icon boundaries and keyboard-link rectangles. |
+| `python3 tools/check_frames.py target/debug/katakage` | Decode the CLI's actual PNGs, compare pixels with its PPMs, verify canvas colors and confirm the same first fixture reflows at both widths. |
+| `python3 tools/check_workbench.py target/debug/katakage` | Run the actual local CLI through links, responsive layouts, tables, find highlights and Unicode case folding. |
+| Desktop `--smoke` and `--document-smoke` | Actual Slint component, offscreen renderer, text input and application callbacks. A temporary isolated *test profile* and fixture directory are used. This is not OS mouse/keyboard injection. |
+| Desktop `--visual-audit` | Actual rendered 1440×900 Classic/Minimal/settings and 390px settings captures. Generated clock time and profile are fixed only for the test. The private approved reference is optional and not bundled. |
+| Linux native X11 harness | Isolated native window, mouse click, Back, initial address keyboard entry, Ctrl+T and resize. Requires a private X server; a sandbox without Unix socket support cannot establish this result locally. |
 
-The separate X11 acceptance harness launches a private Xvfb, opens the real window, compares its visible framebuffer against independently emitted PNGs, injects a link click and checks Backspace. A green run in a capable environment is still required. Widget code does not stand in for system-level verification.
+[First native shell CI run on the three operating systems](https://github.com/Nyan33/katakage/actions/runs/50253605625) passed its Linux, Windows and macOS matrix. Linux got the native X11 harness. Windows and macOS compiled, tested and ran the software smoke path, not a physical desktop interaction. [Latest checks on develop](https://github.com/Nyan33/katakage/actions?query=branch%3Adevelop) show the status of newer trees; an old green run does not certify a later branch tip.
 
+`cargo run --release --example bench_local --locked --offline -- 90` samples the single-process local document open, reflow and CPU surface path with a warm OS file cache. This does not measure OS cold startup, first native paint, FPS, account isolation, IME or the performance of other browsers.
 
-## Local desktop integration
-
-- The initial native Slint shell CI exercised the actual Linux X11 window: typing the very first address, Back via pointer, Ctrl+T, a second local address, and desktop/narrow frame sizes. See [the recorded workflow](https://github.com/Nyan33/katakage/actions/runs/50253605625).
-- The updated local build exercised profile restart, workspace identities, clock settings, photo reset, first-key focus during wallpaper decoding, both new-tab modes and the narrow layout with the compiled Slint renderer. These developer smoke frames are off-screen, not OS-level input verification.
-- Core fixtures now verify responsive flex, semantic table rows/colspan, Unicode run pixels and directional positions, transparent PNG, JPEG, SVG with blocked nested resolution, and per-document cache invalidation. All remain confined to user-selected fixture directories. This is not a web security or isolation claim.
+No public URL navigation, JavaScript, sandbox, real credentials or extension APIs are enabled. Do not equate any test result here with open-web compatibility or security.

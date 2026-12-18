@@ -1,67 +1,53 @@
 # Katakage · 片陰
 
-An independent browser engine, starting with a small local-document renderer in Rust. Open the field note, resize the window, and follow its link: Katakage parses the markup, resolves styles, breaks lines, paints the picture and maps the click to a second document. Neither Chromium, WebKit, Qt nor a system WebView is involved.
+An independent browser experiment with its own local HTML layout and CPU renderer. Its native shell offers a quiet new tab, a vertical tab rail and named local workspaces. Neither the engine nor the shell uses Chromium, WebKit, Qt or a system WebView.
 
-**This is an early prototype for trusted fixtures, not a browser for the public web.** It does not open URLs, run scripts, load extensions or store accounts. The native desktop preview is experimental. It opens local documents; it is not the finished Katakage interface.
+**Use local, trusted HTML only.** Katakage does not fetch public URLs, execute JavaScript, load extensions, handle accounts or guarantee site/process isolation. Workspace and container labels are local ways to organize tabs, not a way to isolate online identities.
 
 ![The Lightwell fixture drawn by Katakage at 900 pixels](docs/field-note-wide.png)
 
-[Same page at 320 pixels](docs/field-note-narrow.png) · [Responsive cards at 830 pixels](docs/rendered/cards-wide.png) · [Cards at 390 pixels](docs/rendered/cards-narrow.png) · [Unicode letterforms](docs/rendered/letterforms.png). These are actual engine frames, not mockups.
+[The same document at 320 pixels](docs/field-note-narrow.png). These two images are engine frames, not a screenshot of the native shell.
 
-## Run
+## Try it
 
-Install Rust with Cargo (pinned toolchain: 1.85.1). From the root of the checkout:
+Install Rust with Cargo (the repository pins 1.85.1). Run from the checkout:
 
 ```sh
-# Open the first local desktop shell. The first build fetches pinned packages.
 cargo run --manifest-path preview/desktop/Cargo.toml --locked
-
-# Or open an engine-only framebuffer window.
-cargo run --manifest-path preview/Cargo.toml --locked -- fixtures/index.html
-
-# Render without a window. Fetch pinned source once before offline builds.
-cargo fetch --locked
-cargo run --offline --locked -- fixtures/index.html --width 900 --height 620 --out frame.png
-cargo run --offline --locked -- fixtures/index.html --width 320 --height 620 --out narrow.png
+# Optional: start directly on a trusted local file.
+cargo run --manifest-path preview/desktop/Cargo.toml --locked -- fixtures/workbench/index.html
 ```
 
-In the desktop shell, type `index.html` to open the field note. See [desktop controls and checks](docs/shell.md). In the engine-only viewer, click **Read the field study**, press **Backspace** to return, or resize the window. Tab/Enter focuses and opens a link, Alt+Left/Right navigates history, Page Up/Down or the wheel scrolls, F5 reloads, Esc exits. Pass a different local HTML file on the same command line to try your own fixture. Only relative documents and resources below its directory are opened.
+Open the workbench, click a link and resize the window. **Ctrl/Cmd+L** focuses the address; **Ctrl/Cmd+T** opens a tab and **Ctrl/Cmd+F** finds rendered text. The new tab can show the logo and bookmarks or a clock and wallpaper. Select **Menu → New tab settings** to change the layout, photo, clock font and time format. [Shell controls, profile boundaries and native test instructions](docs/shell.md).
 
-For the headless tool, use `--height` and `--scroll` for slices of a document, and `--map links.tsv` for document-relative link rectangles. A `.ppm` output gives raw RGB; PNG uses stored DEFLATE blocks and is intentionally larger.
-
-Linux preview: X11 or XWayland (the X11 client libraries are required). The old framebuffer window and new Slint shell have Windows/macOS backends. GitHub CI checks the engine and starts the desktop renderer off-screen. Physical display, IME and accessibility testing remain separate. Only Linux has an automated native window input check.
-
-## What is ours?
-
-| Stage | Implemented | Not implemented |
-| --- | --- | --- |
-| DOM | Owned DOM from the pinned html5ever static parser: proper document scaffolding, entity decoding, character normalization and tree recovery | Scripting, document encodings besides UTF-8, browser quirks rendering, SVG/MathML |
-| CSS | Embedded styles, inline style, local sheets, simple/compound selectors with descendant and child relations, width media queries, specificity, source order, `!important`, basic inheritance | Combinators, pseudo-classes, style sheets over the network, full CSSOM |
-| Layout | Block and inline flow, word wrapping and long-word breaks, width/min/max, directional padding and auto margins, preformatted lines, responsive flex rows and columns, semantic tables with colspan, aspect-preserving images | CSS Grid, floats, margin collapsing, rowspan, complete inline/flex/table algorithms |
-| Paint | CPU display list, clipped RGB fills, sampled glyph masks, text underlines, antialiased borders and corners, local PNG/JPEG/P3/SVG, alpha blending, Unicode glyph runs, PNG/PPM output | Video, GPU, full complex-script, font fallback and paragraph bidi conformance |
-| Session | Hit testing, local links and block fragments, back/forward/reload, per-document relative references | Origins, storage isolation, permissions, tabs/containers, sandbox, extensions |
-
-The grayscale ASCII glyph atlas and scalable Unicode fallback are derived from DejaVu Sans 2.37. The core shapes non-ASCII runs and positions common LTR/RTL runs on each line. It does not claim full script coverage; missing glyphs show a fallback mark. [Font attribution and permission](assets/FONT-LICENSE.txt). The included arcade illustration is original procedural art, reproducible with `python3 tools/make_fixture.py`.
-
-The core crate is platform-neutral. SVG input decodes static vectors only; no nested file or data URL resolution. Each open local document caches its own bounded stylesheets and decoded images until Reload. The small Rust `preview/` uses minifb only to present pixels and receive input; it neither interprets HTML nor lays out text. This keeps the framebuffer contract testable independently of the final browser shell. Native shell design, advanced typography, web compatibility and security review are separate milestones.
-
-## Check
+The separate engine CLI needs no window. Its screenshots and link maps use the same local layout as the desktop:
 
 ```sh
 cargo fetch --locked
+cargo run --locked --offline -- fixtures/workbench/gallery.html --root fixtures --width 830 --height 620 --out gallery-wide.png
+cargo run --locked --offline -- fixtures/workbench/gallery.html --root fixtures --width 390 --height 620 --out gallery-narrow.png
+cargo run --locked --offline -- fixtures/workbench/records.html --root fixtures --find Sandstone --map hits.tsv --out highlighted.png
+```
+
+The optional older raw-frame preview is still useful for pixel regressions: `cargo run --manifest-path preview/Cargo.toml --locked -- fixtures/index.html`.
+
+## What works now
+
+- Owned DOM populated by pinned html5ever; local UTF-8 HTML, structural recovery and entities. No script execution or arbitrary encodings.
+- A small CSS cascade with local stylesheets, viewport-width media queries, common selectors, basic fonts/spacing, responsive block/inline, flex and explicit grid tracks, tables and lists. Not the full CSS standard.
+- CPU glyph and shape painting, limited Unicode shaping and line-level bidi, local PNG/JPEG/P3/SVG, and visible-text search. SVG nested resource resolution is disabled. Local page metadata supports explicitly declared PNG/SVG icons.
+- Bounded document-relative local paths, fragments, click rectangles, per-link keyboard focus geometry, Back/Forward/Reload and per-document resource caching. No service workers, cookies, account storage or browser network layer.
+- Slint + Winit presentation. The shell's renderer displays engine pixels; the engine does not delegate layout to Slint. [Font attribution](assets/FONT-LICENSE.txt) and native UI test scope are separate.
+
+## Verify the build
+
+```sh
 cargo test --locked --offline
 cargo build --locked --offline
 python3 tools/check_frames.py target/debug/katakage
-cargo build --manifest-path preview/Cargo.toml --locked
+python3 tools/check_workbench.py target/debug/katakage
+cargo test --manifest-path preview/desktop/Cargo.toml --locked
+cargo run --manifest-path preview/desktop/Cargo.toml --locked -- --smoke out/shell
 ```
 
-On Windows use `python` and `target/debug/katakage.exe`. The frame check independently decodes PNG with Python's standard library, compares every pixel against raw PPM, checks canvas colors and validates reflow at both sizes.
-
-For interactive Linux regression, run the following in a normal environment that permits **private Unix sockets**; it owns a dedicated Xvfb screen, never a personal desktop:
-
-```sh
-python3 tools/check_window_x11.py preview/target/debug/katakage-preview target/debug/katakage /usr/bin/Xvfb
-```
-
-It checks real X11 resize, presentation, click and Backspace, requiring Xvfb, xauth, xwininfo, libXtst and Pillow with XCB. [Validation status and boundaries](docs/validation.md).
-
+Use `python` and `target/debug/katakage.exe` on Windows. The workflow builds the core and Slint desktop and runs tests on Linux, Windows and macOS. A separate Linux job step uses a private X11 display for actual system input. Offscreen software tests on other systems are not native desktop acceptance; see [validation](docs/validation.md).
