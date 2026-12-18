@@ -6,6 +6,7 @@ mod frame;
 mod model;
 mod native_probe;
 mod newtab;
+mod omnibox;
 mod pagefocus;
 mod profile;
 mod selection;
@@ -21,7 +22,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-slint::slint! { export { ShellWindow, TabItem, MenuItemData, Favorite, FaceTile } from "ui/shell.slint"; }
+slint::slint! { export { ShellWindow, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow } from "ui/shell.slint"; }
 fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(slint::VecModel::from(items)))
 }
@@ -50,6 +51,8 @@ struct App {
     browser: Browser,
     view: Option<View>,
     view_owner: model::Id,
+    complete: omnibox::Complete,
+    builtin_catalog: bool,
     auxiliary: Option<(i32, i32, String)>,
     // These are tiny UI overrides, never page content, and never serialized to the profile.
     document_states:
@@ -88,6 +91,8 @@ impl App {
         let mut me = Self {
             ui: ui.as_weak(),
             view_owner: browser.active().id,
+            complete: Default::default(),
+            builtin_catalog: false,
             document_states: Default::default(),
             auxiliary: None,
             browser,
@@ -168,6 +173,12 @@ impl App {
             }
         }
         self.view_owner = self.browser.active().id;
+        self.builtin_catalog =
+            p.0.join("fixture-v1/index.html")
+                .canonicalize()
+                .ok()
+                .as_deref()
+                == Some(&self.seed);
         self.profile = Some(p);
         self.cache_current_icon();
     }
@@ -247,6 +258,7 @@ impl App {
         self.mount_selected(None);
     }
     fn reset_view(&mut self, mut v: Option<View>) {
+        self.reset_completions();
         self.remember_disclosures();
         self.auxiliary = None;
         self.view_owner = self.browser.active().id;
@@ -294,6 +306,10 @@ impl App {
     }
     fn sync_views(&mut self, reset_address: bool) {
         let Some(u) = self.ui.upgrade() else { return };
+        if reset_address {
+            self.reset_completions();
+            u.invoke_clear_classic_input();
+        }
         self.refresh_corner_dpi();
         let t = self.browser.active();
         u.set_window_title(format!("{} | Katakage", t.title).into());
@@ -779,6 +795,25 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     let s = a.clone();
     u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
     let s = a.clone();
+    u.on_edit_location(move |q, source| s.borrow_mut().edit_location(q.as_str(), source));
+    let s = a.clone();
+    u.on_step_completion(move |back| s.borrow_mut().step_completion(back));
+    let s = a.clone();
+    u.on_dismiss_completions(move || s.borrow_mut().reset_completions());
+    let s = a.clone();
+    u.on_submit_location(move |text, source| {
+        s.borrow_mut()
+            .accept_completion(None, text.as_str(), source)
+    });
+    let s = a.clone();
+    u.on_pick_completion(move |i, origin| {
+        if i >= 0 {
+            s.borrow_mut()
+                .accept_completion(Some(i as usize), "", origin)
+        }
+    });
+
+    let s = a.clone();
     u.on_tab_context(move |id, y| s.borrow_mut().open_tab_context(id as u64, y));
     let s = a.clone();
     u.on_focus_step(move |back| s.borrow_mut().focus_step(back));
@@ -917,6 +952,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--address-smoke")) {
+        return smoke::address(&PathBuf::from(
+            args.next()
+                .ok_or("--address-smoke needs an output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--tab-smoke")) {
         return smoke::tabs(&PathBuf::from(

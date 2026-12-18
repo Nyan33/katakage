@@ -878,3 +878,146 @@ mod closed_tests {
         );
     }
 }
+
+#[derive(Clone, Debug)]
+pub struct Completion {
+    pub title: String,
+    pub place: Place,
+}
+impl Browser {
+    /// Local, bounded and side-effect free. Never enumerate directories or ask a service.
+    pub fn completions(&self, input: &str, builtin: bool) -> Vec<Completion> {
+        let q = input.trim().to_lowercase();
+        if q.is_empty() || q.chars().count() > 256 || q.chars().any(char::is_control) {
+            return vec![];
+        }
+        let active = self.active();
+        let mut choices: Vec<(usize, usize, usize, Completion)> = vec![];
+        let mut seq = 0usize;
+        let mut consider = |title: &str, place: &Place, source: usize| {
+            let Some(path) = place.path() else { return };
+            let short = path.to_string_lossy().replace('\\', "/");
+            let name = short.rsplit('/').next().unwrap_or(&short);
+            let low = title.to_lowercase();
+            let path_low = short.to_lowercase();
+            let base = name.to_lowercase();
+            let rank = if low == q || path_low == q || base == q {
+                0
+            } else if low.starts_with(&q) || base.starts_with(&q) {
+                1
+            } else if low.split_whitespace().any(|w| w.starts_with(&q)) || path_low.starts_with(&q)
+            {
+                2
+            } else if low.contains(&q) || path_low.contains(&q) {
+                3
+            } else {
+                return;
+            };
+            let display = if title.is_empty() { name } else { title };
+            choices.push((
+                rank,
+                source,
+                seq,
+                Completion {
+                    title: display.to_owned(),
+                    place: place.clone(),
+                },
+            ));
+            seq += 1;
+        };
+        let mut ctx: Vec<_> = self
+            .tabs
+            .iter()
+            .rev()
+            .filter(|t| t.workspace == self.workspace && t.container == active.container)
+            .take(48)
+            .collect();
+        if let Some(i) = ctx.iter().position(|t| t.id == active.id) {
+            ctx.swap(0, i)
+        } else {
+            ctx.insert(0, active)
+        }
+        for t in &ctx {
+            consider(&t.title, t.place(), 0);
+        }
+        for t in &ctx {
+            for p in t.trail[..=t.cursor].iter().rev().take(12) {
+                consider("", p, 3);
+            }
+        }
+        // Bookmarks are global when explicitly opened in the Bookmarks menu. Do not suggest
+        // another workspace/container's custom title merely because a bookmark exists there.
+        for (title, p) in self.bookmarks.iter().take(96) {
+            if ctx.iter().any(|t| t.trail.contains(p)) {
+                consider(title, p, 1)
+            }
+        }
+        if builtin {
+            for (path, title) in [
+                ("index.html", "Lightwell"),
+                ("study.html", "Study"),
+                ("workbench/index.html", "Work Bench"),
+                ("workbench/cards.html", "Specimen Cards"),
+                ("workbench/typography.html", "Letterforms"),
+                ("workbench/gallery.html", "Sketch Index"),
+                ("workbench/records.html", "Materials Ledger"),
+                ("workbench/disclosure.html", "Folded plan"),
+            ] {
+                consider(title, &Place::Document(path.into()), 2)
+            }
+        }
+        choices.sort_by_key(|(r, s, i, _)| (*r, *s, *i));
+        let mut out: Vec<Completion> = Vec::with_capacity(6);
+        for (_, _, _, c) in choices {
+            if !out.iter().any(|old| old.place == c.place) {
+                out.push(c);
+                if out.len() == 6 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    #[test]
+    fn no_scan_no_remote_and_no_cross_workspace_or_container_suggestions() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("one.html");
+        std::fs::write(&p, "<title>Visible atlas</title>").unwrap();
+        std::fs::write(
+            d.path().join("draft.html"),
+            "<title>Unopened secret draft</title>",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("private.html"),
+            "<title>Warehouse payroll</title>",
+        )
+        .unwrap();
+        let mut b = Browser::new(&p).unwrap();
+        b.go("one.html", false).unwrap();
+        assert!(b.completions("draft", false).is_empty());
+        assert!(b.completions("Sketch Index", false).is_empty());
+        assert_eq!(b.completions("atlas", false)[0].title, "Visible atlas");
+        b.new_container_copy("Office").unwrap();
+        b.go("private.html", false).unwrap();
+        b.bookmark();
+        assert_eq!(b.completions("payroll", false).len(), 1);
+        let office = b.active().id;
+        b.cycle(false).unwrap();
+        assert_ne!(b.active().id, office);
+        assert!(b.completions("payroll", false).is_empty());
+        assert!(b.completions("private", false).is_empty());
+        let w = b.workspace;
+        b.new_workspace("Separate").unwrap();
+        assert!(b.completions("atlas", false).is_empty());
+        b.switch(w).unwrap();
+        assert!(b.completions("https://remote.invalid", true).is_empty());
+        assert_eq!(b.completions("letter", true)[0].title, "Letterforms");
+        assert!(b.completions("", true).is_empty());
+    }
+}

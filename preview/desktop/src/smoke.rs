@@ -1129,3 +1129,128 @@ pub fn tabs(out: &Path) -> Result<(), String> {
     println!("PASS native tab input: background middle click retains current tab and container; unsupported target creates no ghost tab; Ctrl+Tab, Ctrl+W and Ctrl+Shift+T recover the same tab ID, article and scope.");
     Ok(())
 }
+
+/// All suggestions come from already scoped state or this known bundled catalog. Real typing,
+/// arrows, Enter, Escape and a pointer pick go through the ordinary editable widgets.
+pub fn address(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let profile = Profile(tmp.path().join("profile"));
+    let seed = profile.built_in()?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, false)?));
+    app.borrow_mut().bind_profile(profile, false);
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(1000., 650.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    u.invoke_focus_address();
+    let type_text = |q: &str| {
+        for c in q.chars() {
+            key(&u, c.to_string().into());
+        }
+    };
+    type_text("spec");
+    expect(
+        u.get_completion_visible()
+            && u.get_completions()
+                .row_data(0)
+                .is_some_and(|r| r.title.as_str() == "Specimen Cards"),
+        "ordinary typing did not suggest a bundled local title",
+    )?;
+    expect(
+        u.get_address() == "spec" && u.get_address_focused(),
+        "autocomplete replaced typing or moved focus",
+    )?;
+    key(&u, Key::DownArrow.into());
+    expect(
+        u.get_completion_active() == 0,
+        "Down arrow did not select a result",
+    )?;
+    scene(&off, &u, &app, out, "01-address.png")?;
+    key(&u, Key::Return.into());
+    expect(
+        app.borrow()
+            .browser
+            .active()
+            .title
+            .contains("Specimen Cards")
+            && !u.get_completion_visible(),
+        "Enter did not navigate selected result",
+    )?;
+    chord(&u, Key::Control, "l");
+    type_text("folded");
+    key(&u, Key::Escape.into());
+    expect(
+        u.get_address() == "folded" && !u.get_completion_visible(),
+        "Escape erased raw text or stayed open",
+    )?;
+    chord(&u, Key::Control, "l");
+    type_text("record");
+    expect(u.get_completion_visible(), "pointer test lacked result")?;
+    click(
+        &u,
+        u.get_completion_left() + 30.,
+        u.get_completion_top() + 21.,
+    );
+    expect(
+        app.borrow()
+            .browser
+            .active()
+            .title
+            .contains("Materials Ledger"),
+        "pointer row did not open local record",
+    )?;
+    chord(&u, Key::Control, "t");
+    app.borrow_mut().action("classic")?;
+    click(
+        &u,
+        u.get_classic_field_left() + 54.,
+        u.get_classic_field_top() + 20.,
+    );
+    type_text("Letter");
+    expect(
+        u.get_completion_visible() && u.get_completion_source() == 2 && !u.get_address_focused(),
+        "Classic search not an independent editable field",
+    )?;
+    scene(&off, &u, &app, out, "02-classic-search.png")?;
+    key(&u, Key::Return.into());
+    expect(
+        app.borrow().browser.active().title.contains("Letterforms"),
+        "Classic Enter did not navigate ordinary local title",
+    )?;
+    chord(&u, Key::Control, "l");
+    type_text("https://no-network.invalid");
+    expect(
+        !u.get_completion_visible(),
+        "nonlocal unsupported input triggered suggestions",
+    )?;
+    key(&u, Key::Return.into());
+    expect(
+        app.borrow().browser.active().title.contains("Letterforms"),
+        "unsupported URL navigated",
+    )?;
+    chord(&u, Key::Control, "t");
+    expect(
+        u.get_classic_query().is_empty(),
+        "new Classic tab carried over old search text",
+    )?;
+    u.window().set_size(LogicalSize::new(390., 520.));
+    scene(&off, &u, &app, out, "03-narrow-empty.png")?;
+    u.invoke_focus_address();
+    type_text("workbench");
+    key(&u, Key::UpArrow.into());
+    let last = u.get_completions().row_count() as i32 - 1;
+    expect(
+        last >= 3 && u.get_completion_active() == last && u.get_completion_visible(),
+        "narrow suggestion list or Up wrap failed",
+    )?;
+    scene(&off, &u, &app, out, "04-narrow-results.png")?;
+    key(&u, Key::Escape.into());
+    println!("PASS address + Classic: genuine edit focus, scoped bundled titles, Up/Down + Enter, Escape preserving raw input, click result, independent Classic field, no network on unsupported address.");
+    Ok(())
+}

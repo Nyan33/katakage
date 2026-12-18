@@ -67,3 +67,6 @@ While this process is open, a tab remembers which nested disclosures it toggled 
 
 ### Browser tab shortcuts
 Middle-click a link in a local page to open it in a background tab in the current workspace and container. An invalid or unsupported link leaves no empty tab. Ctrl/Cmd+Shift+T or **Menu → Reopen closed tab** returns the most recently closed tab in this workspace, with its same ID, container, pin, location history and scroll positions. The list is limited to 20 across the process; it is not saved across restarts. `--tab-smoke DIR` drives these gestures on a private pair of articles.
+
+### Search in the address bar or on Classic
+Typing a title or a filename offers up to six local pages. The normal profile knows the bundled examples (try **Letterforms**); otherwise results use already opened tabs and recent visits from the current workspace **and** container. A saved bookmark title is suggested only when the page is already in that scope. There is no remote completion service and no directory scan. Arrows select a row, Enter or a click opens it, and Escape dismisses the dropdown without changing what you typed. Explicit file paths keep their exact meaning. Try `katakage-desktop --address-smoke out/address` for actual input and screenshots on both layouts.
