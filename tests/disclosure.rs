@@ -63,3 +63,53 @@ fn links_take_priority_inside_a_summary_and_css_can_hide_the_control() {
         Some(PageAction::Link("page.html"))
     );
 }
+
+#[test]
+fn disclosure_snapshots_do_not_restore_into_other_roots_or_edited_pages() {
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Temp(
+        std::env::temp_dir().join(format!(
+            "katakage-disclosure-snapshot-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )),
+    );
+    let sub = dir.0.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let page = sub.join("index.html");
+    std::fs::write(
+        &page,
+        "<details><summary>Test summary</summary><p>Saved body</p></details>",
+    )
+    .unwrap();
+    let mut first = View::open_in(&dir.0, &page).unwrap();
+    assert!(first.snapshot_disclosures().is_none());
+    let key = first.layout_viewport(500, 350).disclosures()[0].key;
+    assert!(first.toggle_disclosure(key).unwrap());
+    let snap = first.snapshot_disclosures().unwrap();
+    let mut remounted = View::open_in(&dir.0, &page).unwrap();
+    let mut other_root = View::open_in(&sub, &page).unwrap();
+    assert!(remounted.restore_disclosures(&snap));
+    assert_ne!(remounted.layout(500).disclosures()[0].key, key);
+    assert!(remounted.layout(500).disclosures()[0].open);
+    assert!(!other_root.restore_disclosures(&snap));
+    assert!(!other_root.layout(500).disclosures()[0].open);
+    assert!(!first.toggle_disclosure(key).unwrap());
+    assert!(first.snapshot_disclosures().is_none());
+    std::fs::write(
+        &page,
+        "<details><summary>Edited label!</summary><p>Saved body</p></details>",
+    )
+    .unwrap();
+    let mut edited = View::open_in(&dir.0, &page).unwrap();
+    assert!(!edited.restore_disclosures(&snap));
+    assert!(!edited.layout(500).disclosures()[0].open);
+}

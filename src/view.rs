@@ -13,12 +13,22 @@ use std::{
 mod page_icon;
 pub use page_icon::PageIcon;
 
+/// Ephemeral disclosure state. Does not contain HTML text, execute any action
+/// or grant access to the named file. Not a serializable browser profile.
+#[derive(Clone)]
+pub struct DisclosureState {
+    root: PathBuf,
+    path: PathBuf,
+    source_fingerprint: (usize, u64),
+    overrides: HashMap<usize, bool>,
+}
 pub struct Page {
     pub path: PathBuf,
     pub title: String,
     icon: Option<PageIcon>,
     instance: u64,
     disclosures: HashMap<usize, bool>,
+    source_fingerprint: (usize, u64),
     document: Document,
     assets: Assets,
 }
@@ -32,7 +42,15 @@ impl Page {
         if !path.starts_with(root) || !resource::is_html(&path) || !path.is_file() {
             return Err("Expected HTML in the fixture directory".into());
         }
-        let doc = Document::parse(&resource::text(&path, 2_000_000)?)?;
+        let source = resource::text(&path, 2_000_000)?;
+        let source_fingerprint = (
+            source.len(),
+            std::hash::BuildHasher::hash_one(
+                &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new(),
+                source.as_bytes(),
+            ),
+        );
+        let doc = Document::parse(&source)?;
         let title = doc
             .nodes
             .iter()
@@ -53,6 +71,7 @@ impl Page {
             icon,
             instance: crate::text_selection::epoch(),
             disclosures: HashMap::new(),
+            source_fingerprint,
             document: doc,
             assets,
         })
@@ -115,6 +134,27 @@ impl View {
             &self.page.disclosures,
         )
     }
+    /// Store only modified disclosure choices. Bind this to the current tab in the shell.
+    pub fn snapshot_disclosures(&self) -> Option<DisclosureState> {
+        (!self.page.disclosures.is_empty()).then(|| DisclosureState {
+            root: self.root.clone(),
+            path: self.page.path.clone(),
+            source_fingerprint: self.page.source_fingerprint,
+            overrides: self.page.disclosures.clone(),
+        })
+    }
+    /// Reapply state only to a freshly verified copy of the exact same local
+    /// document. This visual hint is not an authenticity or permissions check.
+    pub fn restore_disclosures(&mut self, snapshot: &DisclosureState) -> bool {
+        if snapshot.root != self.root
+            || snapshot.path != self.page.path
+            || snapshot.source_fingerprint != self.page.source_fingerprint
+        {
+            return false;
+        }
+        self.page.disclosures.clone_from(&snapshot.overrides);
+        true
+    }
     /// Toggle a disclosure in this one local page. No script, navigation or I/O.
     pub fn toggle_disclosure(&mut self, key: DisclosureKey) -> Result<bool, String> {
         if key.page != self.page.instance {
@@ -127,13 +167,19 @@ impl View {
             .get(key.node)
             .filter(|n| n.tag() == "details")
             .ok_or("Unknown disclosure")?;
-        let on = self
+        let default = node.attr("open").is_some();
+        let on = !self
             .page
             .disclosures
-            .entry(key.node)
-            .or_insert_with(|| node.attr("open").is_some());
-        *on = !*on;
-        Ok(*on)
+            .get(&key.node)
+            .copied()
+            .unwrap_or(default);
+        if on == default {
+            self.page.disclosures.remove(&key.node);
+        } else {
+            self.page.disclosures.insert(key.node, on);
+        }
+        Ok(on)
     }
     fn visit(&mut self, mut next: Location) -> Result<Location, String> {
         // A fragment change does not reread or reparse the current document.
