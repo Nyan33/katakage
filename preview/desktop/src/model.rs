@@ -67,6 +67,8 @@ pub struct Tab {
     pub workspace: Id,
     pub container: Id,
     pub title: String,
+    #[serde(default)]
+    pub pinned: bool,
     pub scroll: i32,
     trail: Vec<Place>,
     #[serde(default)]
@@ -181,6 +183,7 @@ impl Browser {
             workspace: self.workspace,
             container,
             title: "New tab".into(),
+            pinned: false,
             scroll: 0,
             trail: vec![Place::New],
             offsets: vec![Some(0)],
@@ -303,29 +306,45 @@ impl Browser {
             .ok_or("Tab is outside this workspace.")?;
         let active = self.active().id;
         let scope = self.tabs[index].container;
+        let ordered: Vec<_> = self.matches("").map(|t| t.id).collect();
+        let pos = ordered.iter().position(|v| *v == id).unwrap();
+        let alternate = ordered
+            .get(pos + 1)
+            .or_else(|| pos.checked_sub(1).and_then(|n| ordered.get(n)))
+            .copied();
         self.tabs.remove(index);
         if id == active {
-            if let Some(next) = self
-                .tabs
-                .iter()
-                .skip(index)
-                .chain(self.tabs.iter().rev())
-                .find(|t| t.workspace == self.workspace)
-                .map(|t| t.id)
-            {
-                self.select(next)?
+            if let Some(next) = alternate {
+                self.select(next)?;
             } else {
                 self.new_tab(scope)?;
             }
         }
         Ok(())
     }
+    pub fn toggle_pin(&mut self, id: Id) -> Result<(), String> {
+        let t = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.workspace == self.workspace && t.id == id)
+            .ok_or("Tab is outside this workspace.")?;
+        t.pinned = !t.pinned;
+        Ok(())
+    }
     pub fn matches<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Tab> + 'a {
         let q = query.to_lowercase();
-        self.tabs.iter().filter(move |t| {
-            t.workspace == self.workspace
-                && (t.title.to_lowercase().contains(&q) || t.address().to_lowercase().contains(&q))
-        })
+        let mut rows: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.workspace == self.workspace
+                    && (q.is_empty()
+                        || t.title.to_lowercase().contains(&q)
+                        || t.address().to_lowercase().contains(&q))
+            })
+            .collect();
+        rows.sort_by_key(|t| !t.pinned);
+        rows.into_iter()
     }
     fn resolve(&self, raw: &str, link: bool) -> Result<Place, String> {
         let s = raw.trim();
@@ -577,6 +596,34 @@ mod tests {
     fn b() -> Browser {
         Browser::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/index.html"))
             .unwrap()
+    }
+    #[test]
+    fn pinning_orders_visible_tabs_without_moving_contexts_or_changing_selection() {
+        let mut b = b();
+        let first = b.active().id;
+        let second = b.new_tab(1).unwrap();
+        let third = b.new_tab(0).unwrap();
+        b.toggle_pin(second).unwrap();
+        assert_eq!(b.active().id, third);
+        assert_eq!(
+            b.matches("").map(|t| t.id).collect::<Vec<_>>(),
+            [second, first, third]
+        );
+        b.cycle(false).unwrap();
+        assert_eq!(b.active().id, second);
+        assert_eq!(b.active().container, 1);
+        let another = b.new_workspace("Other").unwrap();
+        assert!(b.toggle_pin(first).is_err());
+        b.switch(0).unwrap();
+        b.move_active(another).unwrap();
+        assert!(b.active().pinned);
+        assert_eq!(b.active().container, 1);
+        let mut fresh = super::tests::b();
+        fresh.restore(b.snapshot()).unwrap();
+        assert!(fresh.active().pinned);
+        assert_eq!(fresh.active().id, second);
+        fresh.close(second).unwrap();
+        assert_eq!(fresh.active().workspace, another);
     }
     #[test]
     fn no_remote_or_outside_navigation() {

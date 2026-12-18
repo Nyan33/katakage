@@ -42,6 +42,19 @@ fn click(ui: &ShellWindow, x: f32, y: f32) {
         button: PointerEventButton::Left,
     });
 }
+fn context_click(ui: &ShellWindow, x: f32, y: f32) {
+    let pos = LogicalPosition::new(x, y);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Right,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Right,
+    });
+}
 fn scene(
     win: &MinimalSoftwareWindow,
     ui: &ShellWindow,
@@ -340,6 +353,10 @@ pub fn visual(out: &Path) -> Result<(), String> {
             }
             a.browser.go(page, false)?;
             a.browser.bookmark();
+            if i < 2 {
+                let id = a.browser.active().id;
+                a.browser.toggle_pin(id)?;
+            }
         }
         a.browser.new_tab(0)?;
         a.reset_view(None);
@@ -513,6 +530,21 @@ pub fn document(out: &Path) -> Result<(), String> {
             && u.get_window_title().contains("Workshop notebook"),
         "restored local file did not reload into original tab",
     )?;
+    context_click(&u, 27., 120.);
+    expect(
+        u.get_panel().as_str() == "tab-actions" && app.borrow().browser.active().id == original,
+        "secondary tab click changed active page or did not open actions",
+    )?;
+    click(&u, 113., u.get_tab_menu_y() + 63.);
+    expect(
+        u.get_tab_group_gap()
+            && u.get_tabs()
+                .row_data(0)
+                .is_some_and(|t| t.id == second as i32 && t.pinned)
+            && app.borrow().browser.active().id == original,
+        "Pin must group the background tab without switching",
+    )?;
+    scene(&off, &u, &app, out, "05-pinned-background.png")?;
     chord(
         &u,
         Key::Control,
@@ -522,6 +554,15 @@ pub fn document(out: &Path) -> Result<(), String> {
         app.borrow().browser.active().id == second,
         "recovery discarded other document",
     )?;
+    chord(&u, Key::Shift, slint::SharedString::from(Key::F10).as_str());
+    expect(
+        u.get_panel().as_str() == "tab-actions"
+            && u.get_menu_items()
+                .row_data(0)
+                .is_some_and(|m| m.title.as_str() == "Unpin tab"),
+        "keyboard context menu did not reflect the pinned tab",
+    )?;
+    key(&u, Key::Escape.into());
     chord(&u, Key::Control, "f");
     for c in "nonexistent".chars() {
         key(&u, c.to_string().into());

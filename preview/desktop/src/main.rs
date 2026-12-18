@@ -1,5 +1,6 @@
 //! The native renderer hosts a first-party fixture engine. It does not embed a web view.
 mod clockface;
+mod docbadge;
 mod findbar;
 mod frame;
 mod model;
@@ -34,6 +35,7 @@ struct App {
     view: Option<View>,
     scene: Option<Scene>,
     size: (i32, i32),
+    tab_context: Option<model::Id>,
     find: findbar::FindBar,
     panel: String,
     query: String,
@@ -63,6 +65,7 @@ impl App {
             view,
             scene: None,
             size: (0, 0),
+            tab_context: None,
             find: Default::default(),
             panel: String::new(),
             query: String::new(),
@@ -203,14 +206,28 @@ impl App {
             u.set_address(t.address().into());
         }
         u.set_query(self.query.as_str().into());
+        let matches: Vec<_> = self.browser.matches(&self.query).collect();
+        let pinned = matches.iter().filter(|p| p.pinned).count();
+        let gap = pinned > 0 && pinned < matches.len();
+        u.set_tab_group_gap(gap);
         u.set_tabs(rows(
-            self.browser
-                .matches(&self.query)
-                .map(|p| TabItem {
-                    id: p.id as i32,
-                    title: p.title.clone().into(),
-                    active: p.id == t.id,
-                    is_new: p.place() == &Place::New,
+            matches
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let icon = docbadge::make(&p.title, &p.address());
+                    TabItem {
+                        id: p.id as i32,
+                        title: p.title.clone().into(),
+                        active: p.id == t.id,
+                        is_new: p.place() == &Place::New,
+                        pinned: p.pinned,
+                        below_divider: gap && i >= pinned,
+                        starts_group: gap && i == pinned,
+                        letter: icon.letter.into(),
+                        paper: icon.paper,
+                        ink: icon.ink,
+                    }
                 })
                 .collect(),
         ));
@@ -220,9 +237,16 @@ impl App {
                 .iter()
                 .take(6)
                 .enumerate()
-                .map(|(i, (n, _))| Favorite {
-                    id: i as i32,
-                    title: n.as_str().into(),
+                .map(|(i, (n, p))| {
+                    let icon = docbadge::make(n, &p.address());
+                    Favorite {
+                        id: i as i32,
+                        title: n.as_str().into(),
+                        short_name: docbadge::short(n).into(),
+                        letter: icon.letter.into(),
+                        paper: icon.paper,
+                        ink: icon.ink,
+                    }
                 })
                 .collect(),
         ));
@@ -230,11 +254,41 @@ impl App {
         self.new_tab_art();
         self.paint(false);
     }
+    fn restore_content_focus(&self) {
+        if let Some(u) = self.ui.upgrade() {
+            if self.find.opened {
+                u.invoke_focus_find();
+            } else if self.view.is_none() {
+                u.invoke_resume_address();
+            } else {
+                u.invoke_focus_page();
+            }
+        }
+    }
+    fn open_tab_context(&mut self, id: model::Id, y: f32) {
+        if self
+            .browser
+            .tabs
+            .iter()
+            .any(|t| t.workspace == self.browser.workspace && t.id == id)
+        {
+            self.tab_context = Some(id);
+            self.panel = "tab-actions".into();
+            if let Some(u) = self.ui.upgrade() {
+                u.set_tab_menu_y(y);
+            }
+            self.sync_menu();
+        }
+    }
     fn sync_menu(&self) {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
  "menu"=>("Katakage","",vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)]),
+ "tab-actions"=>{
+    let target=self.browser.tabs.iter().find(|t|Some(t.id)==self.tab_context && t.workspace==self.browser.workspace);
+    if let Some(t)=target {(t.title.as_str(),"",vec![menu(&format!("pin:{}",t.id),if t.pinned{"Unpin tab"}else{"Pin tab"},false),menu(&format!("close-tab:{}",t.id),"Close tab",false)])} else {("Tab","",vec![])}
+ },
  "settings"=>("New tab settings","",vec![menu("minimal","Minimal",!self.classic),menu("classic","Classic",self.classic)]),
  "workspaces"=>("Workspaces","",self.browser.workspaces.iter().map(|w|menu(&format!("workspace:{}",w.id),&w.name,w.id==self.browser.workspace)).collect()),
  "move-list"=>("Move tab to workspace",if self.browser.workspaces.len()==1 {"Create a second workspace first."} else {"The tab keeps its container and history."},self.browser.workspaces.iter().filter(|w|w.id!=self.browser.workspace).map(|w|menu(&format!("move:{}",w.id),&w.name,false)).collect()),
@@ -321,6 +375,38 @@ impl App {
         let mut sync_addr = false;
         let mut focus = false;
         match act {
+            "tab-actions-key" => {
+                let id = self.browser.active().id;
+                self.open_tab_context(id, 70.);
+                return Ok(());
+            }
+            _ if act.starts_with("pin:") => {
+                let id = act[4..].parse().map_err(|_| "Unknown tab")?;
+                self.browser.toggle_pin(id)?;
+                self.tab_context = None;
+                self.panel.clear();
+                self.save();
+                self.sync_views(false);
+                self.restore_content_focus();
+                return Ok(());
+            }
+            _ if act.starts_with("close-tab:") => {
+                let id = act[10..].parse().map_err(|_| "Unknown tab")?;
+                let was_active = self.browser.active().id == id;
+                self.browser.close(id)?;
+                self.tab_context = None;
+                self.panel.clear();
+                if was_active {
+                    self.mount_selected(None);
+                }
+                self.save();
+                self.sync_views(was_active);
+                self.restore_content_focus();
+                if was_active && self.browser.active().place() == &Place::New {
+                    u.invoke_focus_address();
+                }
+                return Ok(());
+            }
             "find-page" => {
                 if self.view.is_some() {
                     self.panel.clear();
@@ -443,7 +529,6 @@ impl App {
                             mounted = Some(self.browser.other_container(id)?);
                         }
                         "tab" => self.browser.select(id)?,
-                        "close-tab" => self.browser.close(id)?,
                         "fav" => {
                             let p = self
                                 .browser
@@ -479,6 +564,9 @@ impl App {
             self.save();
         }
         self.sync_views(sync_addr);
+        if act == "dismiss" {
+            self.restore_content_focus();
+        }
         if focus {
             u.invoke_focus_address();
         }
@@ -506,6 +594,8 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     u.on_save_axis(move || s.borrow_mut().save());
     let s = a.clone();
     u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
+    let s = a.clone();
+    u.on_tab_context(move |id, y| s.borrow_mut().open_tab_context(id as u64, y));
     let s = a.clone();
     u.on_select_tab(move |id| s.borrow_mut().handle(&format!("tab:{id}")));
     let s = a.clone();
