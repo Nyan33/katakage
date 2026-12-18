@@ -35,3 +35,6 @@ mod text_selection;
 pub use text_selection::{TextPoint, TextSelection};
 
 mod color;
+
+mod semantics;
+pub use semantics::Heading;

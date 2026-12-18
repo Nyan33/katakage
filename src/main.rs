@@ -98,6 +98,17 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        for h in scene.outline() {
+            let fragment = h
+                .fragment
+                .as_deref()
+                .filter(|s| !s.chars().any(|c| c.is_control()))
+                .unwrap_or("");
+            info.push_str(&format!(
+                "heading\t{}\t{}\t{}\t{}\n",
+                h.level, h.bounds.y, fragment, h.name
+            ));
+        }
         for (i, m) in matches.iter().enumerate() {
             for r in &m.bounds {
                 info.push_str(&format!("find\t{i}\t{}\t{}\t{}\t{}\n", r.x, r.y, r.w, r.h));

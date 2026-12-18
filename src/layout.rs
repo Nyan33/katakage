@@ -55,6 +55,7 @@ pub struct LinkTarget {
     pub id: Id,
     pub href: String,
     pub rects: Vec<Rect>,
+    pub accessible_name: Option<String>,
 }
 /// A local document control; the opaque key rejects use on another page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub struct Scene {
     pub(crate) ops: Vec<Op>,
     pub(crate) bands: Option<PaintBands>,
     pub(crate) text_fragments: Vec<Fragment>,
+    pub(crate) image_fragments: Vec<(usize, usize, Rect)>,
+    pub(crate) headings: Vec<crate::Heading>,
     pub(crate) text_epoch: u64,
     pub(crate) search_index: OnceCell<crate::find::Index>,
     pub links: Vec<(Rect, String)>,
@@ -98,6 +101,15 @@ pub struct Scene {
     pub warnings: Vec<String>,
 }
 impl Scene {
+    /// Visible semantic heading metadata in document order, not a platform accessibility tree.
+    pub fn outline(&self) -> &[crate::Heading] {
+        &self.headings
+    }
+    pub(crate) fn set_link_name(&mut self, id: usize, name: String) {
+        if let Some(&i) = self.link_id_to_index.get(&id) {
+            self.keyboard_links[i].accessible_name = Some(name);
+        }
+    }
     pub fn disclosures(&self) -> &[Disclosure] {
         &self.disclosures
     }
@@ -157,6 +169,7 @@ impl Scene {
                 id,
                 href: href.clone(),
                 rects: vec![r],
+                accessible_name: None,
             });
         }
         self.links.push((r, href));
@@ -183,8 +196,8 @@ impl Scene {
     }
 }
 enum Item {
-    Word(String, Style),
-    Image(Rc<Image>, i32, i32),
+    Word(String, Style, Id),
+    Image(Rc<Image>, i32, i32, Id),
 }
 struct Flow {
     left: i32,
@@ -244,10 +257,11 @@ impl Flow {
         for (x, i, link, join) in self.items.drain(..) {
             let x = x + self.left + offset;
             let (op, r) = match i {
-                Item::Word(t, s) => {
+                Item::Word(t, s, owner) => {
                     sc.text_fragments.push(Fragment {
                         op: sc.ops.len(),
                         paragraph: self.paragraph,
+                        owner,
                         join,
                     });
                     let r = Rect {
@@ -266,13 +280,14 @@ impl Flow {
                         r,
                     )
                 }
-                Item::Image(im, w, h) => {
+                Item::Image(im, w, h, owner) => {
                     let r = Rect {
                         x,
                         y: self.y + self.ascent - h,
                         w,
                         h,
                     };
+                    sc.image_fragments.push((sc.ops.len(), owner, r));
                     (Op::Image(r, im), r)
                 }
             };
@@ -292,7 +307,7 @@ impl Flow {
             && !self
                 .items
                 .iter()
-                .any(|(_, i, _, _)| matches!(i,Item::Word(s,_) if !s.is_ascii()))
+                .any(|(_, i, _, _)| matches!(i,Item::Word(s,_,_) if !s.is_ascii()))
         {
             return false;
         }
@@ -308,11 +323,11 @@ impl Flow {
             }
             starts.push(combining.len());
             let w = match item {
-                Item::Word(t, s) => {
+                Item::Word(t, s, _) => {
                     combining.push_str(t);
                     font::measure(t, s.font)
                 }
-                Item::Image(_, w, _) => {
+                Item::Image(_, w, _, _) => {
                     combining.push('\u{fffc}');
                     *w
                 }
@@ -333,7 +348,7 @@ impl Flow {
     }
     fn add(&mut self, item: Item, link: Option<(Id, &str)>, sc: &mut Scene) {
         let (w, a, d, space) = match &item {
-            Item::Word(t, s) => {
+            Item::Word(t, s, _) => {
                 let leading = s.leading.for_font(s.font);
                 (
                     font::measure(t, s.font),
@@ -342,7 +357,7 @@ impl Flow {
                     font::advance(' ', s.font),
                 )
             }
-            Item::Image(_, w, h) => (*w, *h, 0, 4),
+            Item::Image(_, w, h, _) => (*w, *h, 0, 4),
         };
         let join = if self.hard_break {
             Join::Line
@@ -353,7 +368,7 @@ impl Flow {
         };
         let mut gap = if self.space && self.x > 0 { space } else { 0 };
         let wrap = match &item {
-            Item::Word(_, s) => matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap),
+            Item::Word(_, s, _) => matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap),
             _ => true,
         };
         if wrap && self.x > 0 && self.x + gap + w > self.width {
@@ -373,14 +388,14 @@ impl Flow {
         self.hard_break = false;
         self.space = false;
     }
-    fn word(&mut self, t: &str, s: &Style, link: Option<(Id, &str)>, sc: &mut Scene) {
+    fn word(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
         if t.is_empty() {
             return;
         }
         if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
             || font::measure(t, s.font) <= self.width
         {
-            self.add(Item::Word(t.into(), s.clone()), link, sc);
+            self.add(Item::Word(t.into(), s.clone(), owner), link, sc);
             return;
         }
         if self.x > 0 {
@@ -393,7 +408,11 @@ impl Flow {
         for cluster in t.graphemes(true) {
             let adv = font::measure(cluster, s.font);
             if width + adv > self.width && !part.is_empty() {
-                self.add(Item::Word(std::mem::take(&mut part), s.clone()), link, sc);
+                self.add(
+                    Item::Word(std::mem::take(&mut part), s.clone(), owner),
+                    link,
+                    sc,
+                );
                 self.flush(sc);
                 width = 0
             }
@@ -401,19 +420,19 @@ impl Flow {
             width += adv
         }
         if !part.is_empty() {
-            self.add(Item::Word(part, s.clone()), link, sc)
+            self.add(Item::Word(part, s.clone(), owner), link, sc)
         }
     }
-    fn text(&mut self, t: &str, s: &Style, link: Option<(Id, &str)>, sc: &mut Scene) {
+    fn text(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
         if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::PreWrap) {
             let expanded = t.replace('\t', "    ");
             let mut rows = expanded.split('\n').peekable();
             while let Some(row) = rows.next() {
                 if s.whitespace == WhiteSpace::Pre {
-                    self.word(row, s, link, sc);
+                    self.word(row, s, owner, link, sc);
                 } else {
                     for run in row.split_inclusive(' ') {
-                        self.word(run, s, link, sc);
+                        self.word(run, s, owner, link, sc);
                     }
                 }
                 if rows.peek().is_some() {
@@ -430,12 +449,12 @@ impl Flow {
         let mut start = 0;
         for (i, c) in t.char_indices() {
             if c.is_ascii_whitespace() {
-                self.word(&t[start..i], s, link, sc);
+                self.word(&t[start..i], s, owner, link, sc);
                 self.space = true;
                 start = i + c.len_utf8()
             }
         }
-        self.word(&t[start..], s, link, sc)
+        self.word(&t[start..], s, owner, link, sc)
     }
 }
 struct Builder<'a> {
@@ -462,7 +481,7 @@ impl Builder<'_> {
     ) {
         let n = &self.d.nodes[id];
         if let Kind::Text(t) = &n.kind {
-            f.text(t, ps, link, &mut self.sc);
+            f.text(t, ps, id, link, &mut self.sc);
             return;
         }
         let mut s = self.sheet.style(self.d, id, ps);
@@ -526,10 +545,16 @@ impl Builder<'_> {
                     .clamp(1, 2048);
                 let w = want.min(f.width);
                 let h = (req_h * w / want).max(1);
-                f.add(Item::Image(im, w, h), href, &mut self.sc);
+                f.add(Item::Image(im, w, h, id), href, &mut self.sc);
             } else {
                 self.sc.warnings.push(format!("Unavailable image: {src}"));
-                f.text(n.attr("alt").unwrap_or("[image]"), &s, href, &mut self.sc)
+                f.text(
+                    n.attr("alt").unwrap_or("[image]"),
+                    &s,
+                    id,
+                    href,
+                    &mut self.sc,
+                )
             }
             return;
         }
@@ -676,7 +701,7 @@ impl Builder<'_> {
             if let Some(summary) = title {
                 self.node(summary, style, link, &mut line);
             } else {
-                line.text("Details", &text_style, link, &mut self.sc);
+                line.text("Details", &text_style, id, link, &mut self.sc);
             }
             line.flush(&mut self.sc);
             flow.y = line
@@ -1081,6 +1106,8 @@ pub(crate) fn layout_cached(
             ops: vec![],
             bands: None,
             text_fragments: vec![],
+            image_fragments: vec![],
+            headings: vec![],
             text_epoch: text_selection::epoch(),
             search_index: OnceCell::new(),
             links: vec![],
@@ -1100,6 +1127,7 @@ pub(crate) fn layout_cached(
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y.max(b.overflow_bottom);
+    crate::semantics::build(d, &mut b.sc);
     b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
     b.sc

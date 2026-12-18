@@ -15,6 +15,7 @@ pub(crate) enum Join {
 pub(crate) struct Fragment {
     pub op: usize,
     pub paragraph: usize,
+    pub owner: usize,
     pub join: Join,
 }
 impl std::fmt::Debug for Fragment {
