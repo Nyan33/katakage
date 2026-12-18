@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory(prefix='katakage-x11-') as name:
         try:
             def tree():return subprocess.run(['xwininfo','-root','-tree'],env=env,capture_output=True,text=True).stdout
             until(lambda:'Root window' in tree(),'own Xvfb display did not start')
+            env["KATAKAGE_PROFILE"]=str(tmp/"isolated-profile")
             app=subprocess.Popen([app_path],env=env,stdout=al,stderr=al)
             def find(t):
                 row=next((x for x in tree().splitlines() if t in x),'');m=re.search(r'0x[0-9a-fA-F]+',row);return int(m[0],16) if m else None

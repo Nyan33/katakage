@@ -188,25 +188,26 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
         u.get_panel().as_str() == "settings",
         "Menu → New tab settings did not open",
     )?;
+    let card = |x: f32, y: f32| click(&u, u.get_settings_left() + x, u.get_settings_top() + y);
     // Round is the second of four font tiles in the first row.
-    click(&u, 850., 318.);
+    card(143., 162.);
     expect(
         a.borrow().settings.face == profile::Face::Round && u.get_has_width() && u.get_has_weight(),
         "clicking Round did not expose actual variable axes",
     )?;
     let old = a.borrow().settings.width;
-    click(&u, 966., 465.);
+    card(259., 309.);
     expect(
         a.borrow().settings.width != old,
         "clicking the width slider did not change the font",
     )?;
-    click(&u, 900., 520.);
+    card(193., 364.);
     expect(
         a.borrow().settings.time_format == profile::TimeFormat::Twelve,
         "12-hour format control did not work",
     )?;
     scene(&off, &u, &a, out, "appearance.png")?;
-    click(&u, 948., 604.);
+    card(241., 448.);
     expect(
         !u.get_custom_photo()
             && sample.is_file()
@@ -214,9 +215,9 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
         "Reset did not remove only the app's local copy",
     )?;
     scene(&off, &u, &a, out, "clock-settings.png")?;
-    click(&u, 790., 241.);
+    card(83., 85.);
     expect(u.get_classic(), "Classic layout control did not switch")?;
-    click(&u, 1044., 180.);
+    card(337., 24.);
     expect(
         u.get_panel().is_empty(),
         "Close settings did not dismiss the card",
@@ -233,6 +234,66 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
             && again.settings.face == profile::Face::Round
             && again.settings.time_format == profile::TimeFormat::Twelve,
         "reopened profile did not preserve the checked state",
+    )?;
+    // Switch to the old document and open a named local container. The visible address and title
+    // are identical but Ctrl+Tab still returns to the original independent tab.
+    click(&u, 27., 78.);
+    let original = a.borrow().browser.active().id;
+    let original_count = a.borrow().browser.tabs.len();
+    click(&u, 967., 28.);
+    expect(
+        u.get_panel().as_str() == "containers",
+        "address context chip did not open",
+    )?;
+    // The text box starts 45px below the menu top. Contents determine its actual bounded height.
+    let menu_top = 720. - (66. + 2. * 36. + 55. + 41.) - 10.;
+    click(&u, 103., menu_top + 62.);
+    for c in "Music".chars() {
+        key(&u, c.to_string().into());
+    }
+    key(&u, Key::Return.into());
+    expect(
+        a.borrow().browser.tabs.len() == original_count + 1
+            && u.get_container_title().as_str() == "Music"
+            && a.borrow().browser.active().id != original,
+        "new named context did not create an independent tab",
+    )?;
+    chord(&u, Key::Control, "l");
+    for c in "workbench/index.html".chars() {
+        key(&u, c.to_string().into());
+    }
+    key(&u, Key::Return.into());
+    expect(
+        u.get_address().contains("workbench/index.html"),
+        "address did not open bundled engine workbench",
+    )?;
+    scene(&off, &u, &a, out, "workbench.png")?;
+    // The workspace name lives in a real field, not native test-only commands.
+    click(&u, 26., 28.);
+    expect(
+        u.get_panel().as_str() == "workspaces",
+        "workspace switcher did not open",
+    )?;
+    let ws_top = 720. - (66. + 36. + 41.) - 10.;
+    click(&u, 105., ws_top + 60.);
+    for c in "Studio".chars() {
+        key(&u, c.to_string().into());
+    }
+    key(&u, Key::Return.into());
+    expect(
+        u.get_workspace_title().as_str() == "Studio"
+            && u.get_tabs().row_count() == 1
+            && u.get_is_new(),
+        "named workspace did not show an independent new tab",
+    )?;
+    click(&u, 26., 28.);
+    let ws_top = 720. - (66. + 2. * 36. + 41.) - 10.;
+    click(&u, 105., ws_top + 47. + 38. + 17.);
+    expect(
+        u.get_workspace_title().as_str() == "Personal"
+            && u.get_container_title().as_str() == "Music"
+            && u.get_address().contains("workbench/index.html"),
+        "switching workspace did not restore the exact tab/identity",
     )?;
     click(&u, 28., 698.);
     u.window().set_size(LogicalSize::new(390., 520.));

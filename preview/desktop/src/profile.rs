@@ -167,7 +167,28 @@ impl Profile {
     pub fn built_in(&self) -> Result<PathBuf, String> {
         let seed = self.0.join("fixture-v1");
         Self(seed.clone()).ensure()?;
+        Self(seed.join("workbench/styles")).ensure()?;
         for (f, bytes) in [
+            (
+                "workbench/index.html",
+                include_bytes!("../../../fixtures/workbench/index.html").as_slice(),
+            ),
+            (
+                "workbench/cards.html",
+                include_bytes!("../../../fixtures/workbench/cards.html").as_slice(),
+            ),
+            (
+                "workbench/typography.html",
+                include_bytes!("../../../fixtures/workbench/typography.html").as_slice(),
+            ),
+            (
+                "workbench/alpha-pixels.png",
+                include_bytes!("../../../fixtures/workbench/alpha-pixels.png").as_slice(),
+            ),
+            (
+                "workbench/styles/base.css",
+                include_bytes!("../../../fixtures/workbench/styles/base.css").as_slice(),
+            ),
             (
                 "index.html",
                 include_bytes!("../../../fixtures/index.html").as_slice(),

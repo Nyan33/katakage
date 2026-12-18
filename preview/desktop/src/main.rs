@@ -159,6 +159,17 @@ impl App {
         self.notice.clear();
         self.query.clear();
     }
+    fn mount_selected(&mut self, prepared: Option<Option<View>>) {
+        let result = prepared.map_or_else(|| self.browser.mount(), Ok);
+        match result {
+            Ok(v) => self.reset_view(v),
+            Err(_) => {
+                self.reset_view(None);
+                self.notice =
+                    "Restore the file in its original fixture folder, then choose Reload.".into();
+            }
+        }
+    }
     fn sync_views(&mut self, reset_address: bool) {
         let Some(u) = self.ui.upgrade() else { return };
         let t = self.browser.active();
@@ -175,7 +186,8 @@ impl App {
                 .clone()
                 .into(),
         );
-        u.set_is_new(self.view.is_none());
+        u.set_is_new(t.place() == &Place::New);
+        u.set_missing_file(t.place() != &Place::New && self.view.is_none());
         u.set_collapsed(self.compact);
         u.set_classic(self.classic);
         u.set_bookmarked(self.browser.marked());
@@ -217,9 +229,10 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
- "menu"=>("Katakage","",vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)]),
+ "menu"=>("Katakage","",vec![menu("index","Open fixture index",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)]),
  "settings"=>("New tab settings","",vec![menu("minimal","Minimal",!self.classic),menu("classic","Classic",self.classic)]),
  "workspaces"=>("Workspaces","",self.browser.workspaces.iter().map(|w|menu(&format!("workspace:{}",w.id),&w.name,w.id==self.browser.workspace)).collect()),
+ "move-list"=>("Move tab to workspace",if self.browser.workspaces.len()==1 {"Create a second workspace first."} else {"The tab keeps its container and history."},self.browser.workspaces.iter().filter(|w|w.id!=self.browser.workspace).map(|w|menu(&format!("move:{}",w.id),&w.name,false)).collect()),
  "containers"=>("Open in a new container tab","The current tab stays where it is.",self.browser.containers.iter().map(|c|menu(&format!("container:{}",c.id),&c.name,false)).collect()),
  "extensions"=>("Extensions","No extensions installed. This local build does not run Chrome extensions.",vec![]),
  "about"=>("About Katakage","Independent local document engine. Websites and account sign-in are not supported.",vec![]),
@@ -243,8 +256,13 @@ impl App {
         }
         self.size = (w, h);
         let s = self.scene.as_ref().unwrap();
-        let off = self.browser.active().scroll.clamp(0, (s.height - h).max(0));
-        self.browser.active_mut().scroll = off;
+        let t = self.browser.active();
+        let off = t
+            .stored_scroll()
+            .or_else(|| t.place().fragment().and_then(|f| s.anchor(f)))
+            .unwrap_or(t.scroll)
+            .clamp(0, (s.height - h).max(0));
+        self.browser.active_mut().set_scroll(off);
         let out = Surface::render(s, h, off);
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
         buffer.make_mut_bytes().copy_from_slice(&out.bytes);
@@ -254,7 +272,7 @@ impl App {
         if let Some(s) = self.scene.as_ref() {
             let t = self.browser.active_mut();
             let old = t.scroll;
-            t.scroll = (old - delta.round() as i32).clamp(0, (s.height - self.size.1).max(0));
+            t.set_scroll((old - delta.round() as i32).clamp(0, (s.height - self.size.1).max(0)));
             if old != t.scroll {
                 self.paint(true)
             }
@@ -285,7 +303,7 @@ impl App {
             }
             "clear-notice" => self.notice.clear(),
             "menu" | "extensions" | "find-tabs" | "settings" | "workspaces" | "containers"
-            | "favorites" | "about" => {
+            | "favorites" | "about" | "move-list" => {
                 if self.panel == act {
                     self.panel.clear();
                     self.query.clear()
@@ -310,17 +328,15 @@ impl App {
             }
             "next-tab" | "previous-tab" => {
                 self.browser.cycle(act == "previous-tab")?;
-                let v = self.browser.mount()?;
-                self.reset_view(v);
+                self.mount_selected(None);
                 sync_addr = true;
-                focus = self.view.is_none();
+                focus = self.browser.active().place() == &Place::New;
             }
             "close" => {
                 self.browser.close(self.browser.active().id)?;
-                let v = self.browser.mount()?;
-                self.reset_view(v);
+                self.mount_selected(None);
                 sync_addr = true;
-                focus = self.view.is_none();
+                focus = self.browser.active().place() == &Place::New;
             }
             "bookmark" => {
                 self.browser.bookmark();
@@ -333,15 +349,14 @@ impl App {
                 sync_addr = true;
             }
             "reload" => {
-                let v = self.browser.mount()?;
-                self.reset_view(v);
+                self.mount_selected(None);
                 sync_addr = true;
             }
             "back" | "forward" => {
                 let v = self.browser.travel(if act == "back" { -1 } else { 1 })?;
                 self.reset_view(v);
                 sync_addr = true;
-                focus = self.view.is_none();
+                focus = self.browser.active().place() == &Place::New;
             }
             "minimal" | "classic" => {
                 self.classic = act == "classic";
@@ -366,15 +381,18 @@ impl App {
             }
             _ => {
                 let (k, id) = act.split_once(':').ok_or("Unknown command.")?;
-                if k == "add-workspace" {
+                let mut mounted = None;
+                if k == "add-container" {
+                    mounted = Some(self.browser.new_container_copy(id)?);
+                } else if k == "add-workspace" {
                     self.browser.new_workspace(id)?;
                 } else {
                     let id: u64 = id.parse().map_err(|_| "Unknown item.")?;
                     match k {
                         "workspace" => self.browser.switch(id)?,
+                        "move" => self.browser.move_active(id)?,
                         "container" => {
-                            let v = self.browser.other_container(id)?;
-                            self.reset_view(v);
+                            mounted = Some(self.browser.other_container(id)?);
                         }
                         "tab" => self.browser.select(id)?,
                         "close-tab" => self.browser.close(id)?,
@@ -386,16 +404,14 @@ impl App {
                                 .ok_or("Bookmark not found.")?
                                 .1
                                 .clone();
-                            let v = self.browser.open_place(p)?;
-                            self.reset_view(v);
+                            mounted = Some(self.browser.open_place(p)?);
                         }
                         _ => return Err("Unknown command.".into()),
                     }
                 }
-                let v = self.browser.mount()?;
-                self.reset_view(v);
+                self.mount_selected(mounted);
                 sync_addr = true;
-                focus = self.view.is_none();
+                focus = self.browser.active().place() == &Place::New;
             }
         }
         if !matches!(
@@ -409,6 +425,7 @@ impl App {
                 | "workspaces"
                 | "containers"
                 | "favorites"
+                | "move-list"
                 | "about"
         ) {
             self.save();
@@ -547,9 +564,9 @@ fn run() -> Result<(), String> {
     }
     wire(&ui, &a);
     a.borrow_mut().sync_views(true);
-    let _clock = newtab::start_clock(&a);
+    newtab::start_clock(&a);
     ui.show().map_err(|e| e.to_string())?;
-    if a.borrow().view.is_none() {
+    if a.borrow().browser.active().place() == &Place::New {
         ui.invoke_focus_address();
     }
     let saved_photo = {

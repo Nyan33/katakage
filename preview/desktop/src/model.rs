@@ -12,6 +12,54 @@ pub type Id = u64;
 pub enum Place {
     New,
     Document(PathBuf),
+    Fragment(PathBuf, String),
+}
+fn encode_component(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c)
+        } else {
+            let mut utf8 = [0; 4];
+            for byte in c.encode_utf8(&mut utf8).as_bytes() {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+impl Place {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Document(p) | Self::Fragment(p, _) => Some(p.as_path()),
+            Self::New => None,
+        }
+    }
+    pub fn fragment(&self) -> Option<&str> {
+        match self {
+            Self::Fragment(_, f) => Some(f.as_str()),
+            _ => None,
+        }
+    }
+    pub fn address(&self) -> String {
+        let Some(p) = self.path() else {
+            return String::new();
+        };
+        let path = p
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(encode_component(&n.to_string_lossy())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let hash = self
+            .fragment()
+            .map(|f| format!("#{}", encode_component(f)))
+            .unwrap_or_default();
+        format!("{LOCAL}{path}{hash}")
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tab {
@@ -21,6 +69,8 @@ pub struct Tab {
     pub title: String,
     pub scroll: i32,
     trail: Vec<Place>,
+    #[serde(default)]
+    offsets: Vec<Option<i32>>,
     cursor: usize,
 }
 impl Tab {
@@ -28,9 +78,15 @@ impl Tab {
         &self.trail[self.cursor]
     }
     pub fn address(&self) -> String {
-        match self.place() {
-            Place::New => String::new(),
-            Place::Document(p) => format!("{}{}", LOCAL, p.to_string_lossy().replace('\\', "/")),
+        self.place().address()
+    }
+    pub fn stored_scroll(&self) -> Option<i32> {
+        self.offsets.get(self.cursor).copied().flatten()
+    }
+    pub fn set_scroll(&mut self, v: i32) {
+        self.scroll = v.max(0);
+        if let Some(slot) = self.offsets.get_mut(self.cursor) {
+            *slot = Some(self.scroll);
         }
     }
     pub fn can_back(&self) -> bool {
@@ -50,6 +106,21 @@ pub struct Workspace {
 pub struct Container {
     pub id: Id,
     pub name: String,
+}
+fn initial_containers() -> Vec<Container> {
+    vec![
+        Container {
+            id: 0,
+            name: "Default".into(),
+        },
+        Container {
+            id: 1,
+            name: "Editorial".into(),
+        },
+    ]
+}
+fn name_ok(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 40 && !s.chars().any(|c| c.is_control())
 }
 #[derive(Debug)]
 pub struct Browser {
@@ -73,16 +144,7 @@ impl Browser {
                 name: "Personal".into(),
                 active: 0,
             }],
-            containers: vec![
-                Container {
-                    id: 0,
-                    name: "Default".into(),
-                },
-                Container {
-                    id: 1,
-                    name: "Editorial".into(),
-                },
-            ],
+            containers: initial_containers(),
             tabs: vec![],
             workspace: 0,
             bookmarks: vec![],
@@ -121,6 +183,7 @@ impl Browser {
             title: "New tab".into(),
             scroll: 0,
             trail: vec![Place::New],
+            offsets: vec![Some(0)],
             cursor: 0,
         });
         self.select(id)?;
@@ -143,8 +206,15 @@ impl Browser {
     }
     pub fn new_workspace(&mut self, name: &str) -> Result<Id, String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > 40 {
+        if !name_ok(name) {
             return Err("Give the workspace a name (1–40 characters).".into());
+        }
+        if self
+            .workspaces
+            .iter()
+            .any(|w| w.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err("A workspace already has that name.".into());
         }
         if self.workspaces.len() >= 24 || self.tabs.len() >= MAX_TABS {
             return Err("Workspace limit reached.".into());
@@ -159,6 +229,64 @@ impl Browser {
         self.workspace = id;
         self.new_tab(0)?;
         Ok(id)
+    }
+    pub fn new_container_copy(&mut self, name: &str) -> Result<Option<View>, String> {
+        let name = name.trim();
+        if !name_ok(name) {
+            return Err("Give the container a name (1–40 characters).".into());
+        }
+        if self.containers.len() >= 24 {
+            return Err("This local session already has 24 containers.".into());
+        }
+        if self
+            .containers
+            .iter()
+            .any(|c| c.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err("A container already has that name.".into());
+        }
+        if self.tabs.len() >= MAX_TABS {
+            return Err("Close a tab before opening another.".into());
+        }
+        let id = self.containers.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+        self.containers.push(Container {
+            id,
+            name: name.into(),
+        });
+        let r = self.other_container(id);
+        if r.is_err() {
+            self.containers.pop();
+        }
+        r
+    }
+    /// Rehome an existing tab, not a new navigation. The source group remains valid even when it
+    /// contained only this tab; its replacement is a fresh local new tab, not a copy of history.
+    pub fn move_active(&mut self, target: Id) -> Result<(), String> {
+        let source = self.workspace;
+        if !self.workspaces.iter().any(|w| w.id == target) {
+            return Err("Unknown workspace.".into());
+        }
+        if target == source {
+            return Ok(());
+        }
+        let moved = self.active().id;
+        let alternate = self
+            .tabs
+            .iter()
+            .find(|t| t.workspace == source && t.id != moved)
+            .map(|t| t.id);
+        if let Some(other) = alternate {
+            self.select(other)?;
+        } else {
+            self.new_tab(0)?;
+        }
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == moved)
+            .unwrap()
+            .workspace = target;
+        self.switch(target)?;
+        self.select(moved)
     }
     pub fn switch(&mut self, id: Id) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.id == id) {
@@ -207,11 +335,12 @@ impl Browser {
         if s.is_empty() || s.len() > 2048 {
             return Err("Enter a local document name.".into());
         }
-        let page = if link {
-            match self.active().place() {
-                Place::Document(p) => self.root.join(p),
-                Place::New => self.entry.clone(),
-            }
+        let page = if link || s.starts_with('#') {
+            self.active()
+                .place()
+                .path()
+                .map(|p| self.root.join(p))
+                .unwrap_or_else(|| self.entry.clone())
         } else {
             self.entry.clone()
         };
@@ -220,27 +349,31 @@ impl Browser {
         } else {
             s.strip_prefix(LOCAL).unwrap_or(s)
         };
-        let p = katakage::resource::local(&self.root, &page, r).map_err(|_| {
+        let location = katakage::resource::location(&self.root, &page, r).map_err(|_| {
             "Not a local page. This build opens HTML from the fixture folder only.".to_owned()
         })?;
-        let rel = p
+        let rel = location
+            .path
             .strip_prefix(&self.root)
-            .map_err(|_| "Outside fixture folder.")?;
-        Ok(Place::Document(rel.to_owned()))
+            .map_err(|_| "Outside fixture folder.")?
+            .to_owned();
+        if !katakage::resource::is_html(&rel) {
+            return Err("Choose an HTML document in this fixture folder.".into());
+        }
+        Ok(match location.fragment {
+            Some(f) => Place::Fragment(rel, f),
+            None => Place::Document(rel),
+        })
     }
     pub fn load(&self, p: &Place) -> Result<Option<View>, String> {
-        match p {
-            Place::New => Ok(None),
-            Place::Document(rel) => {
-                let mut v = View::open(&self.entry)?;
-                let s = rel
-                    .to_str()
-                    .ok_or("Cannot represent this local path.")?
-                    .replace('\\', "/");
-                v.follow(&s)?;
-                Ok(Some(v))
-            }
+        let Some(path) = p.path() else {
+            return Ok(None);
+        };
+        let mut v = View::open_in(&self.root, path)?;
+        if let Some(f) = p.fragment() {
+            v.follow(&format!("#{}", encode_component(f)))?;
         }
+        Ok(Some(v))
     }
     pub fn go(&mut self, input: &str, link: bool) -> Result<Option<View>, String> {
         let p = self.resolve(input, link)?;
@@ -250,11 +383,15 @@ impl Browser {
         let v = self.load(&p)?;
         let t = self.active_mut();
         if t.place() != &p {
+            t.set_scroll(t.scroll);
+            t.offsets.truncate(t.cursor + 1);
             t.trail.truncate(t.cursor + 1);
             if t.trail.len() == 200 {
                 t.trail.remove(0);
+                t.offsets.remove(0);
             }
             t.trail.push(p);
+            t.offsets.push(None);
             t.cursor = t.trail.len() - 1;
         }
         Self::update(t, v.as_ref());
@@ -264,13 +401,14 @@ impl Browser {
         t.title = v
             .map(|v| v.page.title.chars().take(256).collect())
             .unwrap_or_else(|| "New tab".into());
-        t.scroll = 0
+        t.scroll = t.stored_scroll().unwrap_or(0);
     }
     pub fn travel(&mut self, direction: i32) -> Result<Option<View>, String> {
         let t = self.active();
         let n = (t.cursor as i32 + direction).clamp(0, t.trail.len() as i32 - 1) as usize;
         let v = self.load(&t.trail[n])?;
         let t = self.active_mut();
+        t.set_scroll(t.scroll);
         t.cursor = n;
         Self::update(t, v.as_ref());
         Ok(v)
@@ -301,6 +439,7 @@ impl Browser {
         let t = self.active_mut();
         if p != Place::New {
             t.trail = vec![p];
+            t.offsets = vec![None];
             t.cursor = 0;
         }
         Self::update(t, v.as_ref());
@@ -311,6 +450,8 @@ impl Browser {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedSession {
     root: PathBuf,
+    #[serde(default = "initial_containers")]
+    containers: Vec<Container>,
     workspaces: Vec<Workspace>,
     tabs: Vec<Tab>,
     active_workspace: Id,
@@ -322,27 +463,30 @@ impl SavedSession {
     }
 }
 fn valid_place(p: &Place) -> bool {
-    match p {
-        Place::New => true,
-        Place::Document(p) => {
-            !p.as_os_str().is_empty()
-                && p.as_os_str().len() <= 2048
-                && p.components().all(|c| matches!(c, Component::Normal(_)))
-                && matches!(p.extension().and_then(|e| e.to_str()), Some("html" | "htm"))
+    if let Some(fragment) = p.fragment() {
+        if fragment.len() > 2048 || fragment.chars().any(|c| c.is_control()) {
+            return false;
         }
     }
+    p.path().map_or(true, |p| {
+        !p.as_os_str().is_empty()
+            && p.as_os_str().len() <= 2048
+            && p.components().all(|c| matches!(c, Component::Normal(_)))
+            && katakage::resource::is_html(p)
+    })
 }
 impl Browser {
     pub fn snapshot(&self) -> SavedSession {
         SavedSession {
             root: self.root.clone(),
+            containers: self.containers.clone(),
             workspaces: self.workspaces.clone(),
             tabs: self.tabs.clone(),
             active_workspace: self.workspace,
             bookmarks: self.bookmarks.clone(),
         }
     }
-    pub fn restore(&mut self, s: SavedSession) -> Result<(), String> {
+    pub fn restore(&mut self, mut s: SavedSession) -> Result<(), String> {
         if s.root != self.root {
             return Err("The saved tabs belong to another fixture folder.".into());
         }
@@ -354,14 +498,27 @@ impl Browser {
         {
             return Err("Invalid local session size.".into());
         }
+        let mut contexts = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        if s.containers.is_empty()
+            || s.containers.len() > 24
+            || s.containers.iter().any(|c| {
+                !name_ok(&c.name)
+                    || c.id > 1_000_000_000
+                    || !contexts.insert(c.id)
+                    || !names.insert(c.name.to_lowercase())
+            })
+            || !contexts.contains(&0)
+        {
+            return Err("Invalid local container list.".into());
+        }
         let mut ids = BTreeSet::new();
         let ws: BTreeSet<_> = s.workspaces.iter().map(|w| w.id).collect();
         if !ws.contains(&s.active_workspace)
             || s.workspaces.iter().any(|w| {
                 !ids.insert(w.id)
                     || w.id > 1_000_000_000
-                    || w.name.trim().is_empty()
-                    || w.name.chars().count() > 40
+                    || !name_ok(&w.name)
                     || !s
                         .tabs
                         .iter()
@@ -370,11 +527,17 @@ impl Browser {
         {
             return Err("Invalid workspace or active tab.".into());
         }
-        for t in &s.tabs {
-            if !ids.insert(t.id)
+        for t in &mut s.tabs {
+            if t.offsets.is_empty() && t.trail.len() <= 200 && t.cursor < t.trail.len() {
+                t.offsets = vec![None; t.trail.len()];
+                t.offsets[t.cursor] = Some(t.scroll);
+            }
+            if t.offsets.len() != t.trail.len()
+                || t.offsets.iter().flatten().any(|&v| v < 0)
+                || !ids.insert(t.id)
                 || t.id > 1_000_000_000
                 || !ws.contains(&t.workspace)
-                || !self.containers.iter().any(|c| c.id == t.container)
+                || !contexts.contains(&t.container)
                 || t.trail.is_empty()
                 || t.trail.len() > 200
                 || t.cursor >= t.trail.len()
@@ -391,6 +554,7 @@ impl Browser {
         {
             return Err("Invalid bookmark.".into());
         }
+        self.containers = s.containers;
         self.workspaces = s.workspaces;
         self.tabs = s.tabs;
         self.workspace = s.active_workspace;
@@ -429,6 +593,42 @@ mod tests {
         }
     }
     #[test]
+    fn unicode_named_fragment_and_history_offsets_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("index.html");
+        std::fs::write(&seed, "<title>Start</title>").unwrap();
+        let path = dir.path().join("notes #1.HTML");
+        std::fs::write(
+            &path,
+            "<title>Notes</title><p>First</p><p id='章'>Second</p>",
+        )
+        .unwrap();
+        let mut b = Browser::new(&seed).unwrap();
+        let view = b.go("notes%20%231.HTML#%E7%AB%A0", false).unwrap().unwrap();
+        assert_eq!(view.location().fragment.as_deref(), Some("章"));
+        assert!(view.layout(400).anchor("章").is_some());
+        assert_eq!(
+            b.active().address(),
+            "katakage://local/notes%20%231.HTML#章"
+        );
+        b.active_mut().set_scroll(47);
+        b.go("#top", false).unwrap();
+        b.active_mut().set_scroll(3);
+        b.travel(-1).unwrap();
+        assert_eq!(b.active().stored_scroll(), Some(47));
+        b.travel(1).unwrap();
+        assert_eq!(b.active().stored_scroll(), Some(3));
+        b.bookmark();
+        let session = b.snapshot();
+        let mut reopened = Browser::new(&seed).unwrap();
+        reopened.restore(session).unwrap();
+        assert_eq!(
+            reopened.active().address(),
+            "katakage://local/notes%20%231.HTML#top"
+        );
+        assert!(reopened.marked());
+    }
+    #[test]
     fn history_search_and_saved_favorite() {
         let mut b = b();
         b.go("index.html", false).unwrap();
@@ -443,6 +643,54 @@ mod tests {
         assert_eq!(b.matches("STUDY").count(), 1);
         b.new_tab(0).unwrap();
         assert_eq!(b.matches("STUDY").count(), 1);
+        assert!(!b.active().can_back());
+    }
+    #[test]
+    fn move_preserves_tab_id_container_history_and_scroll_on_restart() {
+        let mut b = b();
+        b.go("index.html", false).unwrap();
+        let other = b.new_workspace("Desk").unwrap();
+        b.switch(0).unwrap();
+        b.new_container_copy("Music").unwrap();
+        let ctx = b.active().container;
+        b.go("study.html", true).unwrap();
+        b.active_mut().set_scroll(33);
+        let id = b.active().id;
+        b.move_active(other).unwrap();
+        assert_eq!(
+            (
+                b.workspace,
+                b.active().id,
+                b.active().container,
+                b.active().scroll
+            ),
+            (other, id, ctx, 33)
+        );
+        let mut again = super::tests::b();
+        again.restore(b.snapshot()).unwrap();
+        assert_eq!(
+            again.containers.iter().find(|c| c.id == ctx).unwrap().name,
+            "Music"
+        );
+        assert_eq!(again.active().id, id);
+        assert!(again.active().can_back());
+        again.switch(0).unwrap();
+        assert_ne!(again.active().id, id);
+        assert!(again.select(id).is_err());
+    }
+    #[test]
+    fn moving_only_tab_creates_clean_replacement_and_invalid_moves_do_not_mutate() {
+        let mut b = b();
+        let other = b.new_workspace("Desk").unwrap();
+        let id = b.active().id;
+        assert!(b.move_active(987).is_err());
+        assert!(b.new_container_copy(" eDiToRiAl ").is_err());
+        assert_eq!(b.active().id, id);
+        b.move_active(0).unwrap();
+        assert_eq!(b.active().id, id);
+        b.switch(other).unwrap();
+        assert_eq!(b.matches("").count(), 1);
+        assert_ne!(b.active().id, id);
         assert!(!b.active().can_back());
     }
     #[test]

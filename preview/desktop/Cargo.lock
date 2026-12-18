@@ -1951,11 +1951,8 @@ dependencies = [
  "fontdue",
  "html5ever",
  "png 0.17.16",
- "resvg",
  "rustybuzz",
- "unicode-bidi",
  "unicode-segmentation",
- "zune-jpeg 0.5.17",
 ]
 
 [[package]]

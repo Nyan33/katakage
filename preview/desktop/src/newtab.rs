@@ -338,17 +338,19 @@ pub fn choose_photo(a: &Rc<RefCell<App>>) {
         b.sync_views(false);
     }
 }
-pub fn start_clock(a: &Rc<RefCell<App>>) -> Timer {
-    let timer = Timer::default();
+/// One wake per minute, aligned to wall time. Typing in the address bar is not disturbed.
+pub fn start_clock(a: &Rc<RefCell<App>>) {
+    let n = Local::now();
+    let wait = Duration::from_millis(
+        u64::from(60 - n.second()) * 1000 - u64::from(n.nanosecond() / 1_000_000) + 10,
+    );
     let weak = Rc::downgrade(a);
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_secs(5),
-        move || {
-            if let Some(a) = weak.upgrade() {
+    Timer::single_shot(wait, move || {
+        if let Some(a) = weak.upgrade() {
+            if a.borrow().view.is_none() {
                 a.borrow_mut().new_tab_art();
             }
-        },
-    );
-    timer
+            start_clock(&a);
+        }
+    });
 }
