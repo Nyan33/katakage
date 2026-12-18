@@ -35,7 +35,7 @@ The optional older raw-frame preview is still useful for pixel regressions: `car
 
 - Owned DOM populated by pinned html5ever; local UTF-8 HTML, structural recovery and entities. No script execution or arbitrary encodings.
 - A small CSS cascade with local stylesheets, viewport-width media queries, common selectors, basic fonts/spacing, responsive block/inline, flex and explicit grid tracks, tables and lists. Not the full CSS standard.
-- CPU glyph and shape painting, limited Unicode shaping and line-level bidi, local PNG/JPEG/P3/SVG, and visible-text search. SVG nested resource resolution is disabled. Local page metadata supports explicitly declared PNG/SVG icons.
+- CPU glyph and shape painting, limited Unicode shaping and line-level bidi, a [bundled Japanese fixture font](assets/KatakageLocalJapanese.md), local PNG/JPEG/P3/SVG, and visible-text search. SVG nested resource resolution is disabled. Local page metadata supports explicitly declared PNG/SVG icons.
 - Bounded document-relative local paths, fragments, click rectangles, per-link keyboard focus geometry, Back/Forward/Reload and per-document resource caching. No service workers, cookies, account storage or browser network layer.
 - Slint + Winit presentation. The shell's renderer displays engine pixels; the engine does not delegate layout to Slint. [Font attribution](assets/FONT-LICENSE.txt) and native UI test scope are separate.
 
@@ -50,4 +50,4 @@ cargo test --manifest-path preview/desktop/Cargo.toml --locked
 cargo run --manifest-path preview/desktop/Cargo.toml --locked -- --smoke out/shell
 ```
 
-Use `python` and `target/debug/katakage.exe` on Windows. The workflow builds the core and Slint desktop and runs tests on Linux, Windows and macOS. A separate Linux job step uses a private X11 display for actual system input. Offscreen software tests on other systems are not native desktop acceptance; see [validation](docs/validation.md).
+Use `python` and `target/debug/katakage.exe` on Windows. The workflow builds the core and Slint desktop and runs tests on Linux, Windows and macOS. A Linux step uses a private X11 display for OS-level test input. Independent Windows and macOS jobs prove that a real compositor surface launches and resizes, using only application-local simulated input. Offscreen software tests on other systems are not native desktop acceptance; see [validation](docs/validation.md).

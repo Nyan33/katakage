@@ -77,5 +77,7 @@ with tempfile.TemporaryDirectory(prefix="katakage-workbench-") as name:
     assert not [r for r in matches if r[0] == "find"]  # not in this fixture
     letters, matches = render("typography.html", 700, "CAFÉ")
     assert len([r for r in matches if r[0] == "find"]) == 1
+    letters, matches = render("typography.html", 700, "日本語")
+    assert len([r for r in matches if r[0] == "find"]) == 1
     print("Workbench CLI: responsive flex/grid link geometry, tables, find pixels, Unicode case folding: OK")
 
