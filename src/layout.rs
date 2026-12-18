@@ -199,7 +199,7 @@ impl Builder<'_> {
             f.text(t, ps, link, &mut self.sc);
             return;
         }
-        let s = self.sheet.style(n, ps);
+        let s = self.sheet.style(self.d, id, ps);
         if matches!(n.tag(), "html" | "body") && self.sc.canvas.is_none() {
             self.sc.canvas = s.bg;
         }
@@ -294,16 +294,17 @@ impl Builder<'_> {
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
     let width = width.clamp(1, 4096);
+    let (sheet, warnings) = Sheet::document(d, root, page);
     let mut b = Builder {
         d,
-        sheet: Sheet::document(d),
+        sheet,
         sc: Scene {
             canvas: None,
             width,
             height: 0,
             ops: vec![],
             links: vec![],
-            warnings: vec![],
+            warnings,
         },
         root,
         page,

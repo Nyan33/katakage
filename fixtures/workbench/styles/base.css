@@ -1,0 +1,11 @@
+html { background: #e8dfd6; }
+body { color: #292426; font-size: 19px; line-height: 29px; }
+header { background: #292426; color: #f8f2e7; padding: 21px; }
+header > span { color: #ffa8ba; font-size: 14px; }
+h1 { margin: 0; font-size: 42px; line-height: 54px; }
+main { width: 660px; padding: 16px; }
+main > section.panel { background: #f6f0e9; padding: 16px; }
+main > section.panel h2:first-child { margin: 0; }
+.panel p.tag { color: #173d84; font-size: 14px; }
+nav { padding: 12px; }
+

@@ -1,6 +1,11 @@
 //! An intentionally bounded CSS subset for static, local documents.
-use crate::dom::{Document, Node};
+use crate::{
+    dom::{Document, Id},
+    resource,
+    selector::Selector,
+};
 use std::collections::BTreeMap;
+use std::path::Path;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Color(pub u8, pub u8, pub u8);
 impl Color {
@@ -70,7 +75,7 @@ struct Declaration {
 }
 #[derive(Debug)]
 struct Rule {
-    selector: String,
+    selector: Selector,
     decls: Vec<Declaration>,
 }
 #[derive(Debug, Default)]
@@ -88,29 +93,6 @@ fn decls(t: &str) -> Vec<Declaration> {
             })
         })
         .collect()
-}
-fn specificity(s: &str, n: &Node) -> Option<u8> {
-    if s == "*" {
-        return Some(0);
-    }
-    if s.is_empty()
-        || !s
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'#'))
-    {
-        return None;
-    }
-    if let Some(id) = s.strip_prefix('#') {
-        return (n.attr("id") == Some(id)).then_some(100);
-    }
-    if let Some(class) = s.strip_prefix('.') {
-        return n
-            .attr("class")?
-            .split_ascii_whitespace()
-            .any(|c| c == class)
-            .then_some(10);
-    }
-    (n.tag().eq_ignore_ascii_case(s)).then_some(1)
 }
 fn px(v: &str) -> Option<i32> {
     let x = v
@@ -197,6 +179,11 @@ fn apply(s: &mut Style, key: &str, v: &str) -> bool {
     };
     true
 }
+fn enabled_media(media: Option<&str>) -> bool {
+    media.map_or(true, |m| {
+        m.trim().is_empty() || m.split(',').any(|v| matches!(v.trim(), "all" | "screen"))
+    })
+}
 impl Sheet {
     pub fn parse(source: &str) -> Self {
         let mut cleaned = String::new();
@@ -216,27 +203,58 @@ impl Sheet {
             if let Some((selectors, body)) = part.split_once('{') {
                 let ds = decls(body);
                 for selector in selectors.split(',') {
-                    rules.push(Rule {
-                        selector: selector.trim().into(),
-                        decls: ds.clone(),
-                    })
+                    if let Some(selector) = Selector::parse(selector) {
+                        rules.push(Rule {
+                            selector,
+                            decls: ds.clone(),
+                        })
+                    }
                 }
             }
         }
         Self(rules)
     }
-    pub fn document(d: &Document) -> Self {
-        Self::parse(
-            &d.nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.tag() == "style")
-                .map(|(i, _)| d.text(i))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+    pub fn document(d: &Document, root: &Path, page: &Path) -> (Self, Vec<String>) {
+        let mut sheets = Self::default();
+        let mut warnings = vec![];
+        let mut budget = 1_000_000;
+        for (i, n) in d.nodes.iter().enumerate() {
+            let css = match n.tag() {
+                "style" if enabled_media(n.attr("media")) => d.text(i),
+                "link"
+                    if n.attr("rel").is_some_and(|v| {
+                        v.split_ascii_whitespace()
+                            .any(|w| w.eq_ignore_ascii_case("stylesheet"))
+                    }) && n.attr("disabled").is_none()
+                        && enabled_media(n.attr("media")) =>
+                {
+                    let href = n.attr("href").unwrap_or("");
+                    let css = resource::local(root, page, href)
+                        .ok()
+                        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("css"))
+                        .and_then(|p| resource::text(&p, budget.min(262_144) as u64).ok());
+                    if let Some(css) = css {
+                        css
+                    } else {
+                        if warnings.len() < 64 {
+                            warnings.push(format!("Unavailable stylesheet: {href}"));
+                        }
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            if css.len() > budget {
+                warnings.push("Stylesheets exceed document budget".into());
+                break;
+            }
+            budget -= css.len();
+            sheets.0.extend(Self::parse(&css).0);
+        }
+        (sheets, warnings)
     }
-    pub fn style(&self, n: &Node, parent: &Style) -> Style {
+    pub fn style(&self, doc: &Document, id: Id, parent: &Style) -> Style {
+        let n = &doc.nodes[id];
         let mut s = Style {
             color: parent.color,
             font: parent.font,
@@ -270,11 +288,11 @@ impl Sheet {
             }
             _ => {}
         }
-        let mut rank: BTreeMap<String, (bool, u16, usize)> = BTreeMap::new();
+        let mut rank: BTreeMap<String, (bool, bool, (u16, u16, u16), usize)> = BTreeMap::new();
         let mut idx = 0;
-        let mut consider = |d: &Declaration, sp: u16| {
+        let mut consider = |d: &Declaration, inline: bool, sp: (u16, u16, u16)| {
             idx += 1;
-            let r = (d.important, sp, idx);
+            let r = (d.important, inline, sp, idx);
             let key = if d.key == "background" {
                 "background-color"
             } else {
@@ -285,15 +303,15 @@ impl Sheet {
             }
         };
         for rule in &self.0 {
-            if let Some(sp) = specificity(&rule.selector, n) {
+            if rule.selector.matches(doc, id) {
                 for d in &rule.decls {
-                    consider(d, sp as u16)
+                    consider(d, false, rule.selector.rank)
                 }
             }
         }
         if let Some(attr) = n.attr("style") {
             for d in decls(attr) {
-                consider(&d, 1000)
+                consider(&d, true, (0, 0, 0))
             }
         }
         s
@@ -309,7 +327,8 @@ mod tests {
             "#q{color:#000} .b{color:#abc !important}.b{color:nope !important}p{margin:8px}",
         );
         let s = sheet.style(
-            d.nodes.iter().find(|n| n.tag() == "p").unwrap(),
+            &d,
+            d.nodes.iter().position(|n| n.tag() == "p").unwrap(),
             &Style::default(),
         );
         assert_eq!(s.color, Color(170, 187, 204));
@@ -322,7 +341,8 @@ mod tests {
         assert_eq!(
             sheet
                 .style(
-                    d.nodes.iter().find(|n| n.tag() == "a").unwrap(),
+                    &d,
+                    d.nodes.iter().position(|n| n.tag() == "a").unwrap(),
                     &Style::default()
                 )
                 .bg,

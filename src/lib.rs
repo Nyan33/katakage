@@ -7,3 +7,5 @@ pub mod paint;
 pub mod resource;
 
 pub mod view;
+
+mod selector;
