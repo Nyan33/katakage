@@ -82,10 +82,12 @@ struct App {
 }
 impl App {
     fn new(ui: &ShellWindow, seed: &Path, open_initial: bool) -> Result<Self, String> {
+        // Preserve the user's actual root spelling for the native chooser. Internal file
+        // access and persisted scope still use the independently canonicalized path.
+        let mut browser = Browser::new(seed)?;
         let seed = seed
             .canonicalize()
             .map_err(|e| format!("Cannot open local fixture: {e}"))?;
-        let mut browser = Browser::new(&seed)?;
         let mut view = None;
         if open_initial {
             view = browser.open_place(Place::Document(seed.file_name().unwrap().into()))?;
