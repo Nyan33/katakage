@@ -139,6 +139,7 @@ pub struct Browser {
     pub workspace: Id,
     pub bookmarks: Vec<(String, Place)>,
     root: PathBuf,
+    chooser_spellings: Vec<PathBuf>,
     entry: PathBuf,
     next: Id,
 }
@@ -146,6 +147,7 @@ impl Browser {
     pub fn new(entry: &Path) -> Result<Self, String> {
         let view = View::open(entry)?;
         let mut b = Self {
+            chooser_spellings: trusted_chooser_spellings(entry, &view.root),
             root: view.root,
             entry: view.page.path,
             workspaces: vec![Workspace {
@@ -1028,6 +1030,14 @@ impl Browser {
             return Err("Choose an .html or .htm document.".into());
         }
         let relative = chosen_relative(&self.root, path)
+            .or_else(|| {
+                self.chooser_spellings.iter().find_map(|spelling| {
+                    let relative = chosen_relative(spelling, path)?;
+                    // Check only the already trusted startup directory, never an arbitrary chosen path.
+                    (spelling.canonicalize().ok().as_deref() == Some(self.root.as_path()))
+                        .then_some(relative)
+                })
+            })
             .ok_or("Choose a document inside this workspace’s local folder.")?;
         let canonical = self
             .root
@@ -1042,6 +1052,33 @@ impl Browser {
         }
         self.open_place(Place::Document(scoped.to_owned()))
     }
+}
+/// The OS dialog can use the spelling originally chosen by the user, whereas the
+/// engine stores its canonical root. Keep only directories that match that root;
+/// these aliases are process-local and never add another filesystem scope.
+fn trusted_chooser_spellings(entry: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut spellings = Vec::new();
+    if let Ok(absolute) = std::path::absolute(entry) {
+        if let Some(parent) = absolute.parent() {
+            spellings.push(parent.to_owned());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for (private, ordinary) in [("/private/var", "/var"), ("/private/tmp", "/tmp")] {
+        if let Ok(tail) = root.strip_prefix(private) {
+            spellings.push(Path::new(ordinary).join(tail));
+        }
+    }
+    spellings.retain(|p| {
+        p != root
+            && !p
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            && p.canonicalize().ok().as_deref() == Some(root)
+    });
+    spellings.sort();
+    spellings.dedup();
+    spellings
 }
 /// Rejects unrelated, relative and device/UNC paths lexically before touching the selected file.
 /// Windows' chooser may return ordinary drive paths whereas canonical roots have a verbatim prefix.
@@ -1097,6 +1134,25 @@ fn chosen_relative(root: &Path, file: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod chooser_paths {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn chooser_accepts_the_verified_startup_directory_spelling() {
+        use std::{fs, os::unix::fs::symlink};
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("real-notes");
+        let alias = d.path().join("chosen-notes");
+        fs::create_dir(&data).unwrap();
+        symlink(&data, &alias).unwrap();
+        fs::write(data.join("one.html"), "<title>One</title>").unwrap();
+        fs::write(data.join("two.html"), "<title>Two</title>").unwrap();
+        let mut b = Browser::new(&alias.join("one.html")).unwrap();
+        b.open_chosen(&alias.join("two.html")).unwrap();
+        assert_eq!(b.active().title, "Two");
+        assert_eq!(b.active().place().path(), Some(Path::new("two.html")));
+        assert!(b
+            .open_chosen(&d.path().join("not-part-of-root.html"))
+            .is_err());
+    }
     #[test]
     fn chooser_keeps_scope_and_cancellation_does_not_create_history() {
         let d = tempfile::tempdir().unwrap();
