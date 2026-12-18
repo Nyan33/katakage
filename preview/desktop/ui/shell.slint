@@ -87,6 +87,7 @@ export component ShellWindow inherits Window {
     public function shortcut(ev: KeyEvent) -> EventResult {
         if ev.text == Key.Escape && root.panel != "" {root.action("dismiss"); return accept;}
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
+            if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
             if ev.text == "t" || ev.text == "T" { root.action("new"); return accept; }
             if ev.text == "l" || ev.text == "L" {root.focus-address(); return accept;}
             if ev.text == "w" || ev.text == "W" {root.action("close");return accept;}

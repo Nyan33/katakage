@@ -1,17 +1,19 @@
 //! Shell state. An address proposed by a page or the address field never widens the fixture root.
 use katakage::view::View;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, path::Component};
 
 pub const NEW: &str = "katakage:newtab";
 pub const LOCAL: &str = "katakage://local/";
 pub const MAX_TABS: usize = 96;
 pub type Id = u64;
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Place {
     New,
     Document(PathBuf),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tab {
     pub id: Id,
     pub workspace: Id,
@@ -38,13 +40,13 @@ impl Tab {
         self.cursor + 1 < self.trail.len()
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: Id,
     pub name: String,
     pub active: Id,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Container {
     pub id: Id,
     pub name: String,
@@ -260,7 +262,7 @@ impl Browser {
     }
     fn update(t: &mut Tab, v: Option<&View>) {
         t.title = v
-            .map(|v| v.page.title.clone())
+            .map(|v| v.page.title.chars().take(256).collect())
             .unwrap_or_else(|| "New tab".into());
         t.scroll = 0
     }
@@ -303,6 +305,106 @@ impl Browser {
         }
         Self::update(t, v.as_ref());
         Ok(v)
+    }
+}
+/// No cookies or account secrets: this is only chrome/session metadata for one local fixture root.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedSession {
+    root: PathBuf,
+    workspaces: Vec<Workspace>,
+    tabs: Vec<Tab>,
+    active_workspace: Id,
+    bookmarks: Vec<(String, Place)>,
+}
+impl SavedSession {
+    pub fn scope(&self) -> &Path {
+        &self.root
+    }
+}
+fn valid_place(p: &Place) -> bool {
+    match p {
+        Place::New => true,
+        Place::Document(p) => {
+            !p.as_os_str().is_empty()
+                && p.as_os_str().len() <= 2048
+                && p.components().all(|c| matches!(c, Component::Normal(_)))
+                && matches!(p.extension().and_then(|e| e.to_str()), Some("html" | "htm"))
+        }
+    }
+}
+impl Browser {
+    pub fn snapshot(&self) -> SavedSession {
+        SavedSession {
+            root: self.root.clone(),
+            workspaces: self.workspaces.clone(),
+            tabs: self.tabs.clone(),
+            active_workspace: self.workspace,
+            bookmarks: self.bookmarks.clone(),
+        }
+    }
+    pub fn restore(&mut self, s: SavedSession) -> Result<(), String> {
+        if s.root != self.root {
+            return Err("The saved tabs belong to another fixture folder.".into());
+        }
+        if s.tabs.is_empty()
+            || s.tabs.len() > MAX_TABS
+            || s.workspaces.is_empty()
+            || s.workspaces.len() > 24
+            || s.bookmarks.len() > 96
+        {
+            return Err("Invalid local session size.".into());
+        }
+        let mut ids = BTreeSet::new();
+        let ws: BTreeSet<_> = s.workspaces.iter().map(|w| w.id).collect();
+        if !ws.contains(&s.active_workspace)
+            || s.workspaces.iter().any(|w| {
+                !ids.insert(w.id)
+                    || w.id > 1_000_000_000
+                    || w.name.trim().is_empty()
+                    || w.name.chars().count() > 40
+                    || !s
+                        .tabs
+                        .iter()
+                        .any(|t| t.workspace == w.id && t.id == w.active)
+            })
+        {
+            return Err("Invalid workspace or active tab.".into());
+        }
+        for t in &s.tabs {
+            if !ids.insert(t.id)
+                || t.id > 1_000_000_000
+                || !ws.contains(&t.workspace)
+                || !self.containers.iter().any(|c| c.id == t.container)
+                || t.trail.is_empty()
+                || t.trail.len() > 200
+                || t.cursor >= t.trail.len()
+                || t.title.chars().count() > 256
+                || t.scroll < 0
+                || !t.trail.iter().all(valid_place)
+            {
+                return Err("Invalid saved tab.".into());
+            }
+        }
+        if s.bookmarks
+            .iter()
+            .any(|(label, p)| label.chars().count() > 256 || !valid_place(p))
+        {
+            return Err("Invalid bookmark.".into());
+        }
+        self.workspaces = s.workspaces;
+        self.tabs = s.tabs;
+        self.workspace = s.active_workspace;
+        self.bookmarks = s.bookmarks;
+        self.next = ids.last().copied().unwrap_or(0) + 1;
+        Ok(())
+    }
+    pub fn cycle(&mut self, back: bool) -> Result<(), String> {
+        let ids: Vec<_> = self.matches("").map(|t| t.id).collect();
+        let n = ids
+            .iter()
+            .position(|v| *v == self.active().id)
+            .ok_or("No active local tab")?;
+        self.select(ids[(n + if back { ids.len() - 1 } else { 1 }) % ids.len()])
     }
 }
 #[cfg(test)]

@@ -1,10 +1,14 @@
 //! The native renderer hosts a first-party fixture engine. It does not embed a web view.
+mod clockface;
 mod frame;
 mod model;
+mod profile;
 mod smoke;
+mod wallpaper;
 use chrono::{Local, Timelike};
 use katakage::{layout::Scene, paint::Surface, view::View};
-use model::{Browser, Place};
+use model::{Browser, Place, SavedSession};
+use profile::{Mode, Profile, ProfileFile, Settings};
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer};
 use std::{
     cell::RefCell,
@@ -35,6 +39,9 @@ struct App {
     classic: bool,
     notice: String,
     seed: PathBuf,
+    settings: Settings,
+    profile: Option<Profile>,
+    other_sessions: Vec<SavedSession>,
 }
 impl App {
     fn new(ui: &ShellWindow, seed: &Path, open_initial: bool) -> Result<Self, String> {
@@ -58,7 +65,87 @@ impl App {
             classic: false,
             notice: String::new(),
             seed,
+            settings: Settings::default(),
+            profile: None,
+            other_sessions: Vec::new(),
         })
+    }
+    fn bind_profile(&mut self, p: Profile, explicit: bool) {
+        match p.read() {
+            Ok(Some(data)) => {
+                self.settings = data.settings;
+                self.classic = self.settings.mode == Mode::Classic;
+                self.compact = self.settings.compact;
+                let mut own = None;
+                for session in data.sessions {
+                    if Some(session.scope()) == self.seed.parent() {
+                        own = Some(session)
+                    } else {
+                        self.other_sessions.push(session)
+                    }
+                }
+                if let Some(session) = own {
+                    if let Err(e) = self.browser.restore(session) {
+                        self.notice = format!("{e} Your saved session has not been overwritten.");
+                        return;
+                    }
+                    if explicit {
+                        let name: PathBuf = self.seed.file_name().unwrap().into();
+                        let existing = self
+                            .browser
+                            .tabs
+                            .iter()
+                            .find(|t| {
+                                t.workspace == self.browser.workspace
+                                    && t.place() == &Place::Document(name.clone())
+                            })
+                            .map(|t| t.id);
+                        if let Some(id) = existing {
+                            let _ = self.browser.select(id);
+                        } else if self.browser.new_tab(0).is_ok() {
+                            let _ = self.browser.open_place(Place::Document(name));
+                        }
+                    }
+                    match self.browser.mount() {
+                        Ok(v) => self.view = v,
+                        Err(_) => {
+                            self.view = None;
+                            self.notice="Could not reopen the saved local page. Its history and bookmark remain in the profile.".into();
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.notice = format!("{e} This window will not overwrite it.");
+                return;
+            }
+        }
+        self.profile = Some(p);
+    }
+    fn save(&mut self) {
+        let Some(p) = self.profile.as_ref() else {
+            return;
+        };
+        self.settings.mode = if self.classic {
+            Mode::Classic
+        } else {
+            Mode::Minimal
+        };
+        self.settings.compact = self.compact;
+        if self.other_sessions.len() >= 12 {
+            self.notice="This profile already has 12 local fixture roots; use a separate profile to save this one.".into();
+            return;
+        }
+        let mut sessions = self.other_sessions.clone();
+        sessions.push(self.browser.snapshot());
+        if let Err(e) = p.write(&ProfileFile {
+            version: 1,
+            settings: self.settings.clone(),
+            sessions,
+        }) {
+            self.notice = format!("Could not save this local profile: {e}");
+        }
     }
     fn reset_view(&mut self, v: Option<View>) {
         self.view = v;
@@ -173,6 +260,7 @@ impl App {
         match result {
             Ok(v) => {
                 self.reset_view(v);
+                self.save();
                 self.sync_views(true)
             }
             Err(e) => {
@@ -214,6 +302,13 @@ impl App {
                 self.reset_view(None);
                 sync_addr = true;
                 focus = true;
+            }
+            "next-tab" | "previous-tab" => {
+                self.browser.cycle(act == "previous-tab")?;
+                let v = self.browser.mount()?;
+                self.reset_view(v);
+                sync_addr = true;
+                focus = self.view.is_none();
             }
             "close" => {
                 self.browser.close(self.browser.active().id)?;
@@ -281,6 +376,21 @@ impl App {
                 sync_addr = true;
                 focus = self.view.is_none();
             }
+        }
+        if !matches!(
+            act,
+            "dismiss"
+                | "clear-notice"
+                | "menu"
+                | "extensions"
+                | "find-tabs"
+                | "settings"
+                | "workspaces"
+                | "containers"
+                | "favorites"
+                | "about"
+        ) {
+            self.save();
         }
         self.sync_views(sync_addr);
         if focus {
@@ -373,10 +483,39 @@ fn run() -> Result<(), String> {
             .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
         return smoke::run(&seed, &dir);
     }
-    let path = first.map(PathBuf::from);
-    let seed = path
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
+    let mut path = None;
+    let mut profile = Profile::default_location();
+    let mut arg = first;
+    while let Some(v) = arg {
+        if v == "--profile" {
+            profile = Some(Profile(PathBuf::from(
+                args.next().ok_or("--profile requires a directory")?,
+            )))
+        } else if v == "--fixture" {
+            path = Some(PathBuf::from(
+                args.next().ok_or("--fixture requires a local HTML file")?,
+            ))
+        } else if v.to_string_lossy().starts_with('-') {
+            return Err("Unrecognized option. Use --help.".into());
+        } else if path.is_none() {
+            path = Some(PathBuf::from(v))
+        } else {
+            return Err("Expected one fixture HTML file.".into());
+        }
+        arg = args.next();
+    }
+    let seed = if let Some(p) = &path {
+        p.clone()
+    } else if Path::new("fixtures/index.html").is_file() {
+        PathBuf::from("fixtures/index.html")
+    } else {
+        profile
+            .as_ref()
+            .ok_or(
+                "Cannot determine a profile directory; pass --profile DIR or a local HTML file.",
+            )?
+            .built_in()?
+    };
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -384,6 +523,9 @@ fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let ui = ShellWindow::new().map_err(|e| e.to_string())?;
     let a = Rc::new(RefCell::new(App::new(&ui, &seed, path.is_some())?));
+    if let Some(p) = profile {
+        a.borrow_mut().bind_profile(p, path.is_some());
+    }
     wire(&ui, &a);
     a.borrow_mut().sync_views(true);
     clock(&ui);
@@ -399,9 +541,16 @@ fn run() -> Result<(), String> {
         },
     );
     ui.show().map_err(|e| e.to_string())?;
-    if path.is_none() {
+    if a.borrow().view.is_none() {
         ui.invoke_focus_address();
     }
+    let weak = Rc::downgrade(&a);
+    ui.window().on_close_requested(move || {
+        if let Some(a) = weak.upgrade() {
+            a.borrow_mut().save();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
     ui.run().map_err(|e| e.to_string())
 }
 fn main() {
