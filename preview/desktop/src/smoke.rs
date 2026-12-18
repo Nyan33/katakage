@@ -1254,3 +1254,121 @@ pub fn address(out: &Path) -> Result<(), String> {
     println!("PASS address + Classic: genuine edit focus, scoped bundled titles, Up/Down + Enter, Escape preserving raw input, click result, independent Classic field, no network on unsupported address.");
     Ok(())
 }
+
+pub fn chooser(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = tmp.path().join("workspace");
+    let sub = root.join("material");
+    fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+    let seed = root.join("index.html");
+    let inside = sub.join("日本 #1.HTM");
+    let outside = tmp.path().join("outside.html");
+    for (p, body) in [
+        (&seed, "<title>Notebook</title>"),
+        (&inside, "<title>Paper sample</title>"),
+        (&outside, "<title>Outside</title>"),
+    ] {
+        fs::write(p, body).map_err(|e| e.to_string())?;
+    }
+    type ReturnPath = Box<dyn FnOnce(Option<PathBuf>)>;
+    #[derive(Default)]
+    struct Choose {
+        cb: RefCell<Option<ReturnPath>>,
+        calls: std::cell::Cell<usize>,
+        dir: RefCell<PathBuf>,
+    }
+    impl picker::DocumentPicker for Choose {
+        fn pick(&self, _: &ShellWindow, dir: &Path, done: ReturnPath) -> Result<(), String> {
+            self.calls.set(self.calls.get() + 1);
+            *self.dir.borrow_mut() = dir.into();
+            *self.cb.borrow_mut() = Some(done);
+            Ok(())
+        }
+    }
+    let adapter = Rc::new(Choose::default());
+    let finish = |path: Option<PathBuf>| -> Result<(), String> {
+        (adapter.cb.borrow_mut().take().ok_or("chooser not opened")?)(path);
+        Ok(())
+    };
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire_with_picker(&u, &app, adapter.clone());
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-initial.png")?;
+    let original = app.borrow().browser.active().id;
+    chord(&u, Key::Control, "o");
+    chord(&u, Key::Control, "o");
+    expect(
+        adapter.calls.get() == 1 && *adapter.dir.borrow() == root.canonicalize().unwrap(),
+        "two dialogs opened, or chooser started outside trusted root",
+    )?;
+    finish(None)?;
+    expect(
+        app.borrow().browser.active().title == "Notebook",
+        "Cancel navigated",
+    )?;
+    chord(&u, Key::Control, "o");
+    finish(Some(outside))?;
+    expect(
+        app.borrow().browser.active().title == "Notebook"
+            && u.get_notice().contains("inside this workspace"),
+        "unscoped selection opened a document",
+    )?;
+    chord(&u, Key::Control, "o");
+    finish(Some(inside.clone()))?;
+    expect(
+        app.borrow().browser.active().title == "Paper sample"
+            && app.borrow().browser.active().id == original,
+        "legitimate subfolder choice failed or changed identity",
+    )?;
+    expect(
+        u.get_address().contains("%23"),
+        "literal # in the filename was mistaken for a fragment",
+    )?;
+    scene(&off, &u, &app, out, "02-open-local.png")?;
+    // A round trip alone let a blank pair of kanji slip through. Change only the
+    // order of these two equal-width glyphs and compare the ordinary address pixels.
+    let actual = u.get_address();
+    u.set_address(actual.replace("日本", "本日").into());
+    scene(&off, &u, &app, out, "03-kana-control.png")?;
+    let a = image::open(out.join("02-open-local.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let b = image::open(out.join("03-kana-control.png"))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let changed = (11..44)
+        .flat_map(|y| (200..760).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let p = a.get_pixel(x, y);
+            let q = b.get_pixel(x, y);
+            p[0].abs_diff(q[0]) > 24
+        })
+        .count();
+    expect(
+        changed >= 16,
+        "Japanese path glyphs were blank or indistinguishable in the visible address bar",
+    )?;
+    u.set_address(actual);
+    chord(&u, Key::Control, "o");
+    expect(
+        *adapter.dir.borrow() == sub.canonicalize().unwrap(),
+        "chooser forgot actual current document's folder",
+    )?;
+    chord(&u, Key::Control, "t");
+    finish(Some(inside))?;
+    expect(
+        app.borrow().browser.active().place() == &Place::New
+            && u.get_notice().contains("active tab changed"),
+        "stale chooser result overwrote a new tab",
+    )?;
+    println!("PASS chooser route: ordinary Ctrl+O, single pending dialog, cancel without navigation, outside root rejected, Japanese/# local filename opened, old tab cannot overwrite new one. Test adapter supplied dialog responses; not an OS chooser validation.");
+    Ok(())
+}

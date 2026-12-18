@@ -1021,3 +1021,108 @@ mod completion_tests {
         assert!(b.completions("", true).is_empty());
     }
 }
+
+impl Browser {
+    pub fn open_chosen(&mut self, path: &Path) -> Result<Option<View>, String> {
+        if !katakage::resource::is_html(path) {
+            return Err("Choose an .html or .htm document.".into());
+        }
+        let relative = chosen_relative(&self.root, path)
+            .ok_or("Choose a document inside this workspace’s local folder.")?;
+        let canonical = self
+            .root
+            .join(&relative)
+            .canonicalize()
+            .map_err(|_| "The selected document is no longer available.")?;
+        let scoped = canonical
+            .strip_prefix(&self.root)
+            .map_err(|_| "The selected document is outside this workspace’s local folder.")?;
+        if !canonical.is_file() || !katakage::resource::is_html(scoped) {
+            return Err("Choose a regular HTML document inside this workspace.".into());
+        }
+        self.open_place(Place::Document(scoped.to_owned()))
+    }
+}
+/// Rejects unrelated, relative and device/UNC paths lexically before touching the selected file.
+/// Windows' chooser may return ordinary drive paths whereas canonical roots have a verbatim prefix.
+fn chosen_relative(root: &Path, file: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !file.is_absolute() || file.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        let relative = file.strip_prefix(root).ok()?;
+        (!relative.as_os_str().is_empty()).then(|| relative.to_owned())
+    }
+    #[cfg(windows)]
+    {
+        use std::{ffi::OsStr, path::Prefix};
+        fn parts(p: &Path) -> Option<(u8, Vec<&OsStr>)> {
+            let mut c = p.components();
+            let drive = match c.next()? {
+                Component::Prefix(prefix) => match prefix.kind() {
+                    Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d.to_ascii_uppercase(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let mut out = vec![];
+            for part in c {
+                match part {
+                    Component::Normal(n) => out.push(n),
+                    Component::RootDir | Component::CurDir => {}
+                    _ => return None,
+                }
+            }
+            Some((drive, out))
+        }
+        let (r, root_parts) = parts(root)?;
+        let (f, file_parts) = parts(file)?;
+        if r != f || file_parts.len() <= root_parts.len() {
+            return None;
+        }
+        if !root_parts.iter().zip(&file_parts).all(|(a, b)| {
+            a == b
+                || a.to_str()
+                    .zip(b.to_str())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        }) {
+            return None;
+        }
+        Some(file_parts[root_parts.len()..].iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod chooser_paths {
+    use super::*;
+    #[test]
+    fn chooser_keeps_scope_and_cancellation_does_not_create_history() {
+        let d = tempfile::tempdir().unwrap();
+        let e = tempfile::tempdir().unwrap();
+        let seed = d.path().join("notes.html");
+        std::fs::write(&seed, "<title>Notebook</title>").unwrap();
+        let mut b = Browser::new(&seed).unwrap();
+        b.go("notes.html", false).unwrap();
+        let id = b.active().id;
+        assert!(b.open_chosen(&e.path().join("other.html")).is_err());
+        assert!(b.open_chosen(&d.path().join("image.png")).is_err());
+        assert!(b.open_chosen(Path::new("notes.html")).is_err());
+        assert!(b.open_chosen(&d.path().join("not-there.htm")).is_err());
+        std::fs::create_dir(d.path().join("folder.html")).unwrap();
+        assert!(b.open_chosen(&d.path().join("folder.html")).is_err());
+        assert_eq!(b.active().id, id);
+        assert_eq!(b.active().title, "Notebook");
+        let p = d.path().join("Leaf #2.HTM");
+        std::fs::write(&p, "<title>Leaf</title>").unwrap();
+        b.open_chosen(&p).unwrap();
+        assert_eq!(b.active().title, "Leaf");
+        let address = b.active().address();
+        assert!(address.contains("%23"));
+        b.go(&address, false).unwrap();
+        assert_eq!(b.active().title, "Leaf");
+        b.travel(-1).unwrap();
+        assert_eq!(b.active().title, "Notebook");
+    }
+}

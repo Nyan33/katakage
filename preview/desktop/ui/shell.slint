@@ -1,8 +1,12 @@
+import "../../../assets/katakage-local-japanese.otf";
 import "../assets/fonts/Inter-Regular.ttf";
 import "../assets/fonts/Inter-Bold.ttf";
 import { AboutSlint } from "std-widgets.slint";
 import { SettingsCard, FaceTile } from "settings.slint";
 export { FaceTile } from "settings.slint";
+export global ShellFaces {
+    pure callback for-content(string) -> string;
+}
 export struct TabItem { id: int, title: string, active: bool, is-new: bool, pinned:bool, starts-group:bool, below-divider:bool, letter:string, paper:color, ink:color, icon:image }
 export struct MenuItemData { action: string, title: string, chosen: bool }
 export struct CompletionRow {title:string,address:string}
@@ -47,7 +51,7 @@ component Field inherits Rectangle {
     forward-focus: edit;
     Image { x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
     if edit.text == "" && edit.preedit-text == "" : Text { x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; vertical-alignment: center; text: root.hint; font-size: 13px; color: #b7b2b5; overflow: elide; }
-    edit := TextInput { x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
+    edit := TextInput { font-family: ShellFaces.for-content(edit.text + edit.preedit-text); x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
         key-pressed(ev) => { root.shortcuts(ev) }
         accepted => {root.submitted(edit.text);} edited => {root.modified(edit.text);}
     }
@@ -143,6 +147,7 @@ export component ShellWindow inherits Window {
             if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file {root.action("find-page");}return accept;}
             if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
             if ev.text == "t" || ev.text == "T" {root.action(ev.modifiers.shift ? "reopen" : "new"); return accept; }
+            if ev.text == "o" || ev.text == "O" {root.action("choose-document");return accept;}
             if ev.text == "l" || ev.text == "L" {root.focus-address(); return accept;}
             if ev.text == "w" || ev.text == "W" {root.action("close");return accept;}
             if ev.text == "r" || ev.text == "R" {root.action("reload");return accept;}
