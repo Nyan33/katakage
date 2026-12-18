@@ -5,6 +5,7 @@ use crate::box_model::{self, BoxModel, Height, Length, Margin};
 pub use crate::color::{Color, Rgba};
 use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
+use crate::font::Family;
 use crate::grid::{self, Grid};
 use crate::{
     dom::{Document, Id},
@@ -70,6 +71,7 @@ pub struct Style {
     pub bg: Option<Color>,
     pub(crate) bg_alpha: u8,
     pub font: i32,
+    pub font_family: Family,
     pub(crate) leading: Leading,
     pub(crate) align: Align,
     pub(crate) dir: Direction,
@@ -93,6 +95,7 @@ impl Default for Style {
             bg: None,
             bg_alpha: 255,
             font: 18,
+            font_family: Family::SansSerif,
             leading: Leading::Normal,
             align: Align::Start,
             dir: Direction::Ltr,
@@ -299,7 +302,48 @@ fn px(v: &str) -> Option<i32> {
         .ok()?;
     (0..=4096).contains(&x).then_some(x)
 }
-fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
+fn font_family(v: &str, inherited: Family) -> Option<Family> {
+    if v.eq_ignore_ascii_case("inherit") || v.eq_ignore_ascii_case("unset") {
+        return Some(inherited);
+    }
+    if v.eq_ignore_ascii_case("initial") {
+        return Some(Family::SansSerif);
+    }
+    let mut first = None;
+    for raw in Parts::new(v, b',') {
+        let token = raw.trim();
+        let lower = token.to_ascii_lowercase();
+        let found = match lower.as_str() {
+            "sans-serif" => Some(Family::SansSerif),
+            "serif" => Some(Family::Serif),
+            "monospace" => Some(Family::Monospace),
+            _ => {
+                if token.is_empty() {
+                    return None;
+                }
+                let quote = token.as_bytes()[0];
+                if matches!(quote, b'\'' | b'"') {
+                    if token.len() < 3 || token.as_bytes().last() != Some(&quote) {
+                        return None;
+                    }
+                } else if !token.split_ascii_whitespace().all(|word| {
+                    let mut cs = word.chars();
+                    cs.next().is_some_and(|c| {
+                        !c.is_ascii() || c.is_ascii_alphabetic() || matches!(c, '-' | '_')
+                    }) && cs.all(|c| {
+                        !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+                    })
+                }) {
+                    return None;
+                }
+                None // Named families are deliberately unavailable.
+            }
+        };
+        first = first.or(found);
+    }
+    Some(first.unwrap_or_default())
+}
+fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
     match key {
         "color" => {
             if let Some(c) = Rgba::parse(v) {
@@ -330,10 +374,16 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
         }
         "font-size" => {
             if let Some(n) = Length::parse(v) {
-                s.font = n.resolve(parent_font, parent_font).clamp(1, 128);
+                s.font = n.resolve(parent.font, parent.font).clamp(1, 128);
             } else {
                 return false;
             }
+        }
+        "font-family" => {
+            let Some(family) = font_family(v, parent.font_family) else {
+                return false;
+            };
+            s.font_family = family;
         }
         "line-height" => {
             s.leading = if v == "normal" {
@@ -631,6 +681,7 @@ impl Sheet {
             color: parent.color,
             ink_alpha: parent.ink_alpha,
             font: parent.font,
+            font_family: parent.font_family,
             leading: parent.leading,
             align: parent.align,
             dir: parent.dir,
@@ -691,9 +742,7 @@ impl Sheet {
             } else {
                 d.key.as_str()
             };
-            if rank.get(key).map_or(true, |old| r >= *old)
-                && apply(&mut s, key, &d.value, parent.font)
-            {
+            if rank.get(key).map_or(true, |old| r >= *old) && apply(&mut s, key, &d.value, parent) {
                 rank.insert(key.into(), r);
             }
         };

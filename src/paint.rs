@@ -245,8 +245,8 @@ impl Surface {
                 }
                 let base = scale.px(logical_base);
                 let device_font = scale.px(style.font).max(1);
-                if font_fallback::requires_shape(text) {
-                    let run = font_fallback::shape(text, device_font);
+                if style.font_family.shaped(text) {
+                    let run = font_fallback::shape(text, device_font, style.font_family);
                     for placed in run.glyphs {
                         self.paint_glyph(
                             placed.glyph,

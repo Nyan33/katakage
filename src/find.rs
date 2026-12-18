@@ -105,7 +105,7 @@ pub(crate) fn matches(scene: &Scene, query: &str, limit: usize) -> Vec<Match> {
                     }
                     let a = start.saturating_sub(r.start).min(text.len());
                     let b = end.saturating_sub(r.start).min(text.len());
-                    text_selection::run_rects(*rect, text, style.font, a, b)
+                    text_selection::run_rects(*rect, text, style, a, b)
                 })
                 .filter(|r| r.w > 0 && r.h > 0)
                 .collect::<Vec<_>>();

@@ -12,7 +12,6 @@ use crate::{
 use crate::{
     css::{Align, Color, Display, Marker, Sheet, Style, WhiteSpace},
     dom::{Document, Id, Kind},
-    font,
     resource::Image,
 };
 use std::{cell::OnceCell, collections::HashMap, path::Path, rc::Rc};
@@ -336,7 +335,7 @@ impl Flow {
                     let r = Rect {
                         x,
                         y: self.y + self.ascent - s.font,
-                        w: font::measure(&t, s.font),
+                        w: s.font_family.measure(&t, s.font),
                         h: s.font + s.font / 3,
                     };
                     (
@@ -412,10 +411,11 @@ impl Flow {
                         } else {
                             let mut check = style.clone();
                             check.font = size;
+                            check.font_family = crate::font::Family::SansSerif;
                             check.color = Color(255, 255, 255);
                             check.ink_alpha = alpha;
                             let baseline = r.y + size - 2;
-                            let w = font::measure("✓", check.font);
+                            let w = check.font_family.measure("✓", check.font);
                             let mark = Rect {
                                 x: r.x + (size - w) / 2,
                                 y: r.y,
@@ -469,7 +469,7 @@ impl Flow {
             let w = match item {
                 Item::Word(t, s, _) => {
                     combining.push_str(t);
-                    font::measure(t, s.font)
+                    s.font_family.measure(t, s.font)
                 }
                 Item::Image(_, w, _, _) => {
                     combining.push('\u{fffc}');
@@ -500,10 +500,10 @@ impl Flow {
             Item::Word(t, s, _) => {
                 let leading = s.leading.for_font(s.font);
                 (
-                    font::measure(t, s.font),
+                    s.font_family.measure(t, s.font),
                     s.font,
                     leading - s.font,
-                    font::advance(' ', s.font),
+                    s.font_family.advance(' ', s.font),
                 )
             }
             Item::Image(_, w, h, _) => (*w, *h, 0, 4),
@@ -543,7 +543,7 @@ impl Flow {
             return;
         }
         if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
-            || font::measure(t, s.font) <= self.width
+            || s.font_family.measure(t, s.font) <= self.width
         {
             self.add(Item::Word(t.into(), s.clone(), owner), link, sc);
             return;
@@ -556,7 +556,7 @@ impl Flow {
         let mut part = String::new();
         let mut width = 0;
         for cluster in t.graphemes(true) {
-            let adv = font::measure(cluster, s.font);
+            let adv = s.font_family.measure(cluster, s.font);
             if width + adv > self.width && !part.is_empty() {
                 self.add(
                     Item::Word(std::mem::take(&mut part), s.clone(), owner),
@@ -920,7 +920,7 @@ impl Builder<'_> {
             } else {
                 "▸"
             };
-            let w = font::measure(marker, text_style.font);
+            let w = text_style.font_family.measure(marker, text_style.font);
             if w <= inset {
                 let baseline = at + text_style.font;
                 let x = if rtl {
@@ -984,7 +984,7 @@ impl Builder<'_> {
                 Marker::Decimal => format!("{next}."),
             };
             next = (next + stride).clamp(-999_999, 999_999);
-            let mark_w = font::measure(&marker, computed.font);
+            let mark_w = computed.font_family.measure(&marker, computed.font);
             let inset = if marker.is_empty() {
                 0
             } else {
@@ -1202,7 +1202,7 @@ impl Builder<'_> {
                 // Approximate shrink-to-fit before line layout; explicit flex-basis
                 // is preferable for fixture cards.
                 let text = self.d.text(child);
-                let natural = font::measure(&text, style.font).max(1);
+                let natural = style.font_family.measure(&text, style.font).max(1);
                 item.box_model.width = Some(Length::Px(natural.min(4096) * 1000));
             }
             let basis = item.box_model.block(flow.width, style.font).outer_w;

@@ -2,24 +2,24 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::OnceLock};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::font::Family;
 mod cjk;
-const FONT: &[u8] = include_bytes!("../assets/dejavu-sans-2.37.ttf");
 const FIXTURE_JP: &[u8] = include_bytes!("../assets/katakage-local-japanese.otf");
-fn rasterizer() -> &'static fontdue::Font {
-    static FONT_RASTER: OnceLock<fontdue::Font> = OnceLock::new();
-    FONT_RASTER.get_or_init(|| {
-        fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())
+fn rasterizer(family: Family) -> &'static fontdue::Font {
+    static FONT: [OnceLock<fontdue::Font>; 3] = [const { OnceLock::new() }; 3];
+    FONT[family as usize].get_or_init(|| {
+        fontdue::Font::from_bytes(family.bytes(), fontdue::FontSettings::default())
             .expect("validated bundled font")
     })
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
-    Base,
+    Primary(Family),
     Fixture,
     System,
 }
 thread_local! {
-    static BASE:rustybuzz::Face<'static>=rustybuzz::Face::from_slice(FONT,0).expect("validated bundled face");
+    static PRIMARY:[rustybuzz::Face<'static>;3]=[Family::SansSerif,Family::Serif,Family::Monospace].map(|f|rustybuzz::Face::from_slice(f.bytes(),0).expect("validated bundled face"));
     static FIXTURE:rustybuzz::Face<'static>=rustybuzz::Face::from_slice(FIXTURE_JP,0).expect("validated fixture Japanese face");
     static SYSTEM:Option<rustybuzz::Face<'static>>=cjk::system_bytes().and_then(|b|rustybuzz::Face::from_slice(b,0));
     static MASKS:RefCell<HashMap<(Slot,u16,i32),Rc<Bitmap>>>=RefCell::new(HashMap::new());
@@ -44,8 +44,8 @@ pub(crate) fn bitmap(glyph: Glyph, size: i32) -> Rc<Bitmap> {
             m.clear();
         }
         let b = match glyph.face {
-            Slot::Base => {
-                let (metrics, mask) = rasterizer().rasterize_indexed(glyph.id, size as f32);
+            Slot::Primary(family) => {
+                let (metrics, mask) = rasterizer(family).rasterize_indexed(glyph.id, size as f32);
                 Bitmap { metrics, mask }
             }
             Slot::Fixture => FIXTURE.with(|face| cjk::raster(face, glyph.id, size)),
@@ -78,30 +78,27 @@ pub(crate) struct Run {
     pub(crate) missing: usize,
     clusters: Vec<Cluster>,
 }
-pub(crate) fn requires_shape(s: &str) -> bool {
-    s.chars().any(|c| !c.is_ascii() && c != '\u{a0}')
+pub(crate) fn shape(s: &str, size: i32, family: Family) -> Run {
+    shape_mode(s, size, family, false)
 }
-pub(crate) fn shape(s: &str, size: i32) -> Run {
-    shape_mode(s, size, false)
+pub(crate) fn clusters(s: &str, size: i32, family: Family) -> Vec<Cluster> {
+    shape_mode(s, size, family, true).clusters
 }
-pub(crate) fn clusters(s: &str, size: i32) -> Vec<Cluster> {
-    shape_mode(s, size, true).clusters
-}
-fn shape_mode(s: &str, size: i32, capture: bool) -> Run {
+fn shape_mode(s: &str, size: i32, family: Family, capture: bool) -> Run {
     let mut run = Run {
         glyphs: Vec::new(),
         width: 0,
         missing: 0,
         clusters: vec![],
     };
-    if !s.chars().any(cjk::is_japanese_script) {
-        BASE.with(|f| append(&mut run, s, 0, size, Slot::Base, capture, f));
+    if s.is_ascii() || (family == Family::SansSerif && !s.chars().any(cjk::is_japanese_script)) {
+        append_span(&mut run, s, 0, size, Slot::Primary(family), capture);
         return run;
     }
     let mut start = 0;
     let mut face = None;
     for (offset, g) in s.grapheme_indices(true) {
-        let slot = choose_face(g);
+        let slot = choose_face(g, family);
         if let Some(old) = face.filter(|p| *p != slot) {
             append_span(&mut run, &s[start..offset], start, size, old, capture);
             start = offset;
@@ -113,30 +110,33 @@ fn shape_mode(s: &str, size: i32, capture: bool) -> Run {
     }
     run
 }
-fn choose_face(text: &str) -> Slot {
-    if !text.chars().any(cjk::is_japanese_script) {
-        return Slot::Base;
-    }
+fn choose_face(text: &str, family: Family) -> Slot {
     let covers = |face: &rustybuzz::Face<'_>| {
         text.chars().all(|c| {
             matches!(c as u32,0xfe00..=0xfe0f|0xe0100..=0xe01ef) || face.glyph_index(c).is_some()
         })
     };
-    if FIXTURE.with(covers) {
-        return Slot::Fixture;
+    if text.chars().any(cjk::is_japanese_script) {
+        if FIXTURE.with(covers) {
+            return Slot::Fixture;
+        }
+        if SYSTEM.with(|font| font.as_ref().is_some_and(covers)) {
+            return Slot::System;
+        }
+    } else if family == Family::SansSerif || PRIMARY.with(|f| covers(&f[family as usize])) {
+        return Slot::Primary(family);
     }
-    if SYSTEM.with(|font| font.as_ref().is_some_and(covers)) {
-        return Slot::System;
-    }
-    Slot::Base
+    Slot::Primary(Family::SansSerif)
 }
 fn append_span(out: &mut Run, text: &str, offset: usize, size: i32, slot: Slot, capture: bool) {
     match slot {
-        Slot::Base => BASE.with(|f| append(out, text, offset, size, slot, capture, f)),
+        Slot::Primary(family) => {
+            PRIMARY.with(|f| append(out, text, offset, size, slot, capture, &f[family as usize]))
+        }
         Slot::Fixture => FIXTURE.with(|f| append(out, text, offset, size, slot, capture, f)),
         Slot::System => SYSTEM.with(|f| {
             if let Some(f) = f {
-                append(out, text, offset, size, slot, capture, f);
+                append(out, text, offset, size, slot, capture, f)
             }
         }),
     }
@@ -153,7 +153,7 @@ fn append(
     let mut input = rustybuzz::UnicodeBuffer::new();
     input.push_str(text);
     input.guess_segment_properties();
-    if slot != Slot::Base {
+    if matches!(slot, Slot::Fixture | Slot::System) {
         if let Ok(lang) = "ja".parse() {
             input.set_language(lang);
         }
@@ -204,8 +204,8 @@ fn append(
         let glyph = if id == 0 {
             out.missing += 1;
             Glyph {
-                face: Slot::Base,
-                id: rasterizer().lookup_glyph_index('□'),
+                face: Slot::Primary(Family::SansSerif),
+                id: rasterizer(Family::SansSerif).lookup_glyph_index('□'),
             }
         } else {
             Glyph { face: slot, id }
@@ -233,7 +233,7 @@ mod tests {
             "日本語・片陰",
             "ひらがなカタカナ",
         ] {
-            let r = shape(s, 24);
+            let r = shape(s, 24, Family::SansSerif);
             assert!(r.width > 0);
             assert_eq!(r.missing, 0, "{s}");
             assert!(r
@@ -244,7 +244,7 @@ mod tests {
     }
     #[test]
     fn japanese_glyph_masks_differ_from_either_substitute_and_each_other() {
-        let sequence = shape("日本語", 24);
+        let sequence = shape("日本語", 24, Family::SansSerif);
         assert!(sequence
             .glyphs
             .iter()
@@ -262,13 +262,13 @@ mod tests {
         assert_ne!(masks[1].mask, masks[2].mask);
         assert_ne!(
             masks[0].mask,
-            bitmap(shape("?", 24).glyphs[0].glyph, 24).mask
+            bitmap(shape("?", 24, Family::SansSerif).glyphs[0].glyph, 24).mask
         );
     }
     #[test]
     fn optional_system_font_covers_a_character_outside_the_fixture() {
         if SYSTEM.with(|f| f.as_ref().is_some_and(|f| f.glyph_index('鬱').is_some())) {
-            let r = shape("鬱", 24);
+            let r = shape("鬱", 24, Family::SansSerif);
             assert_eq!(r.missing, 0);
             assert_eq!(r.glyphs[0].glyph.face, Slot::System);
             assert!(bitmap(r.glyphs[0].glyph, 24).mask.iter().any(|&v| v > 190));

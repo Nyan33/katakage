@@ -37,18 +37,46 @@ pub fn glyph(c: char) -> &'static Glyph {
     };
     &atlas()[(n - 32) as usize]
 }
-pub fn advance(c: char, size: i32) -> i32 {
-    if !c.is_ascii() && c != '\u{a0}' {
-        let mut data = [0; 4];
-        crate::font_fallback::shape(c.encode_utf8(&mut data), size).width
-    } else {
-        ((glyph(c).advance * size + 1536) / 3072).max(1)
+/// The only generic families in the independent local renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Family {
+    #[default]
+    SansSerif,
+    Serif,
+    Monospace,
+}
+impl Family {
+    pub(crate) fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::SansSerif => include_bytes!("../assets/dejavu-sans-2.37.ttf"),
+            Self::Serif => include_bytes!("../assets/dejavu-serif-2.37.ttf"),
+            Self::Monospace => include_bytes!("../assets/dejavu-mono-2.37.ttf"),
+        }
+    }
+    pub(crate) fn shaped(self, s: &str) -> bool {
+        self != Self::SansSerif || s.chars().any(|c| !c.is_ascii() && c != '\u{a0}')
     }
 }
+pub fn advance(c: char, size: i32) -> i32 {
+    Family::SansSerif.advance(c, size)
+}
 pub fn measure(s: &str, size: i32) -> i32 {
-    if crate::font_fallback::requires_shape(s) {
-        crate::font_fallback::shape(s, size).width
-    } else {
-        s.chars().map(|c| advance(c, size)).sum()
+    Family::SansSerif.measure(s, size)
+}
+impl Family {
+    pub(crate) fn advance(self, c: char, size: i32) -> i32 {
+        if self != Self::SansSerif || (!c.is_ascii() && c != '\u{a0}') {
+            let mut data = [0; 4];
+            crate::font_fallback::shape(c.encode_utf8(&mut data), size, self).width
+        } else {
+            ((glyph(c).advance * size + 1536) / 3072).max(1)
+        }
+    }
+    pub(crate) fn measure(self, s: &str, size: i32) -> i32 {
+        if self.shaped(s) {
+            crate::font_fallback::shape(s, size, self).width
+        } else {
+            s.chars().map(|c| advance(c, size)).sum()
+        }
     }
 }
