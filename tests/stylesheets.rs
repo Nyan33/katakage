@@ -36,3 +36,33 @@ fn remote_and_room_escape_css_are_not_loaded() {
         .iter()
         .any(|op| matches!(op,Op::Text{text,..} if text=="works")));
 }
+
+#[test]
+fn actual_areas_change_on_media_breakpoint() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/workbench")
+        .canonicalize()
+        .unwrap();
+    let p = root.join("index.html");
+    let d = Document::parse(&resource::text(&p, 2_000_000).unwrap()).unwrap();
+    let wide = layout(&d, 500, &root, &p);
+    let narrow = layout(&d, 420, &root, &p);
+    let box_color = |sc: &katakage::layout::Scene| {
+        sc.ops.iter().find_map(|op| match op {
+            Op::Rect(_, c @ Color(246, 240, 233)) | Op::Rect(_, c @ Color(250, 234, 240)) => {
+                Some(*c)
+            }
+            _ => None,
+        })
+    };
+    let headline = |sc: &katakage::layout::Scene| {
+        sc.ops.iter().find_map(|op| match op {
+            Op::Text { text, style, .. } if text == "Local" && style.font > 20 => Some(style.font),
+            _ => None,
+        })
+    };
+    assert_eq!(box_color(&wide), Some(Color(246, 240, 233)));
+    assert_eq!(box_color(&narrow), Some(Color(250, 234, 240)));
+    assert_eq!(headline(&wide), Some(42));
+    assert_eq!(headline(&narrow), Some(30));
+}

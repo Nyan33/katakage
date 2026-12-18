@@ -1,0 +1,198 @@
+//! Static CSS rule boundaries and a small width-media query subset.
+pub(crate) fn media_matches(query: &str, width: i32) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    q.split(',').any(|entry| media_branch(entry.trim(), width))
+}
+fn media_branch(mut q: &str, w: i32) -> bool {
+    if q.is_empty() {
+        return false;
+    }
+    if q.starts_with("screen") || q.starts_with("all") {
+        let n = if q.starts_with("screen") { 6 } else { 3 };
+        q = &q[n..];
+        if q.is_empty() {
+            return true;
+        }
+        let Some(rest) = and(q) else { return false };
+        q = rest;
+    }
+    loop {
+        let Some(expr) = q.strip_prefix('(') else {
+            return false;
+        };
+        let Some((check, rest)) = expr.split_once(')') else {
+            return false;
+        };
+        let Some((property, limit)) = check.split_once(':') else {
+            return false;
+        };
+        let value = limit.trim();
+        let Some(bound) = value
+            .strip_suffix("px")
+            .or_else(|| (value == "0").then_some(value))
+            .and_then(|v| v.parse::<f32>().ok())
+        else {
+            return false;
+        };
+        if !bound.is_finite() || bound < 0.0 {
+            return false;
+        }
+        let width = w as f32;
+        if !match property.trim() {
+            "min-width" => width >= bound,
+            "max-width" => width <= bound,
+            "width" => width == bound,
+            _ => false,
+        } {
+            return false;
+        }
+        if rest.trim().is_empty() {
+            return true;
+        }
+        let Some(remainder) = and(rest) else {
+            return false;
+        };
+        q = remainder;
+    }
+}
+fn and(rest: &str) -> Option<&str> {
+    let r = rest.trim_start().strip_prefix("and")?;
+    r.starts_with(char::is_whitespace).then(|| r.trim_start())
+}
+/// Splits whole top-level rules. Strings/comments are opaque, and unsupported
+/// at-rules can be ignored without discarding the rules that follow.
+pub(crate) struct Rules<'a>(&'a str);
+impl<'a> Rules<'a> {
+    pub(crate) fn new(source: &'a str) -> Self {
+        Self(source)
+    }
+}
+impl<'a> Iterator for Rules<'a> {
+    type Item = (&'a str, &'a str);
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            self.0 = self.0.trim_start();
+            let (i, c) = boundary(self.0, b";{", false)?;
+            let head = self.0[..i].trim();
+            self.0 = &self.0[i + 1..];
+            if c == b';' {
+                continue;
+            }
+            let (close, _) = boundary(self.0, b"}", true)?;
+            let body = &self.0[..close];
+            self.0 = &self.0[close + 1..];
+            if !head.is_empty() {
+                return Some((head, body));
+            }
+        }
+    }
+}
+fn boundary(s: &str, delimiters: &[u8], block: bool) -> Option<(usize, u8)> {
+    let mut in_quote = None;
+    let mut escape = false;
+    let mut curled = 0u32;
+    let mut paren = 0u32;
+    for (i, c) in s.bytes().enumerate() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if c == b'\\' {
+            escape = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if c == q {
+                in_quote = None
+            }
+            continue;
+        }
+        if matches!(c, b'\'' | b'"') {
+            in_quote = Some(c);
+            continue;
+        }
+        if c == b'(' {
+            paren += 1
+        }
+        if c == b')' {
+            paren = paren.saturating_sub(1)
+        }
+        if paren != 0 {
+            continue;
+        }
+        if curled == 0 && delimiters.contains(&c) {
+            return Some((i, c));
+        }
+        if block && c == b'{' {
+            curled += 1
+        }
+        if block && c == b'}' {
+            curled = curled.saturating_sub(1)
+        }
+    }
+    None
+}
+pub(crate) fn strip_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    let mut quote = None;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            out.push(c);
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            out.push(c);
+            if c == q {
+                quote = None
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"') {
+            out.push(c);
+            quote = Some(c);
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            out.push(' ');
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn basic_width_media() {
+        assert!(media_matches(
+            "screen and (min-width: 500px) and (max-width: 700px)",
+            600
+        ));
+        assert!(media_matches("print, (max-width: 400px)", 300));
+        assert!(!media_matches("(width: 200px)", 201));
+        assert!(!media_matches("screening, (unknown: 200px)", 200));
+        assert!(!media_matches("not screen", 200));
+    }
+    #[test]
+    fn nested_rules_preserve_following_rules() {
+        let src=strip_comments("@charset 'utf-8'; @media (max-width: 60px) { p { color: red } } p { unsupported: '/* ; { } */' } /* gone */ a { color: blue }");
+        let heads: Vec<_> = Rules::new(&src).map(|(h, _)| h).collect();
+        assert_eq!(heads, ["@media (max-width: 60px)", "p", "a"]);
+    }
+}

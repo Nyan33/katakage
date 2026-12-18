@@ -293,7 +293,7 @@ impl Builder<'_> {
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
     let width = width.clamp(1, 4096);
-    let (sheet, warnings) = Sheet::document(d, root, page);
+    let (sheet, warnings) = Sheet::document(d, root, page, width);
     let mut b = Builder {
         d,
         sheet,

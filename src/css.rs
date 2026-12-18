@@ -1,4 +1,5 @@
 //! An intentionally bounded CSS subset for static, local documents.
+use crate::css_rules::{media_matches, strip_comments, Rules};
 use crate::{
     dom::{Document, Id},
     resource,
@@ -179,54 +180,60 @@ fn apply(s: &mut Style, key: &str, v: &str) -> bool {
     };
     true
 }
-fn enabled_media(media: Option<&str>) -> bool {
-    media.map_or(true, |m| {
-        m.trim().is_empty() || m.split(',').any(|v| matches!(v.trim(), "all" | "screen"))
-    })
+fn enabled_media(media: Option<&str>, width: i32) -> bool {
+    media.map_or(true, |m| m.trim().is_empty() || media_matches(m, width))
 }
 impl Sheet {
     pub fn parse(source: &str) -> Self {
-        let mut cleaned = String::new();
-        let mut rem = source;
-        while let Some((before, after)) = rem.split_once("/*") {
-            cleaned.push_str(before);
-            if let Some((_, tail)) = after.split_once("*/") {
-                rem = tail
-            } else {
-                rem = "";
-                break;
+        Self::parse_at(source, 800)
+    }
+    pub fn parse_at(source: &str, width: i32) -> Self {
+        let cleaned = strip_comments(source);
+        let mut rules = vec![];
+        fn add(source: &str, w: i32, depth: usize, out: &mut Vec<Rule>) {
+            if depth > 16 {
+                return;
             }
-        }
-        cleaned.push_str(rem);
-        let mut rules = Vec::new();
-        for part in cleaned.split('}') {
-            if let Some((selectors, body)) = part.split_once('{') {
-                let ds = decls(body);
-                for selector in selectors.split(',') {
-                    if let Some(selector) = Selector::parse(selector) {
-                        rules.push(Rule {
-                            selector,
-                            decls: ds.clone(),
-                        })
+            for (head, body) in Rules::new(source) {
+                if out.len() >= 4096 {
+                    break;
+                }
+                if let Some(q) = head
+                    .strip_prefix("@media")
+                    .filter(|q| q.starts_with(char::is_whitespace))
+                {
+                    if media_matches(q, w) {
+                        add(body, w, depth + 1, out)
+                    }
+                } else if !head.starts_with('@') {
+                    let ds = decls(body);
+                    for s in head.split(',').take(64) {
+                        if let Some(selector) = Selector::parse(s) {
+                            out.push(Rule {
+                                selector,
+                                decls: ds.clone(),
+                            })
+                        }
                     }
                 }
             }
         }
+        add(&cleaned, width, 0, &mut rules);
         Self(rules)
     }
-    pub fn document(d: &Document, root: &Path, page: &Path) -> (Self, Vec<String>) {
+    pub fn document(d: &Document, root: &Path, page: &Path, width: i32) -> (Self, Vec<String>) {
         let mut sheets = Self::default();
         let mut warnings = vec![];
         let mut budget = 1_000_000;
         for (i, n) in d.nodes.iter().enumerate() {
             let css = match n.tag() {
-                "style" if enabled_media(n.attr("media")) => d.text(i),
+                "style" if enabled_media(n.attr("media"), width) => d.text(i),
                 "link"
                     if n.attr("rel").is_some_and(|v| {
                         v.split_ascii_whitespace()
                             .any(|w| w.eq_ignore_ascii_case("stylesheet"))
                     }) && n.attr("disabled").is_none()
-                        && enabled_media(n.attr("media")) =>
+                        && enabled_media(n.attr("media"), width) =>
                 {
                     let href = n.attr("href").unwrap_or("");
                     let css = resource::local(root, page, href)
@@ -249,7 +256,7 @@ impl Sheet {
                 break;
             }
             budget -= css.len();
-            sheets.0.extend(Self::parse(&css).0);
+            sheets.0.extend(Self::parse_at(&css, width).0);
         }
         (sheets, warnings)
     }
