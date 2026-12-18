@@ -146,6 +146,7 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
     let done = Rc::new(RefCell::new(None::<Result<(), String>>));
     let state = done.clone();
     let opened = Cell::new(false);
+    let picker_stage = Cell::new("");
     let ticker = Timer::default();
     ticker.start(TimerMode::Repeated,Duration::from_millis(150),move || {
         if state.borrow().is_some() {return;}
@@ -160,7 +161,14 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
                 smoke::chord(&u,if cfg!(target_os="macos"){Key::Meta}else{Key::Control},"o");
                 return Ok(false);
             }
-            if app.borrow().pending_document.is_some(){return Ok(false);}
+            let pending=app.borrow().pending_document.is_some();
+            let stage=if pending{"requested-and-pending"}else{"returned-to-application"};
+            if picker_stage.replace(stage)!=stage {
+                // Transport only coarse state, never absolute paths, document content or a desktop capture.
+                let marker=serde_json::json!({"pid":std::process::id(),"stage":stage,"scope":"owned test process"});
+                fs::write(out.join(format!("chooser-{stage}.json")),serde_json::to_vec(&marker).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            }
+            if pending{return Ok(false);}
             if u.get_window_title().as_str()!="Chosen by native dialog | Katakage" || !u.get_address().contains("Native%20chooser%20sample.html"){
                 return Err("The system dialog returned without opening the exact supplied document.".into());
             }
