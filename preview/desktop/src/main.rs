@@ -4,6 +4,7 @@ mod docbadge;
 mod findbar;
 mod frame;
 mod model;
+mod native_probe;
 mod newtab;
 mod pagefocus;
 mod profile;
@@ -722,6 +723,13 @@ fn run() -> Result<(), String> {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-smoke")) {
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("--native-window-smoke needs an output folder")?,
+        );
+        return native_probe::run(&out);
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--document-smoke")) {
         let out = PathBuf::from(
             args.next()
@@ -774,15 +782,25 @@ fn run() -> Result<(), String> {
             )?
             .built_in()?
     };
+    let (ui, _app) = open_native(&seed, profile, path.is_some())?;
+    ui.run().map_err(|e| e.to_string())
+}
+/// Shared by the actual application and the opt-in native window test. Selecting a different
+/// renderer or an off-screen backend for this path would invalidate its results.
+fn open_native(
+    seed: &Path,
+    profile: Option<Profile>,
+    explicit: bool,
+) -> Result<(ShellWindow, Rc<RefCell<App>>), String> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()
         .map_err(|e| e.to_string())?;
     let ui = ShellWindow::new().map_err(|e| e.to_string())?;
-    let a = Rc::new(RefCell::new(App::new(&ui, &seed, path.is_some())?));
+    let a = Rc::new(RefCell::new(App::new(&ui, seed, explicit)?));
     if let Some(p) = profile {
-        a.borrow_mut().bind_profile(p, path.is_some());
+        a.borrow_mut().bind_profile(p, explicit);
     }
     wire(&ui, &a);
     a.borrow_mut().sync_views(true);
@@ -807,7 +825,7 @@ fn run() -> Result<(), String> {
         }
         slint::CloseRequestResponse::HideWindow
     });
-    ui.run().map_err(|e| e.to_string())
+    Ok((ui, a))
 }
 fn main() {
     if let Err(e) = run() {

@@ -15,13 +15,13 @@ impl Platform for Offscreen {
         Ok(self.0.clone())
     }
 }
-fn key(ui: &ShellWindow, k: SharedString) {
+pub(super) fn key(ui: &ShellWindow, k: SharedString) {
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: k });
 }
-fn chord(ui: &ShellWindow, modifier: Key, k: &str) {
+pub(super) fn chord(ui: &ShellWindow, modifier: Key, k: &str) {
     let m: SharedString = modifier.into();
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: m.clone() });
@@ -29,7 +29,7 @@ fn chord(ui: &ShellWindow, modifier: Key, k: &str) {
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: m });
 }
-fn click(ui: &ShellWindow, x: f32, y: f32) {
+pub(super) fn click(ui: &ShellWindow, x: f32, y: f32) {
     let p = LogicalPosition::new(x, y);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: p });

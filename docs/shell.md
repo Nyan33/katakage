@@ -47,3 +47,7 @@ With the three approved v2 reference PNGs available, `python3 preview/desktop/to
 
 
 On a local document, Tab and Shift+Tab traverse actual visible anchors in reading order. A wrapped link is one focus stop, whereas two separate links to the same destination stay distinct. Enter follows the selected link through the local engine, the focus ring follows it across viewport changes, and the final Tab can leave the document rather than trapping the keyboard. Page Up/Down, arrows and Space scroll while document content has focus. This is keyboard navigation, not a finished screen-reader representation of arbitrary pages.
+
+### Real native window, separately from headless rendering
+
+Run `python3 preview/desktop/tests/native_surface.py /absolute/path/to/katakage-desktop out/native` on a dedicated Linux, Windows or macOS desktop/GUI CI runner (use the `.exe` path on Windows). This launches exactly the normal Slint/Winit CPU backend and creates an actual OS window using only a disposable local profile. It verifies initial focus, visible content, Back and tab navigation, two sizes and three distinct application-surface PNGs. The capture is restricted to that window; it never screenshots the desktop or types into other apps. The check fails without a window server rather than falling back to an offscreen success. Even a passing run confirms app-local input dispatch on that OS, not physical HID, OS-level accessibility, Wayland gestures or a file-picker review.
