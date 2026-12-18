@@ -155,6 +155,9 @@ impl Browser {
         b.new_tab(0)?;
         Ok(b)
     }
+    pub fn document_root(&self) -> &Path {
+        &self.root
+    }
     pub fn workspace(&self) -> &Workspace {
         self.workspaces
             .iter()

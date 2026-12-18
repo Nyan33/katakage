@@ -62,3 +62,5 @@ The selection smoke also asserts the original UTF-8 bytes survive copying Japane
 
 ### Local HTML disclosure controls
 Click the summary of a local `<details>` element to open it. Tab and Shift+Tab traverse real links and visible summaries in document order; Enter activates either, while Space only activates a focused summary and otherwise scrolls. A click makes that summary the keyboard target. Hidden descendants are neither tab stops nor find results. The bundled interactive example is `workbench/disclosure.html`; test via `katakage-desktop --disclosure-smoke out/disclosure`.
+
+While this process is open, a tab remembers which nested disclosures it toggled in up to 64 recently used local documents. Another tab, even for the same file, starts independently. A real Reload and changed file contents discard those overrides; closing the app never writes them to disk. The page now receives both logical viewport dimensions, so supported vertical CSS and height media queries respond to a height-only window resize.

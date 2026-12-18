@@ -965,6 +965,72 @@ pub fn disclosure(out: &Path) -> Result<(), String> {
         !control(outer)?.0 && control(nested).is_err(),
         "pointer-selected parent did not become the keyboard target",
     )?;
+    let (_, pt) = control(outer)?;
+    click(&u, pt.x, pt.y);
+    // Duplicate the same local filename into a second container/tab: runtime state may not leak.
+    app.borrow_mut().action("add-container:Reading")?;
+    expect(
+        app.borrow().browser.active().id != tab && !control(outer)?.0,
+        "open summary leaked into a different tab/container",
+    )?;
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        app.borrow().browser.active().id == tab && control(outer)?.0 && control(nested)?.0,
+        "switching back lost exact tab's nested disclosure state",
+    )?;
+    key(&u, Key::F5.into());
+    expect(!control(outer)?.0, "Reload restored stale disclosure state")?;
+    let (_, pt) = control(outer)?;
+    click(&u, pt.x, pt.y);
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    let mut rewritten = fs::read_to_string(&seed).map_err(|e| e.to_string())?;
+    rewritten.push_str("<!-- source revision -->");
+    fs::write(&seed, rewritten).map_err(|e| e.to_string())?;
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        !control(outer)?.0,
+        "source-edited file restored old DOM state",
+    )?;
+    let opt = seed.parent().unwrap().join("viewport.html");
+    fs::write(&opt,"<title>Viewport</title><style>body{margin:0} .spacer{height:20vh} @media(max-height:400px){.spacer{height:28px}}</style><div class='spacer'></div><p>Height witness</p>").map_err(|e|e.to_string())?;
+    app.borrow_mut().nav("viewport.html", false);
+    let at = || -> i32 {
+        app.borrow()
+            .scene
+            .as_ref()
+            .unwrap()
+            .find("Height witness", 1)[0]
+            .bounds[0]
+            .y
+    };
+    let y1 = at();
+    let vh = app.borrow().size.1;
+    u.window().set_size(LogicalSize::new(920., 410.));
+    scene(&off, &u, &app, out, "03-compact-viewport.png")?;
+    let y2 = at();
+    expect(
+        ((y1 - (vh as f32 * 0.2).round() as i32) - (y2 - 28)).abs() <= 2,
+        "height-only native resize did not switch the CSS media query",
+    )?;
+    u.window().set_size(LogicalSize::new(920., 690.));
+    scene(&off, &u, &app, out, "04-restored-viewport.png")?;
+    expect(
+        at() == y1,
+        "logical viewport resize round-trip was unstable",
+    )?;
+    println!("PASS tab state: same-tab remount restores nested details, other container sees authored defaults, Reload and edited file reset; height-only resize updates independent viewport layout.");
     println!("PASS native HTML disclosure: nested pointer/Tab/Enter/Space, hidden find results, reopened child state and unchanged tab/address. Local article only.");
     Ok(())
 }

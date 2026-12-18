@@ -49,6 +49,10 @@ struct App {
     ui: slint::Weak<ShellWindow>,
     browser: Browser,
     view: Option<View>,
+    view_owner: model::Id,
+    // These are tiny UI overrides, never page content, and never serialized to the profile.
+    document_states:
+        std::collections::VecDeque<(model::Id, PathBuf, katakage::view::DisclosureState)>,
     scene: Option<Scene>,
     size: (i32, i32),
     paint_scale: f32,
@@ -82,6 +86,8 @@ impl App {
         }
         let mut me = Self {
             ui: ui.as_weak(),
+            view_owner: browser.active().id,
+            document_states: Default::default(),
             browser,
             view,
             scene: None,
@@ -159,6 +165,7 @@ impl App {
                 return;
             }
         }
+        self.view_owner = self.browser.active().id;
         self.profile = Some(p);
         self.cache_current_icon();
     }
@@ -210,7 +217,48 @@ impl App {
             })
             .unwrap_or_default()
     }
-    fn reset_view(&mut self, v: Option<View>) {
+    fn remember_disclosures(&mut self) {
+        self.document_states
+            .retain(|(id, _, _)| self.browser.tabs.iter().any(|t| t.id == *id));
+        let Some(v) = self.view.as_ref() else { return };
+        let owner = self.view_owner;
+        if !self.browser.tabs.iter().any(|t| t.id == owner) {
+            return;
+        }
+        self.document_states
+            .retain(|(id, p, _)| *id != owner || p != &v.page.path);
+        if let Some(state) = v.snapshot_disclosures() {
+            self.document_states
+                .push_front((owner, v.page.path.clone(), state));
+            self.document_states.truncate(64);
+        }
+    }
+    fn reload_clean(&mut self) {
+        let id = self.browser.active().id;
+        if let Some(p) = self.browser.active().place().path() {
+            let path = self.browser.document_root().join(p);
+            self.document_states
+                .retain(|(tab, p, _)| *tab != id || p != &path);
+        }
+        // Reload really reloads: do not immediately re-archive a previous live state.
+        self.view = None;
+        self.mount_selected(None);
+    }
+    fn reset_view(&mut self, mut v: Option<View>) {
+        self.remember_disclosures();
+        self.view_owner = self.browser.active().id;
+        if let Some(next) = &mut v {
+            if let Some(i) = self
+                .document_states
+                .iter()
+                .position(|(id, p, _)| *id == self.view_owner && p == &next.page.path)
+            {
+                if let Some((_, _, snapshot)) = self.document_states.remove(i) {
+                    // A changed file remains a fresh document even at the same path.
+                    next.restore_disclosures(&snapshot);
+                }
+            }
+        }
         self.find = Default::default();
         self.page_focus = Default::default();
         self.selection = Default::default();
@@ -378,9 +426,9 @@ impl App {
         {
             return;
         }
-        if self.scene.is_none() || self.size.0 != w {
+        if self.scene.is_none() || self.size != (w, h) {
             self.selection = Default::default(); // A width reflow creates a new text-position epoch.
-            self.scene = Some(v.layout(w));
+            self.scene = Some(v.layout_viewport(w, h));
             self.find.layout_changed(self.scene.as_ref());
             self.sync_find();
         }
@@ -516,6 +564,7 @@ impl App {
                 let id = act[10..].parse().map_err(|_| "Unknown tab")?;
                 let was_active = self.browser.active().id == id;
                 self.browser.close(id)?;
+                self.document_states.retain(|(tab, _, _)| *tab != id);
                 self.tab_context = None;
                 self.panel.clear();
                 if was_active {
@@ -605,7 +654,7 @@ impl App {
                 sync_addr = true;
             }
             "reload" => {
-                self.mount_selected(None);
+                self.reload_clean();
                 sync_addr = true;
             }
             "back" | "forward" => {
