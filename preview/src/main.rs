@@ -23,6 +23,7 @@ fn run() -> Result<(), String> {
     let mut scroll = 0;
     let mut sc = view.layout_viewport(900, 620);
     let mut pixels: Vec<u32> = vec![];
+    let mut surface: Option<Surface> = None;
     let mut previous_left = false;
     let mut redraw = true;
     let mut navigate = false;
@@ -34,6 +35,7 @@ fn run() -> Result<(), String> {
         if size_next != size || navigate || reflow {
             size = size_next;
             sc = view.layout_viewport(size.0 as i32, size.1 as i32);
+            surface = None;
             redraw = true;
             if navigate {
                 scroll = 0;
@@ -118,7 +120,14 @@ fn run() -> Result<(), String> {
             }
         }
         if redraw {
-            let surf = Surface::render(&sc, size.1 as i32, scroll);
+            let surf = if let Some(painted) = &mut surface {
+                painted.scroll_to(&sc, scroll);
+                painted
+            } else {
+                surface.insert(Surface::render(&sc, size.1 as i32, scroll))
+            };
+            // Draw keyboard focus in the presentation buffer, never the clean
+            // engine surface that could be reused by the next scroll.
             pixels.clear();
             pixels.extend(
                 surf.bytes
