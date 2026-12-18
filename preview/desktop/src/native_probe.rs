@@ -123,3 +123,64 @@ pub fn run(out: &Path) -> Result<(), String> {
     println!("PASS native window: {} Winit software window, OS resize notifications, own-surface captures, app-local navigation inputs and real disposable profile. Not a physical keyboard, screen reader or platform file-picker test.",std::env::consts::OS);
     Ok(())
 }
+/// Uses the ordinary OS file chooser. An owner-scoped UI test driver selects the
+/// supplied disposable fixture; without an actual selection this route must fail.
+pub fn chooser_driver(out: &Path) -> Result<(), String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let out = out.to_path_buf();
+    let profile = Profile(scratch.path().join("test-profile"));
+    let seed = profile.built_in()?;
+    let selected = seed
+        .parent()
+        .ok_or("Missing test fixture root")?
+        .join("Native chooser sample.html");
+    fs::write(
+        &selected,
+        "<title>Chosen by native dialog</title><h1>Native picker receipt</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    let (u, app) = open_native(&seed, Some(profile), false)?;
+    let owner = u.as_weak();
+    let began = Instant::now();
+    let done = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let state = done.clone();
+    let opened = Cell::new(false);
+    let ticker = Timer::default();
+    ticker.start(TimerMode::Repeated,Duration::from_millis(150),move || {
+        if state.borrow().is_some() {return;}
+        let tick=(||->Result<bool,String>{
+            let u=owner.upgrade().ok_or("Native owner closed before the dialog completed")?;
+            if began.elapsed()>Duration::from_secs(55){return Err("Timed out waiting for the real OS chooser to select the supplied fixture.".into());}
+            if !u.window().is_visible(){return Ok(false);}
+            if !opened.replace(true) {
+                let request=serde_json::json!({"pid":std::process::id(),"filename":selected,"dialog_title":"Open HTML in this workspace"});
+                let temp=out.join("request.writing");fs::write(&temp,serde_json::to_vec(&request).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                fs::rename(&temp,out.join("request.json")).map_err(|e|e.to_string())?;
+                smoke::chord(&u,if cfg!(target_os="macos"){Key::Meta}else{Key::Control},"o");
+                return Ok(false);
+            }
+            if app.borrow().pending_document.is_some(){return Ok(false);}
+            if u.get_window_title().as_str()!="Chosen by native dialog | Katakage" || !u.get_address().contains("Native%20chooser%20sample.html"){
+                return Err("The system dialog returned without opening the exact supplied document.".into());
+            }
+            let frame=snapshot(&u,&out,"native-chosen.png")?;
+            let receipt=serde_json::json!({"status":"passed","pid":std::process::id(),"scope":"disposable local HTML","surface":frame});
+            fs::write(out.join("native-chooser-receipt.json"),serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            Ok(true)
+        })();
+        let finished=match tick {Ok(false)=>return,Ok(true)=>Ok(()),Err(e)=>Err(e)};
+        *state.borrow_mut()=Some(finished);let _=slint::quit_event_loop();
+    });
+    u.run().map_err(|e| e.to_string())?;
+    let r = done
+        .borrow_mut()
+        .take()
+        .ok_or("Native dialog test did not complete")?;
+    r?;
+    println!(
+        "PASS native file chooser: real dialog selection opened the expected local file on {}.",
+        std::env::consts::OS
+    );
+    Ok(())
+}

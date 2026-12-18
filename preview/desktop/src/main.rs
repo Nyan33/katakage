@@ -1011,6 +1011,12 @@ fn run() -> Result<(), String> {
             args.next().ok_or("--dpi-smoke needs an output folder")?,
         ));
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-chooser-driver")) {
+        return native_probe::chooser_driver(&PathBuf::from(
+            args.next()
+                .ok_or("--native-chooser-driver needs a fresh output folder")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-smoke")) {
         let out = PathBuf::from(
             args.next()
