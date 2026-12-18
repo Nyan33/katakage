@@ -399,42 +399,7 @@ pub fn visual(out: &Path) -> Result<(), String> {
         "Minimal did not accept direct address input",
     )?;
     scene(&off, &u, &app, out, "02-minimal-1440.png")?;
-    // A pin must remain recognisable in the original square tile. Compare the same
-    // real component with only its pinned state changed, without injecting a fake audio badge.
-    let pinned = {
-        let a = app.borrow();
-        a.browser
-            .tabs
-            .iter()
-            .find(|t| t.workspace == a.browser.workspace && t.pinned)
-            .map(|t| t.id)
-            .ok_or("missing pinned fixture tab")?
-    };
-    {
-        let mut a = app.borrow_mut();
-        a.browser.toggle_pin(pinned)?;
-        a.sync_views(false);
-    }
-    scene(&off, &u, &app, out, "02b-unpinned.png")?;
-    let pin = image::open(out.join("02-minimal-1440.png"))
-        .map_err(|e| e.to_string())?
-        .to_rgb8();
-    let no = image::open(out.join("02b-unpinned.png"))
-        .map_err(|e| e.to_string())?
-        .to_rgb8();
-    let changed = (62..75)
-        .flat_map(|y| (32..46).map(move |x| (x, y)))
-        .filter(|&(x, y)| pin.get_pixel(x, y)[0].abs_diff(no.get_pixel(x, y)[0]) > 24)
-        .count();
-    expect(
-        changed >= 4,
-        "compact pinned state made no visible difference inside the 36px tab tile",
-    )?;
-    {
-        let mut a = app.borrow_mut();
-        a.browser.toggle_pin(pinned)?;
-        a.sync_views(false);
-    }
+    audit_pin(&off, &u, &app, out, "100")?;
     app.borrow_mut().handle("settings");
     card(267., 325.);
     card(249., 513.);
@@ -542,28 +507,86 @@ pub fn visual(out: &Path) -> Result<(), String> {
         raster == (1800, 1125),
         "compact 125% audit was not a genuine device render",
     )?;
-    let before = image::open(out.join("10-compact-article-125.png"))
-        .map_err(|e| e.to_string())?
-        .to_rgb8();
-    {
-        let mut a = app.borrow_mut();
-        a.browser.toggle_pin(pinned)?;
-        a.sync_views(false);
-    }
-    scene(&off, &u, &app, out, "10b-unpinned-125.png")?;
-    let after = image::open(out.join("10b-unpinned-125.png"))
-        .map_err(|e| e.to_string())?
-        .to_rgb8();
-    let delta = (78..94)
-        .flat_map(|y| (39..59).map(move |x| (x, y)))
-        .filter(|&(x, y)| before.get_pixel(x, y)[0].abs_diff(after.get_pixel(x, y)[0]) > 24)
-        .count();
-    expect(
-        delta >= 6,
-        "original pin was not visibly distinct inside its 125% tile",
-    )?;
+    audit_pin(&off, &u, &app, out, "125")?;
 
     println!("PASS visual audit: desktop 1440×900 + 390×520 actual rendered frames; Classic/Minimal, centered settings, first two sections and real wallpaper Reset above the font tiles in either layout. Fixed QA time 23:42, fixture titles local; not screenshots of an interactive OS.");
+    Ok(())
+}
+
+/// Pin toggling may reorder rows. Filter to exactly the same tab before
+/// capturing, assert its real ID in both states, and measure only its badge.
+fn audit_pin(
+    off: &Rc<MinimalSoftwareWindow>,
+    u: &ShellWindow,
+    app: &Rc<RefCell<App>>,
+    out: &Path,
+    suffix: &str,
+) -> Result<(), String> {
+    let (id, saved_query) = {
+        let mut a = app.borrow_mut();
+        let tab = a
+            .browser
+            .tabs
+            .iter()
+            .find(|t| t.workspace == a.browser.workspace && t.pinned)
+            .ok_or("missing pinned fixture tab")?;
+        let (id, title) = (tab.id, tab.title.clone());
+        let saved_query = std::mem::replace(&mut a.query, title);
+        a.sync_views(false);
+        (id, saved_query)
+    };
+    let one_tile = |pinned| {
+        let tabs = u.get_tabs();
+        tabs.row_count() == 1
+            && tabs
+                .row_data(0)
+                .is_some_and(|t| t.id as u64 == id && t.pinned == pinned)
+            && u.get_collapsed()
+    };
+    let with = format!("pin-{suffix}-with.png");
+    let without = format!("pin-{suffix}-without.png");
+    expect(
+        one_tile(true),
+        "pin proof must start with the one intended tab",
+    )?;
+    scene(off, u, app, out, &with)?;
+    {
+        let mut a = app.borrow_mut();
+        a.browser.toggle_pin(id)?;
+        a.sync_views(false);
+    }
+    expect(
+        one_tile(false),
+        "pin proof reordering swapped to another tab",
+    )?;
+    scene(off, u, app, out, &without)?;
+    {
+        let mut a = app.borrow_mut();
+        a.browser.toggle_pin(id)?;
+        a.query = saved_query;
+        a.sync_views(false);
+    }
+    let a = image::open(out.join(with))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let b = image::open(out.join(without))
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let px = |logical| (logical as f32 * u.window().scale_factor()).round() as u32;
+    let (x0, x1, y0, y1) = (px(32), px(47), px(62), px(77));
+    let delta = (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .filter(|&(x, y)| a.get_pixel(x, y)[0].abs_diff(b.get_pixel(x, y)[0]) > 24)
+        .count();
+    // Check an unaffected patch behind the monogram as well as the stable ID.
+    let content_unchanged = (px(77)..px(94))
+        .flat_map(|y| (px(16)..px(32)).map(move |x| (x, y)))
+        .all(|(x, y)| a.get_pixel(x, y) == b.get_pixel(x, y));
+    expect(
+        content_unchanged && delta >= 4,
+        "same compact tab did not retain its inner tile while the original pin changed",
+    )?;
+    println!("[visual {suffix}%] same tab ID, {delta} changed badge pixels and unchanged monogram");
     Ok(())
 }
 
