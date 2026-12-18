@@ -1,5 +1,7 @@
 import "../assets/fonts/Inter-Regular.ttf";
 import { AboutSlint } from "std-widgets.slint";
+import { SettingsCard, FaceTile } from "settings.slint";
+export { FaceTile } from "settings.slint";
 export struct TabItem { id: int, title: string, active: bool, is-new: bool }
 export struct MenuItemData { action: string, title: string, chosen: bool }
 export struct Favorite { id: int, title: string }
@@ -69,6 +71,14 @@ export component ShellWindow inherits Window {
     in property <bool> bookmarked;
     in property <bool> classic;
     in property <string> clock-text; in property <string> greeting;
+    in property <image> wallpaper; in property <image> clock-image; in property <image> scrim;
+    in property <float> clock-width; in property <float> clock-height;
+    in property <float> scrim-width; in property <float> scrim-height; in property <float> scrim-top;
+    in property <color> text-ink: #f4eff0; in property <bool> light-ink: true;
+    in property <[FaceTile]> faces; in property <bool> has-weight; in property <bool> has-width; in property <bool> editorial;
+    in property <int> minimum-weight; in property <int> weight; in property <int> width-axis; in property <int> time-format;
+    in property <string> photo-name; in property <bool> custom-photo;
+    callback axis(string,float); callback save-axis();
     in property <image> page-image;
     in property <[image]> corner-masks;
     in-out property <string> address <=> address-box.value; in-out property <string> query;
@@ -134,10 +144,11 @@ export component ShellWindow inherits Window {
         IconButton { x:root.compact ? 12px : root.rail - 42px; y:root.height - 40px; glyph:root.compact ? @image-url("icons/rail.svg") : @image-url("icons/sidebar.svg"); label:"Toggle sidebar"; activated=>{root.action("rail");} }
         page-frame := Rectangle { x:root.rail+8px;y:64px;width:max(1px,root.width - self.x - 9px);height:max(1px,root.height - self.y - 9px);border-radius:12px;background:#494548;
             page-inner := Rectangle { x:1px;y:1px;width:max(1px,parent.width - 2px);height:max(1px,parent.height - 2px);border-radius:11px;clip:true;background:#1f1f22;
-                if root.is-new : Image { width:parent.width;height:parent.height; source:@image-url("../assets/west-wall.jpg"); image-fit:cover; }
-                if root.is-new && !root.classic : Text { x:0px;y:parent.height/2 - self.height - 1px;width:parent.width;height: min(122px, parent.width/3);text:root.clock-text; color:#f4eff0;font-size:min(108px,parent.width/4);horizontal-alignment:center;vertical-alignment:bottom; }
-                if root.is-new && !root.classic : Text { x:0px;y:parent.height/2+15px;width:parent.width;height:32px;text:root.greeting;color:#f4eff0;font-size:19px;horizontal-alignment:center;vertical-alignment:center; }
-                if root.is-new && root.classic : Image { x:(parent.width - self.width)/2;y:parent.height/2 - 101px;width:min(256px,parent.width - 50px);height:57px; source:@image-url("../../../assets/branding/flat/katakage-lockup-on-dark.svg"); image-fit:contain; }
+                if root.is-new : Image { width:parent.width;height:parent.height; source:root.wallpaper.width>0 ? root.wallpaper : @image-url("../assets/west-wall.jpg"); image-fit:cover; }
+                if root.is-new && root.scrim.width>0 : Image {x:(parent.width - self.width)/2;y:root.scrim-top*1px;width:root.scrim-width*1px;height:root.scrim-height*1px;source:root.scrim;image-fit:fill;}
+                if root.is-new && !root.classic : Image {x:(parent.width - self.width)/2;y:parent.height/2 - self.height;width:root.clock-width*1px;height:root.clock-height*1px;source:root.clock-image;image-fit:fill;accessible-role:text;accessible-label:root.clock-text;}
+                if root.is-new && !root.classic : Text { x:0px;y:parent.height/2+15px;width:parent.width;height:32px;text:root.greeting;color:root.text-ink;font-size:19px;horizontal-alignment:center;vertical-alignment:center; }
+                if root.is-new && root.classic : Image { x:(parent.width - self.width)/2;y:parent.height/2 - 101px;width:min(256px,parent.width - 50px);height:57px; source:root.light-ink ? @image-url("../../../assets/branding/flat/katakage-lockup-on-dark.svg") : @image-url("../../../assets/branding/flat/katakage-lockup.svg"); image-fit:contain; }
                 if root.is-new && root.classic : Field { x:(parent.width - self.width)/2;y:parent.height/2 - 18px;width:min(496px,parent.width - 32px);height:42px; hint:"Find a local page";shortcuts(ev)=>{root.shortcut(ev)} submitted(q)=>{root.open-address(q);} }
                 if root.is-new && root.classic : HorizontalLayout { x:12px;y:parent.height/2+43px;width:parent.width - 24px;height:36px;alignment:center;spacing:7px; for fav[j] in root.favorites : TextButton { width: min(142px,(page-inner.width - 38px)/max(1,root.favorites.length)); label:fav.title; activated=>{root.choose-favorite(fav.id);} } }
                 if !root.is-new : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
@@ -146,7 +157,7 @@ export component ShellWindow inherits Window {
             }
             for corner[idx] in root.corner-masks : Image { x: mod(idx,2) == 1 ? parent.width - self.width : 0px; y: idx >= 2 ? parent.height - self.height : 0px; width:12px; height:12px; source:corner; image-fit:fill; }
         }
-        if root.panel != "" : Rectangle { width:parent.width;height:parent.height; TouchArea {clicked=>{root.action("dismiss");}}
+        if root.panel != "" && root.panel != "settings" : Rectangle { width:parent.width;height:parent.height; TouchArea {clicked=>{root.action("dismiss");}}
             panel-box := Rectangle { x:9px; y:max(8px,root.height - self.height - 10px);width:min(310px,root.width - 18px);height:min(root.height - 18px, 66px + root.menu-items.length*36px + (root.panel-note!="" ? 55px : 0px) + (root.panel=="find-tabs" || root.panel=="workspaces" ? 41px : 0px) + (root.panel=="about" ? 92px : 0px));border-radius:9px;border-width:1px;border-color:#555054;background:#272628;
                 TouchArea {}
                 Text {x:13px;y:10px;width:parent.width - 55px;height:30px; text:root.panel-title;font-size:15px;font-weight:600; color:#f0eeef;vertical-alignment:center;}
@@ -158,6 +169,15 @@ export component ShellWindow inherits Window {
                 Flickable { x:6px;y:47px+(root.panel-note!="" ? 54px : 0px)+(root.panel=="find-tabs" || root.panel=="workspaces" ? 38px : 0px);width:parent.width - 12px;height:max(1px,parent.height - self.y - 7px);viewport-width:self.width;viewport-height:max(self.height, root.menu-items.length*36px);
                     for row[k] in root.menu-items : TextButton {x:0px;y:k*36px;width:parent.width;height:34px;label:row.title;chosen:row.chosen;activated=>{root.action(row.action);} }
                 }
+            }
+        }
+        if root.panel == "settings" : Rectangle {
+            width:parent.width;height:parent.height;TouchArea{clicked=>{root.action("dismiss");}}
+            SettingsCard{height:min(550px,parent.height - 32px);width:min(360px,parent.width - 24px);x:parent.width - self.width - 13px;y:parent.height - self.height - 14px;
+                classic:root.classic;faces:root.faces;has-weight:root.has-weight;has-width:root.has-width;editorial:root.editorial;
+                minimum-weight:root.minimum-weight;weight:root.weight;width-axis:root.width-axis;time-format:root.time-format;
+                photo:root.wallpaper;photo-name:root.photo-name;custom-photo:root.custom-photo;
+                action(cmd)=>{root.action(cmd);}axis(k,v)=>{root.axis(k,v);}save-axis=>{root.save-axis();}
             }
         }
     }

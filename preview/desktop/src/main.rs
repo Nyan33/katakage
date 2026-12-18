@@ -2,10 +2,10 @@
 mod clockface;
 mod frame;
 mod model;
+mod newtab;
 mod profile;
 mod smoke;
 mod wallpaper;
-use chrono::{Local, Timelike};
 use katakage::{layout::Scene, paint::Surface, view::View};
 use model::{Browser, Place, SavedSession};
 use profile::{Mode, Profile, ProfileFile, Settings};
@@ -16,7 +16,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-slint::slint! { export { ShellWindow, TabItem, MenuItemData, Favorite } from "ui/shell.slint"; }
+slint::slint! { export { ShellWindow, TabItem, MenuItemData, Favorite, FaceTile } from "ui/shell.slint"; }
 fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(slint::VecModel::from(items)))
 }
@@ -42,6 +42,8 @@ struct App {
     settings: Settings,
     profile: Option<Profile>,
     other_sessions: Vec<SavedSession>,
+    art: newtab::ArtState,
+    request: u64,
 }
 impl App {
     fn new(ui: &ShellWindow, seed: &Path, open_initial: bool) -> Result<Self, String> {
@@ -68,6 +70,8 @@ impl App {
             settings: Settings::default(),
             profile: None,
             other_sessions: Vec::new(),
+            art: newtab::ArtState::new(),
+            request: 0,
         })
     }
     fn bind_profile(&mut self, p: Profile, explicit: bool) {
@@ -206,6 +210,7 @@ impl App {
                 .collect(),
         ));
         self.sync_menu();
+        self.new_tab_art();
         self.paint(false);
     }
     fn sync_menu(&self) {
@@ -340,8 +345,24 @@ impl App {
             }
             "minimal" | "classic" => {
                 self.classic = act == "classic";
-                self.panel.clear();
-                focus = self.view.is_none();
+            }
+            "reset-photo" => self.reset_photo()?,
+            _ if act.starts_with("face:") => {
+                let idx = act[5..]
+                    .parse::<usize>()
+                    .map_err(|_| "Unknown clock face")?;
+                self.settings.face = *profile::Face::ALL.get(idx).ok_or("Unknown clock face")?;
+                if self.settings.face == profile::Face::Handwritten {
+                    self.settings.weight = self.settings.weight.max(400);
+                }
+            }
+            _ if act.starts_with("format:") => {
+                self.settings.time_format = match &act[7..] {
+                    "0" => profile::TimeFormat::System,
+                    "1" => profile::TimeFormat::Twelve,
+                    "2" => profile::TimeFormat::TwentyFour,
+                    _ => return Err("Unknown time format".into()),
+                };
             }
             _ => {
                 let (k, id) = act.split_once(':').ok_or("Unknown command.")?;
@@ -405,23 +426,19 @@ impl App {
         }
     }
 }
-fn clock(ui: &ShellWindow) {
-    let n = Local::now();
-    let h = n.hour();
-    ui.set_clock_text(format!("{h:02}:{:02}", n.minute()).into());
-    ui.set_greeting(
-        match h {
-            5..=11 => "Good morning",
-            12..=17 => "Good afternoon",
-            18..=21 => "Good evening",
-            _ => "Welcome to the night shift.",
-        }
-        .into(),
-    );
-}
 fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     let s = a.clone();
-    u.on_action(move |cmd| s.borrow_mut().handle(cmd.as_str()));
+    u.on_action(move |cmd| {
+        if cmd.as_str() == "choose-photo" {
+            newtab::choose_photo(&s)
+        } else {
+            s.borrow_mut().handle(cmd.as_str())
+        }
+    });
+    let s = a.clone();
+    u.on_axis(move |k, v| s.borrow_mut().font_axis(k.as_str(), v));
+    let s = a.clone();
+    u.on_save_axis(move || s.borrow_mut().save());
     let s = a.clone();
     u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
     let s = a.clone();
@@ -460,7 +477,9 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
         let w = Rc::downgrade(&s);
         Timer::single_shot(Duration::from_millis(12), move || {
             if let Some(s) = w.upgrade() {
-                s.borrow_mut().paint(false)
+                let mut app = s.borrow_mut();
+                app.new_tab_art();
+                app.paint(false)
             }
         });
     });
@@ -528,21 +547,19 @@ fn run() -> Result<(), String> {
     }
     wire(&ui, &a);
     a.borrow_mut().sync_views(true);
-    clock(&ui);
-    let t = Timer::default();
-    let wk = ui.as_weak();
-    t.start(
-        slint::TimerMode::Repeated,
-        Duration::from_secs(30),
-        move || {
-            if let Some(u) = wk.upgrade() {
-                clock(&u)
-            }
-        },
-    );
+    let _clock = newtab::start_clock(&a);
     ui.show().map_err(|e| e.to_string())?;
     if a.borrow().view.is_none() {
         ui.invoke_focus_address();
+    }
+    let saved_photo = {
+        let b = a.borrow();
+        b.profile
+            .as_ref()
+            .and_then(|p| b.settings.photo_name.as_ref().map(|_| p.photo()))
+    };
+    if let Some(p) = saved_photo {
+        newtab::load_photo(&a, p, true);
     }
     let weak = Rc::downgrade(&a);
     ui.window().on_close_requested(move || {
