@@ -7,3 +7,4 @@ publish = false
 description = "Independent local document rendering experiment"
 [dependencies]
 html5ever = "=0.35.0"
+png = "=0.17.16"

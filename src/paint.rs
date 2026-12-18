@@ -3,6 +3,9 @@ use crate::{
     font,
     layout::{Op, Rect, Scene},
 };
+fn blend(fg: u8, bg: u8, alpha: u32) -> u8 {
+    ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha) + 127) / 255) as u8
+}
 pub struct Surface {
     pub width: usize,
     pub height: usize,
@@ -36,11 +39,19 @@ impl Surface {
                     let r = Rect { y: r.y - off, ..*r };
                     for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
                         for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
-                            let s = 3
-                                * (((y - r.y) as usize * img.height / r.h as usize) * img.width
-                                    + (x - r.x) as usize * img.width / r.w as usize);
+                            let pixel = ((y - r.y) as usize * img.height / r.h as usize)
+                                * img.width
+                                + (x - r.x) as usize * img.width / r.w as usize;
+                            let src = &img.rgb[pixel * 3..pixel * 3 + 3];
                             let dst = ((y as usize) * w + x as usize) * 3;
-                            out.bytes[dst..dst + 3].copy_from_slice(&img.rgb[s..s + 3]);
+                            let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
+                            if a == 255 {
+                                out.bytes[dst..dst + 3].copy_from_slice(src);
+                            } else if a != 0 {
+                                for (k, &c) in src.iter().enumerate() {
+                                    out.bytes[dst + k] = blend(c, out.bytes[dst + k], a);
+                                }
+                            }
                         }
                     }
                 }

@@ -227,8 +227,7 @@ impl Builder<'_> {
                 .or_insert_with(|| {
                     resource::local(self.root, self.page, src)
                         .ok()
-                        .and_then(|p| resource::text(&p, 2_000_000).ok())
-                        .and_then(|t| Image::p3(&t))
+                        .and_then(|p| Image::load(&p).ok())
                         .map(Rc::new)
                 })
                 .clone();

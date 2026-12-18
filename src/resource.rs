@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Read,
+    io::{Cursor, Read},
     path::{Component, Path, PathBuf},
 };
 pub fn local(root: &Path, page: &Path, reference: &str) -> Result<PathBuf, String> {
@@ -31,6 +31,9 @@ pub fn local(root: &Path, page: &Path, reference: &str) -> Result<PathBuf, Strin
     Ok(resolved)
 }
 pub fn text(path: &Path, limit: u64) -> Result<String, String> {
+    String::from_utf8(bytes(path, limit)?).map_err(|e| e.to_string())
+}
+fn bytes(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let f = fs::File::open(path).map_err(|e| e.to_string())?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Not a regular file".into());
@@ -42,15 +45,71 @@ pub fn text(path: &Path, limit: u64) -> Result<String, String> {
     if v.len() as u64 > limit {
         return Err("Resource is too large".into());
     }
-    String::from_utf8(v).map_err(|e| e.to_string())
+    Ok(v)
 }
 #[derive(Clone, Debug)]
 pub struct Image {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<u8>,
+    pub(crate) alpha: Option<Vec<u8>>,
 }
 impl Image {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let data = bytes(path, 8_000_000)?;
+        let decoded = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Self::png(&data)
+        } else if data.starts_with(b"P3") {
+            std::str::from_utf8(&data).ok().and_then(Self::p3)
+        } else {
+            None
+        };
+        decoded.ok_or_else(|| "Unsupported or invalid local PNG/P3 image".into())
+    }
+    fn png(data: &[u8]) -> Option<Self> {
+        use png::ColorType::*;
+        let mut d = png::Decoder::new_with_limits(
+            Cursor::new(data),
+            png::Limits {
+                bytes: 24 * 1024 * 1024,
+            },
+        );
+        d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut r = d.read_info().ok()?;
+        let (w, h) = (r.info().width as usize, r.info().height as usize);
+        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 2_097_152 {
+            return None;
+        }
+        let mut data = vec![0; r.output_buffer_size()];
+        let info = r.next_frame(&mut data).ok()?;
+        let (w, h) = (info.width as usize, info.height as usize);
+        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 2_097_152 {
+            return None;
+        }
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        let mut alpha =
+            matches!(info.color_type, Rgba | GrayscaleAlpha).then(|| Vec::with_capacity(w * h));
+        let channels = info.color_type.samples();
+        if info.bit_depth != png::BitDepth::Eight || info.buffer_size() != w * h * channels {
+            return None;
+        }
+        for p in data.get(..info.buffer_size())?.chunks_exact(channels) {
+            match info.color_type {
+                Rgb | Rgba => rgb.extend_from_slice(&p[..3]),
+                Grayscale | GrayscaleAlpha => rgb.extend_from_slice(&[p[0]; 3]),
+                Indexed => return None,
+            }
+            if let Some(alpha) = &mut alpha {
+                alpha.push(p[channels - 1]);
+            }
+        }
+        Some(Self {
+            width: w,
+            height: h,
+            rgb,
+            alpha,
+        })
+    }
     pub fn p3(source: &str) -> Option<Self> {
         let mut words = source.lines().flat_map(|line| {
             line.split('#')
@@ -82,6 +141,7 @@ impl Image {
             width: w,
             height: h,
             rgb,
+            alpha: None,
         })
     }
 }
