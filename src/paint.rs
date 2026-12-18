@@ -6,6 +6,20 @@ use crate::{
 fn blend(fg: u8, bg: u8, alpha: u32) -> u8 {
     ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha) + 127) / 255) as u8
 }
+fn coverage(x: i32, y: i32, w: i32, h: i32, r: i32) -> u32 {
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return 0;
+    }
+    if r <= 0 {
+        return 255;
+    }
+    let dx = r as f32 - (x.min(w - 1 - x) as f32 + 0.5);
+    let dy = r as f32 - (y.min(h - 1 - y) as f32 + 0.5);
+    if dx <= 0. || dy <= 0. {
+        return 255;
+    }
+    ((r as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.) * 255.).round() as u32
+}
 pub struct Surface {
     pub width: usize,
     pub height: usize,
@@ -35,6 +49,24 @@ impl Surface {
         for op in &sc.ops {
             match op {
                 Op::Rect(r, c) => out.rect(Rect { y: r.y - off, ..*r }, *c),
+                Op::Frame {
+                    rect,
+                    fill,
+                    stroke,
+                    thickness,
+                    radius,
+                } => {
+                    out.frame(
+                        Rect {
+                            y: rect.y - off,
+                            ..*rect
+                        },
+                        *fill,
+                        *stroke,
+                        *thickness,
+                        *radius,
+                    );
+                }
                 Op::Image(r, img) => {
                     let r = Rect { y: r.y - off, ..*r };
                     for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
@@ -98,6 +130,56 @@ impl Surface {
             }
         }
         out
+    }
+    fn frame(
+        &mut self,
+        rect: Rect,
+        fill: Option<Color>,
+        stroke: Option<Color>,
+        thickness: i32,
+        radius: i32,
+    ) {
+        let max_radius = rect.w.min(rect.h) / 2;
+        let r = radius.clamp(0, max_radius.max(0));
+        let b = if stroke.is_some() {
+            thickness.clamp(0, max_radius.max(0))
+        } else {
+            0
+        };
+        for y in rect.y.max(0)..(rect.y + rect.h).min(self.height as i32) {
+            for x in rect.x.max(0)..(rect.x + rect.w).min(self.width as i32) {
+                let dx = x - rect.x;
+                let dy = y - rect.y;
+                let a = coverage(dx, dy, rect.w, rect.h, r);
+                if a == 0 {
+                    continue;
+                }
+                let inner = if b > 0 {
+                    coverage(
+                        dx - b,
+                        dy - b,
+                        rect.w - 2 * b,
+                        rect.h - 2 * b,
+                        (r - b).max(0),
+                    )
+                    .min(a)
+                } else {
+                    a
+                };
+                let c = fill.map_or(0, |_| inner);
+                let d = stroke.map_or(0, |_| a - inner);
+                let f = fill.map(|v| [v.0, v.1, v.2]).unwrap_or([0; 3]);
+                let s = stroke.map(|v| [v.0, v.1, v.2]).unwrap_or([0; 3]);
+                let off = (y as usize * self.width + x as usize) * 3;
+                for k in 0..3 {
+                    self.bytes[off + k] = ((c * u32::from(f[k])
+                        + d * u32::from(s[k])
+                        + (255 - c - d) * u32::from(self.bytes[off + k])
+                        + 127)
+                        / 255) as u8;
+                }
+            }
+        }
     }
     fn rect(&mut self, r: Rect, c: Color) {
         for y in r.y.max(0)..(r.y + r.h).min(self.height as i32) {

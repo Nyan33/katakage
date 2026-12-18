@@ -87,6 +87,8 @@ pub struct Style {
     pub(crate) whitespace: WhiteSpace,
     pub(crate) box_model: BoxModel,
     pub(crate) flex: Flex,
+    pub(crate) stroke_color: Option<Option<Color>>,
+    pub(crate) radius: Length,
     pub underline: bool,
 }
 impl Default for Style {
@@ -101,6 +103,8 @@ impl Default for Style {
             whitespace: WhiteSpace::Normal,
             box_model: BoxModel::default(),
             flex: Flex::default(),
+            stroke_color: None,
+            radius: Length::ZERO,
             underline: false,
         }
     }
@@ -144,6 +148,39 @@ fn decls(t: &str) -> Vec<Declaration> {
             })
         };
         match k.as_str() {
+            "border" => {
+                if value == "none" {
+                    push("border-style", "none");
+                    push("border-width", "3px");
+                    push("border-color", "currentColor");
+                    continue;
+                }
+                let mut width = None;
+                let mut solid = false;
+                let mut color = None;
+                let mut valid = true;
+                for token in value.split_ascii_whitespace() {
+                    if token == "solid" && !solid {
+                        solid = true;
+                    } else if width.is_none() && Length::parse(token).is_some() {
+                        width = Some(token);
+                    } else if color.is_none()
+                        && (Color::parse(token).is_some()
+                            || token.eq_ignore_ascii_case("currentColor")
+                            || token == "transparent")
+                    {
+                        color = Some(token);
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid && solid {
+                    push("border-style", "solid");
+                    push("border-width", width.unwrap_or("3px"));
+                    push("border-color", color.unwrap_or("currentColor"));
+                }
+            }
             "margin" => {
                 if let Some(part) =
                     box_model::shorthand(value, MARGIN, |v| Margin::parse(v).is_some())
@@ -310,6 +347,38 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
                 "width" => s.box_model.width = val,
                 "max-width" => s.box_model.max = val,
                 _ => s.box_model.min = val,
+            }
+        }
+        "border-style" => {
+            s.box_model.stroke_enabled = match v {
+                "solid" => true,
+                "none" => false,
+                _ => return false,
+            }
+        }
+        "border-width" => {
+            if let Some(l) = Length::parse(v) {
+                s.box_model.stroke_width = l
+            } else {
+                return false;
+            }
+        }
+        "border-color" => {
+            s.stroke_color = if v.eq_ignore_ascii_case("currentColor") {
+                None
+            } else if v == "transparent" {
+                Some(None)
+            } else if let Some(c) = Color::parse(v) {
+                Some(Some(c))
+            } else {
+                return false;
+            }
+        }
+        "border-radius" => {
+            if let Some(l) = Length::parse(v) {
+                s.radius = l
+            } else {
+                return false;
             }
         }
         "box-sizing" => {

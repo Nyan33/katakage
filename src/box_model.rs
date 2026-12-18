@@ -71,6 +71,8 @@ pub(crate) struct BoxModel {
     pub(crate) padding: [Length; 4],
     pub(crate) margin: [Margin; 4],
     pub(crate) border_box: bool,
+    pub(crate) stroke_enabled: bool,
+    pub(crate) stroke_width: Length,
 }
 impl Default for BoxModel {
     fn default() -> Self {
@@ -81,6 +83,8 @@ impl Default for BoxModel {
             padding: [Length::ZERO; 4],
             margin: [Margin::ZERO; 4],
             border_box: false,
+            stroke_enabled: false,
+            stroke_width: Length::Px(3000),
         }
     }
 }
@@ -91,6 +95,7 @@ pub(crate) struct UsedBox {
     pub(crate) margin_t: i32,
     pub(crate) margin_b: i32,
     pub(crate) pad: [i32; 4],
+    pub(crate) stroke: i32,
 }
 impl BoxModel {
     pub(crate) fn block(&self, w: i32, font: i32) -> UsedBox {
@@ -98,7 +103,12 @@ impl BoxModel {
         m[3] = m[3].min(w.saturating_sub(1));
         m[1] = m[1].min(w.saturating_sub(1 + m[3]));
         let available = (w - m[1] - m[3]).max(1);
-        let mut p = self.padding.map(|l| l.resolve(w, font));
+        let stroke = if self.stroke_enabled {
+            self.stroke_width.resolve(w, font)
+        } else {
+            0
+        };
+        let mut p = self.padding.map(|l| l.resolve(w, font) + stroke);
         let extra = if self.border_box { 0 } else { p[3] + p[1] };
         let target = |l: Length| l.resolve(w, font) + extra;
         let outer = self
@@ -123,6 +133,7 @@ impl BoxModel {
             margin_t: m[0],
             margin_b: m[2],
             pad: p,
+            stroke,
         }
     }
     pub(crate) fn image_width(&self, available: i32, font: i32, hint: i32) -> i32 {

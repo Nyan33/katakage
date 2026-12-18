@@ -26,6 +26,13 @@ impl Rect {
 #[derive(Debug)]
 pub enum Op {
     Rect(Rect, Color),
+    Frame {
+        rect: Rect,
+        fill: Option<Color>,
+        stroke: Option<Color>,
+        thickness: i32,
+        radius: i32,
+    },
     Text {
         rect: Rect,
         baseline: i32,
@@ -312,17 +319,29 @@ impl Builder<'_> {
                 self.sc.anchors.entry(anchor.to_string()).or_insert(y);
             }
             let ix = self.sc.ops.len();
-            if let Some(c) = s.bg {
-                self.sc.ops.push(Op::Rect(
-                    Rect {
-                        x,
-                        y,
-                        w: width,
-                        h: 0,
-                    },
-                    c,
-                ))
+            let stroke = s
+                .stroke_color
+                .unwrap_or(Some(s.color))
+                .filter(|_| used.stroke > 0);
+            let placeholder = Rect {
+                x,
+                y,
+                w: width,
+                h: 0,
+            };
+            let decorative = stroke.is_some() || s.radius != Length::ZERO;
+            if decorative && (s.bg.is_some() || stroke.is_some()) {
+                self.sc.ops.push(Op::Frame {
+                    rect: placeholder,
+                    fill: s.bg,
+                    stroke,
+                    thickness: used.stroke,
+                    radius: 0,
+                });
+            } else if let Some(c) = s.bg {
+                self.sc.ops.push(Op::Rect(placeholder, c));
             }
+            let has_box = self.sc.ops.len() > ix;
             let mut b = Flow::new(
                 x + used.pad[3],
                 y + used.pad[0],
@@ -338,9 +357,14 @@ impl Builder<'_> {
             }
             b.flush(&mut self.sc);
             let h = b.y + used.pad[2] - y;
-            if s.bg.is_some() {
-                if let Op::Rect(rect, _) = &mut self.sc.ops[ix] {
-                    rect.h = h
+            if has_box {
+                match &mut self.sc.ops[ix] {
+                    Op::Rect(rect, _) => rect.h = h,
+                    Op::Frame { rect, radius, .. } => {
+                        rect.h = h;
+                        *radius = s.radius.resolve(width.min(h), s.font);
+                    }
+                    _ => unreachable!("placeholder box"),
                 }
             }
             f.y = y + h + used.margin_b;
