@@ -174,6 +174,10 @@ impl Profile {
                 include_bytes!("../../../fixtures/workbench/index.html").as_slice(),
             ),
             (
+                "workbench/disclosure.html",
+                include_bytes!("../../../fixtures/workbench/disclosure.html").as_slice(),
+            ),
+            (
                 "workbench/cards.html",
                 include_bytes!("../../../fixtures/workbench/cards.html").as_slice(),
             ),

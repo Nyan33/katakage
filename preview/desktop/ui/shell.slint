@@ -68,7 +68,7 @@ export component ShellWindow inherits Window {
     icon: @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
     in property <bool> finding; in property <bool> has-hits;
     in property <string> find-contents; in property <string> find-count;
-    callback find-text(string);callback focus-step(bool)->bool;callback follow-focus()->bool;
+    callback find-text(string);callback focus-step(bool)->bool;callback follow-focus(bool)->bool;
     public function focus-find(){ find-input.select-text(); }
     public function focus-page(){ doc-input.focus(); }
     in property <string> window-title: "Katakage";
@@ -218,7 +218,8 @@ export component ShellWindow inherits Window {
                     if ev.text==Key.Escape && !root.finding && root.clear-selection() {return accept;}
                     if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
                         if ev.text==Key.Tab {if root.focus-step(ev.modifiers.shift){return accept;} return reject;}
-                        if ev.text==Key.Return && root.follow-focus(){return accept;}
+                        if ev.text==Key.Return && root.follow-focus(false){return accept;}
+                        if ev.text==" " && !ev.modifiers.shift && root.follow-focus(true){return accept;}
                         if ev.text==Key.PageDown || (ev.text==" " && !ev.modifiers.shift) {root.scroll-document(-root.viewport-height*0.9);return accept;}
                         if ev.text==Key.PageUp || (ev.text==" " && ev.modifiers.shift) {root.scroll-document(root.viewport-height*0.9);return accept;}
                         if ev.text==Key.DownArrow {root.scroll-document(-42);return accept;}

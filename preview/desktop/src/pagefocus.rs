@@ -6,7 +6,7 @@ pub struct PageFocus {
 }
 impl PageFocus {
     pub fn step(&mut self, scene: &Scene, backward: bool) -> bool {
-        let links = scene.keyboard_links();
+        let links = scene.keyboard_actions();
         let pos = self.id.and_then(|id| links.iter().position(|v| v.id == id));
         let next = match (pos, backward) {
             (None, false) => Some(0),
@@ -17,9 +17,9 @@ impl PageFocus {
         self.id = next.and_then(|i| links.get(i)).map(|l| l.id);
         self.id.is_some()
     }
-    pub fn target<'a>(&self, s: &'a Scene) -> Option<&'a katakage::layout::LinkTarget> {
+    pub fn target<'a>(&self, s: &'a Scene) -> Option<katakage::layout::FocusAction<'a>> {
         let id = self.id?;
-        s.keyboard_links().iter().find(|t| t.id == id)
+        s.keyboard_actions().into_iter().find(|t| t.id == id)
     }
     pub fn reveal(&self, scene: &Scene, top: i32, height: i32) -> i32 {
         let Some(r) = self.target(scene).and_then(|l| l.rects.first()) else {
@@ -40,7 +40,7 @@ impl PageFocus {
         let width = out.width as i32;
         let height = out.height as i32;
         let mut bands = vec![Vec::<(i32, i32)>::new(); out.height as usize + 2];
-        for r in &target.rects {
+        for r in target.rects {
             let lo = px(r.x - 2).max(0);
             let hi = (px(r.x + r.w + 2) - 1).min(width - 1);
             if lo > hi {

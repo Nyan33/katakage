@@ -863,3 +863,108 @@ pub fn selection(out: &Path) -> Result<(), String> {
     println!("PASS document selection: forward wrap, reverse CJK + newline, drag over link vs click, explicit Ctrl+C through memory test clipboard, Escape and address focus; no OS clipboard access.");
     Ok(())
 }
+
+/// Drive script-free summaries like real document controls. Opening a group must not navigate
+/// the browser, and a real link embedded in a summary must still take precedence.
+pub fn disclosure(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let p = Profile(tmp.path().join("profile"));
+    let seed = p
+        .built_in()?
+        .parent()
+        .unwrap()
+        .join("workbench/disclosure.html");
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(920., 690.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-closed.png")?;
+    let (tab, address) = (app.borrow().browser.active().id, u.get_address());
+    let control = |label: &str| -> Result<(bool, LogicalPosition), String> {
+        let a = app.borrow();
+        let sc = a.scene.as_ref().unwrap();
+        let d = sc
+            .disclosures()
+            .iter()
+            .find(|d| d.label == label)
+            .ok_or_else(|| format!("no visible summary: {label}"))?;
+        let r = d.rect;
+        Ok((
+            d.open,
+            LogicalPosition::new(
+                u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+                u.get_page_origin_y() + (r.y + r.h / 2 - a.browser.active().scroll) as f32,
+            ),
+        ))
+    };
+    let outer = "First field observation";
+    let nested = "Material notes";
+    expect(
+        !control(outer)?.0 && control(nested).is_err(),
+        "nested summary visible before parent opened",
+    )?;
+    // Focus the document (on an inert margin) and traverse through the exact native reachable nodes.
+    click(&u, 85., 85.);
+    key(&u, Key::Tab.into());
+    key(&u, Key::Return.into());
+    expect(
+        control(outer)?.0 && !control(nested)?.0,
+        "primary summary did not open by keyboard",
+    )?;
+    key(&u, Key::Tab.into());
+    key(&u, " ".into());
+    expect(
+        control(nested)?.0,
+        "Space did not open focused nested summary",
+    )?;
+    expect(
+        app.borrow()
+            .scene
+            .as_ref()
+            .unwrap()
+            .find("brushed metal", 1)
+            .len()
+            == 1,
+        "expanded content absent from find index",
+    )?;
+    scene(&off, &u, &app, out, "02-open-nested.png")?;
+    let (_, pt) = control(outer)?;
+    click(&u, pt.x, pt.y);
+    expect(
+        !control(outer)?.0 && control(nested).is_err(),
+        "pointer failed to collapse visible subtree",
+    )?;
+    expect(
+        app.borrow()
+            .scene
+            .as_ref()
+            .unwrap()
+            .find("brushed metal", 1)
+            .is_empty(),
+        "collapsed article text remained searchable",
+    )?;
+    expect(
+        app.borrow().browser.active().id == tab && u.get_address() == address,
+        "disclosure produced spurious navigation",
+    )?;
+    let (_, pt) = control(outer)?;
+    click(&u, pt.x, pt.y);
+    expect(
+        control(nested)?.0,
+        "nested open state lost when parent reopened inside same document",
+    )?;
+    key(&u, " ".into());
+    expect(
+        !control(outer)?.0 && control(nested).is_err(),
+        "pointer-selected parent did not become the keyboard target",
+    )?;
+    println!("PASS native HTML disclosure: nested pointer/Tab/Enter/Space, hidden find results, reopened child state and unchanged tab/address. Local article only.");
+    Ok(())
+}

@@ -32,6 +32,19 @@ fn menu(action: &str, title: &str, chosen: bool) -> MenuItemData {
         chosen,
     }
 }
+#[derive(Clone)]
+enum ActionTarget {
+    Link(String),
+    Disclosure(katakage::layout::DisclosureKey),
+}
+impl From<katakage::layout::PageAction<'_>> for ActionTarget {
+    fn from(a: katakage::layout::PageAction<'_>) -> Self {
+        match a {
+            katakage::layout::PageAction::Link(s) => Self::Link(s.to_owned()),
+            katakage::layout::PageAction::Disclosure(k) => Self::Disclosure(k),
+        }
+    }
+}
 struct App {
     ui: slint::Weak<ShellWindow>,
     browser: Browser,
@@ -403,17 +416,40 @@ impl App {
         self.paint(true);
         captured
     }
-    fn follow_focus(&mut self) -> bool {
-        let Some(href) = self
+    fn activate_target(&mut self, target: ActionTarget) -> bool {
+        match target {
+            ActionTarget::Link(href) => {
+                self.nav(&href, true);
+                true
+            }
+            ActionTarget::Disclosure(k) => {
+                let Some(v) = self.view.as_mut() else {
+                    return false;
+                };
+                match v.toggle_disclosure(k) {
+                    Ok(_open) => {
+                        self.scene = None;
+                        self.paint(false);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+        }
+    }
+    fn follow_focus(&mut self, only_summary: bool) -> bool {
+        let Some(target) = self
             .scene
             .as_ref()
             .and_then(|s| self.page_focus.target(s))
-            .map(|l| l.href.clone())
+            .map(|l| ActionTarget::from(l.action))
         else {
             return false;
         };
-        self.nav(&href, true);
-        true
+        if only_summary && matches!(target, ActionTarget::Link(_)) {
+            return false;
+        }
+        self.activate_target(target)
     }
     fn sync_find(&self) {
         let Some(u) = self.ui.upgrade() else { return };
@@ -685,7 +721,7 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     let s = a.clone();
     u.on_focus_step(move |back| s.borrow_mut().focus_step(back));
     let s = a.clone();
-    u.on_follow_focus(move || s.borrow_mut().follow_focus());
+    u.on_follow_focus(move |summary| s.borrow_mut().follow_focus(summary));
     let s = a.clone();
     u.on_select_tab(move |id| s.borrow_mut().handle(&format!("tab:{id}")));
     let s = a.clone();
@@ -732,10 +768,18 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
                 let dirty = selection.update(sc, x, y, scroll);
                 let follow = selection.release();
                 let hit = follow
-                    .then(|| sc.hit(x, y + scroll).map(str::to_owned))
+                    .then(|| sc.action_at(x, y + scroll).map(ActionTarget::from))
                     .flatten();
                 if let Some(h) = hit {
-                    b.nav(&h, true);
+                    if let ActionTarget::Disclosure(key) = &h {
+                        let id = sc
+                            .keyboard_actions()
+                            .into_iter()
+                            .find(|f| f.action == katakage::layout::PageAction::Disclosure(*key))
+                            .map(|f| f.id);
+                        b.page_focus.id = id;
+                    }
+                    b.activate_target(h);
                 } else if dirty {
                     b.paint(true);
                 }
@@ -786,6 +830,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--disclosure-smoke")) {
+        return smoke::disclosure(&PathBuf::from(
+            args.next()
+                .ok_or("--disclosure-smoke needs an output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--selection-smoke")) {
         return smoke::selection(&PathBuf::from(
