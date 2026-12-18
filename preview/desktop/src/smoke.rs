@@ -190,24 +190,25 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
     )?;
     let card = |x: f32, y: f32| click(&u, u.get_settings_left() + x, u.get_settings_top() + y);
     // Round is the second of four font tiles in the first row.
-    card(143., 162.);
+    card(268., 326.);
     expect(
         a.borrow().settings.face == profile::Face::Round && u.get_has_width() && u.get_has_weight(),
         "clicking Round did not expose actual variable axes",
     )?;
     let old = a.borrow().settings.width;
-    card(259., 309.);
+    card(585., 513.);
     expect(
         a.borrow().settings.width != old,
         "clicking the width slider did not change the font",
     )?;
-    card(193., 364.);
+    card(587., 604.);
+    card(587., 534.);
     expect(
         a.borrow().settings.time_format == profile::TimeFormat::Twelve,
         "12-hour format control did not work",
     )?;
     scene(&off, &u, &a, out, "appearance.png")?;
-    card(241., 448.);
+    card(624., 194.);
     expect(
         !u.get_custom_photo()
             && sample.is_file()
@@ -215,9 +216,9 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
         "Reset did not remove only the app's local copy",
     )?;
     scene(&off, &u, &a, out, "clock-settings.png")?;
-    card(83., 85.);
+    card(487., 89.);
     expect(u.get_classic(), "Classic layout control did not switch")?;
-    card(337., 24.);
+    card(662., 28.);
     expect(
         u.get_panel().is_empty(),
         "Close settings did not dismiss the card",
@@ -240,7 +241,7 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
     click(&u, 27., 78.);
     let original = a.borrow().browser.active().id;
     let original_count = a.borrow().browser.tabs.len();
-    click(&u, 967., 28.);
+    click(&u, 997., 28.);
     expect(
         u.get_panel().as_str() == "containers",
         "address context chip did not open",
@@ -300,5 +301,131 @@ pub fn run(seed: &Path, out: &Path) -> Result<(), String> {
     scene(&off, &u, &a, out, "narrow.png")?;
     expect(u.get_compact(), "narrow width did not compact the sidebar")?;
     println!("PASS: ordinary Slint UI: address focus while photo loads, fixture navigation/back/Ctrl+T, settings through the footer, real variable width, 12h format, photo reset, Classic, restart and 390px reflow. Off-screen renderer; not a native OS window.");
+    Ok(())
+}
+
+/// Sample time and local fixture titles are explicit deterministic QA data; all screenshots use
+/// the real shell, never a bitmap mockup. Nothing opens the Internet or touches a user's profile.
+pub fn visual(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let p = Profile(scratch.path().join("profile"));
+    let seed = p.built_in()?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, false)?));
+    app.borrow_mut().bind_profile(p, false);
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(1440., 900.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    {
+        let mut a = app.borrow_mut();
+        a.art.audit_time = Some((23, 42));
+        a.settings.time_format = profile::TimeFormat::TwentyFour;
+        a.browser.new_workspace("Studio")?;
+        for (i, page) in [
+            "index.html",
+            "study.html",
+            "workbench/index.html",
+            "workbench/cards.html",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i > 0 {
+                a.browser.new_tab(0)?;
+            }
+            a.browser.go(page, false)?;
+            a.browser.bookmark();
+        }
+        a.browser.new_tab(0)?;
+        a.reset_view(None);
+        a.classic = true;
+        a.compact = false;
+        a.sync_views(true);
+    }
+    scene(&off, &u, &app, out, "01-classic-1440.png")?;
+    // Gear is the same user-facing entry as the lower sidebar's New tab settings.
+    click(&u, 1400., 858.);
+    expect(
+        u.get_panel().as_str() == "settings",
+        "Classic gear did not open settings",
+    )?;
+    let card = |x: f32, y: f32| click(&u, u.get_settings_left() + x, u.get_settings_top() + y);
+    card(600., 89.);
+    card(662., 28.);
+    app.borrow_mut().handle("rail");
+    u.invoke_focus_address();
+    expect(
+        u.get_address_focused(),
+        "Minimal did not accept direct address input",
+    )?;
+    scene(&off, &u, &app, out, "02-minimal-1440.png")?;
+    app.borrow_mut().handle("settings");
+    card(267., 325.);
+    card(249., 513.);
+    card(584., 513.);
+    card(588., 604.);
+    card(581., 500.); // open time format and choose System at the top
+    expect(
+        u.get_has_weight()
+            && u.get_has_width()
+            && app.borrow().settings.face == profile::Face::Round,
+        "font controls not in their approved location",
+    )?;
+    scene(&off, &u, &app, out, "03-settings-1440.png")?;
+    // Visible "Choose photo…" and Reset stay above all font tiles under both layout selections.
+    let sample = scratch.path().join("Limestone-test.png");
+    let photo = image::RgbImage::from_fn(160, 105, |x, y| {
+        let v = if x + y < 178 { 199u8 } else { 218u8 };
+        image::Rgb([v, v - 5, v - 8])
+    });
+    photo.save(&sample).map_err(|e| e.to_string())?;
+    newtab::load_photo(&app, sample.clone(), false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !u.get_custom_photo() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        slint::platform::update_timers_and_animations();
+    }
+    expect(u.get_custom_photo(), "visual-test wallpaper did not load")?;
+    card(103., 416.); // row 2 column 1: Poster
+    card(422., 416.); // row 2 column 3: Pixel
+    expect(
+        app.borrow().settings.face == profile::Face::Pixel,
+        "approved second font row was not clickable",
+    )?;
+    scene(&off, &u, &app, out, "05-local-photo-1440.png")?;
+    card(480., 89.);
+    expect(u.get_classic(), "Classic mode selection disappeared")?;
+    card(624., 194.);
+    expect(
+        !u.get_custom_photo() && sample.is_file(),
+        "Wallpaper reset must be above clock fonts even in Classic",
+    )?;
+    card(600., 89.);
+    u.window().set_size(LogicalSize::new(390., 520.));
+    scene(&off, &u, &app, out, "06-settings-390.png")?;
+    expect(u.get_compact(), "narrow audit lost square rail")?;
+    // The title stays fixed and the actual Flickable receives ordinary wheel input. The
+    // Time format dropdown, last of the four sections, must remain usable on a small window.
+    u.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(197., 378.),
+        delta_x: 0.,
+        delta_y: -780.,
+    });
+    slint::platform::update_timers_and_animations();
+    scene(&off, &u, &app, out, "07-settings-390-scrolled.png")?;
+    // At the lower bound the last menu occupies the trailing 78 px of its scroll content.
+    let panel_bottom = u.get_settings_top() + 488.;
+    click(&u, 285., panel_bottom - 66.);
+    click(&u, 285., panel_bottom - 141.);
+    expect(
+        app.borrow().settings.time_format == profile::TimeFormat::Twelve,
+        "narrow settings wheel did not expose a working time-format menu",
+    )?;
+    println!("PASS visual audit: desktop 1440×900 + 390×520 actual rendered frames; Classic/Minimal, centered settings, first two sections and real wallpaper Reset above the font tiles in either layout. Fixed QA time 23:42, fixture titles local; not screenshots of an interactive OS.");
     Ok(())
 }

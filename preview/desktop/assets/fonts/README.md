@@ -1,10 +1,10 @@
 # Bundled clock faces
 
-The shell and the Sans clock use the unmodified Inter Regular. Round, Editorial, Handwritten, Poster and Mono are independently licensed SIL Open Font License 1.1 derivatives restricted to clock digits, colon and AM/PM. Every original license is included beside its file. The subset family names use “Katakage Clock …” rather than upstream branding. Pixel and LED are original geometry painted in clockface.rs. Font customizations never change text in ordinary documents.
+The shell uses unmodified Inter Regular and Bold; the System clock uses Inter Regular. Round, Editorial, Handwritten, Poster and Mono are independently licensed SIL Open Font License 1.1 derivatives restricted to clock digits, colon and AM/PM. Every original license is included beside its file. The subset family names use “Katakage Clock …” rather than upstream branding. Pixel and LED are original geometry painted in clockface.rs. Font customizations never change text in ordinary documents.
 
 | Choice | Source face | Supported controls |
 | --- | --- | --- |
-| Sans | [Inter](https://github.com/rsms/inter), Regular | fixed |
+| System | [Inter](https://github.com/rsms/inter), Regular | fixed |
 | Round | [Fredoka](https://github.com/google/fonts/tree/main/ofl/fredoka) | actual weight 300–700, actual width 75–125 |
 | Editorial | [Fraunces](https://github.com/undercasetype/Fraunces), two static instances | Regular / Bold |
 | Handwritten | [Caveat](https://github.com/google/fonts/tree/main/ofl/caveat) | actual weight 400–700 |

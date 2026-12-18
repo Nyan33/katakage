@@ -47,7 +47,7 @@ impl Face {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Face::Sans => "Sans",
+            Face::Sans => "System",
             Face::Round => "Round",
             Face::Editorial => "Editorial",
             Face::Handwritten => "Handwritten",

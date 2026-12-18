@@ -29,6 +29,7 @@ pub struct ArtState {
     )>,
     tiles: Option<(Face, i32, i32, u32)>,
     system_twelve: bool,
+    pub(crate) audit_time: Option<(u32, u32)>,
 }
 impl ArtState {
     pub fn new() -> Self {
@@ -39,6 +40,7 @@ impl ArtState {
             stamp: None,
             tiles: None,
             system_twelve: clockface::system_twelve(),
+            audit_time: None,
         }
     }
 }
@@ -93,7 +95,7 @@ impl App {
                     tiles.push(FaceTile {
                         id: id as i32,
                         name: face.label().into(),
-                        preview: clockface::render(&opts, "23:42", None, 16. * dpi)
+                        preview: clockface::render(&opts, "23:42", None, 34. * dpi)
                             .ink([237, 230, 234]),
                         selected,
                     });
@@ -113,11 +115,12 @@ impl App {
             return;
         }
         let now = Local::now();
+        let (hh, mm) = self.art.audit_time.unwrap_or((now.hour(), now.minute()));
         let k = (
             w.round() as i32,
             h.round() as i32,
-            now.hour(),
-            now.minute(),
+            hh,
+            mm,
             (dpi * 128.).round() as u32,
             self.art.generation,
             self.classic,
@@ -130,13 +133,8 @@ impl App {
             return;
         }
         self.art.stamp = Some(k);
-        let stamp = clockface::stamp(
-            now.hour(),
-            now.minute(),
-            self.settings.time_format,
-            self.art.system_twelve,
-        );
-        let ink_size = (0.145 * h).min(98.).min(w * 0.215).max(22.);
+        let stamp = clockface::stamp(hh, mm, self.settings.time_format, self.art.system_twelve);
+        let ink_size = (0.152 * h).min(104.).min(w * 0.215).max(22.);
         let mut mask =
             clockface::render(&self.settings, &stamp.digits, stamp.period, ink_size * dpi);
         let max_width = (w - 32.).max(20.) * dpi;
@@ -151,12 +149,16 @@ impl App {
         let (mw, mh) = (mask.w as f32 / dpi, mask.h as f32 / dpi);
         let (bw, top, bottom) = if self.classic {
             (
-                256f32.min((w - 50.).max(16.)),
-                h * 0.5 - 101.,
-                h * 0.5 - 44.,
+                286f32.min((w - 50.).max(16.)),
+                h * 0.36 - 54.,
+                h * 0.36 + 8.,
             )
         } else {
-            (mw.max(264f32.min(w - 8.)), h * 0.5 - mh, h * 0.5 + 48.)
+            (
+                mw.max(286f32.min(w - 8.)),
+                h * 0.49 - mh + 7.,
+                h * 0.49 + 55.,
+            )
         };
         let plan = wallpaper::contrast(
             &self.art.picture,

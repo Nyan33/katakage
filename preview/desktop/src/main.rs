@@ -511,6 +511,10 @@ fn run() -> Result<(), String> {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--visual-audit")) {
+        let out = PathBuf::from(args.next().ok_or("--visual-audit needs an output folder")?);
+        return smoke::visual(&out);
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--smoke")) {
         let dir = PathBuf::from(args.next().ok_or("--smoke requires an output directory")?);
         let seed = args

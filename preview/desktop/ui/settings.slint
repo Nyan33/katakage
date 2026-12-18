@@ -1,19 +1,23 @@
-
-
 export struct FaceTile { id: int, name: string, preview: image, selected: bool }
-
 component Choice inherits Rectangle {
-    in property <string> label; in property <bool> current; in property <image> preview;
-    callback activate(); accessible-role: button; accessible-label: label; accessible-enabled: true;
-    accessible-action-default => {root.activate();}
-    background: current ? #44343d : (area.has-hover ? #343235 : #29272a);
-    border-width: 1px; border-color: focus.has-focus ? #ed8aa7 : current ? #805969 : #464247; border-radius: 5px;
-    if root.preview.width > 0 : Image {x:4px;y:3px;width:parent.width - 8px;height:22px;image-fit:contain;source:root.preview;}
-    Text {x:2px;y:root.preview.width>0 ? 24px : 0px;width:parent.width - 4px;height:parent.height - self.y;text:root.label;color:#f5eef1;font-size:root.preview.width>0 ? 11px : 12px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
-    forward-focus:focus;
-    focus := FocusScope {key-pressed(e)=>{if e.text == " " || e.text == "\n" {root.activate();return accept;} return reject;}}
-    area := TouchArea {mouse-cursor:pointer;clicked=>{focus.focus();root.activate();}}
+    in property <string> label; in property <bool> current; in property <bool> usable:true; in property <bool> framed:true;
+    in property <bool> check-mark:false; in property <image> preview;
+    callback activate(); accessible-role:button;accessible-label:label;accessible-enabled:usable;
+    accessible-action-default=>{if root.usable{root.activate();}}
+    background:current ? #40363d : area.has-hover && usable ? #383439 : framed ? #302d32 : transparent;
+    border-width: framed || key.has-focus ? 1px : 0px;border-color:key.has-focus && root.usable ? #e484a3 : current && check-mark ? #c36c8b : #565058;border-radius:6px;
+    if root.preview.width>0 : Image{x:(parent.width - self.width)/2;y:7px;width:min(parent.width - 14px,118px);height:min(36px,max(19px,parent.height - 37px));source:root.preview;image-fit:contain;}
+    Text{x:4px;y:root.preview.width>0 ? parent.height - 29px : 0px;width:parent.width - 8px;height:root.preview.width>0 ? 23px : parent.height;
+        text:root.label;color:!root.usable ? #a89fa7 : root.preview.width>0 ? #c6bec4 : #eee8ec;
+        font-size:root.preview.width>0 ? 12px : 13px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+    if root.current && root.check-mark:Text{x:parent.width - 20px;y:4px;width:15px;height:15px;font-size:12px;color:#ed96b2;text:"✓";}
+    forward-focus:key;
+    key:=FocusScope{enabled:root.usable;key-pressed(e)=>{if e.text==" " || e.text=="\n"{root.activate();return accept;}return reject;}}
+    area:=TouchArea{enabled:root.usable;mouse-cursor:pointer;clicked=>{key.focus();root.activate();}}
 }
+component Title inherits Text{x:0px;y:0px;width:100%;height:24px;color:#f0eaee;font-size:14px;font-weight:600;vertical-alignment:center;}
+component Note inherits Text{x:0px;y:0px;width:100%;height:22px;color:#ada3ac;font-size:12px;vertical-alignment:center;overflow:elide;}
+component Rule inherits Rectangle {x:0px;width:100%;height:1px;background:#4b454b;}
 component AxisSlider inherits Rectangle {
     in property <float> minimum; in property <float> maximum; in property <float> value; in property <float> step:1;
     in property <string> label;
@@ -42,55 +46,75 @@ component AxisSlider inherits Rectangle {
         if e.button==PointerEventButton.left && e.kind==PointerEventKind.up {root.released(root.value);}
     } moved=>{if self.pressed {root.from-x(self.mouse-x);}}}
 }
-component Caption inherits Text {font-size:12px;color:#c9c1c6;vertical-alignment:center;height:20px;}
 export component SettingsCard inherits Rectangle {
-    in property <bool> classic;
-    in property <[FaceTile]> faces;
+    in property <bool> classic; in property <[FaceTile]> faces;
     in property <bool> has-weight; in property <bool> has-width; in property <bool> editorial;
     in property <int> minimum-weight:300; in property <int> weight:500; in property <int> width-axis:100;
-    in property <int> time-format; in property <string> photo-name; in property <image> photo;
-    in property <bool> custom-photo;
-    callback action(string); callback axis(string,float); callback save-axis();
-    height:550px;width:360px;background:#262426;border-color:#554e53;border-width:1px;border-radius:9px;
-    Text {x:18px;y:13px;width:parent.width - 65px;height:27px;font-size:16px;font-weight:600;color:#f4eff1;text:"New tab";}
-    Choice {x:parent.width - 38px;y:10px;width:27px;height:27px;label:"×";accessible-label:"Close new tab settings";activate=>{root.action("dismiss");}}
-    list := Flickable {x:14px;y:49px;width:parent.width - 28px;height:parent.height - 62px;viewport-width:self.width;viewport-height:max(self.height,content.height);
-        content := Rectangle {x:0px;y:0px;width:parent.width;height:photo-row.y+photo-row.height+9px;
-            Caption {x:0px;y:0px;text:"Layout";}
-            HorizontalLayout {x:0px;y:23px;width:parent.width;height:32px;spacing:4px;
-                Choice {label:"Classic";current:root.classic;activate=>{root.action("classic");}}
-                Choice {label:"Minimal";current:!root.classic;activate=>{root.action("minimal");}}
+    in property <int> time-format; in property <string> photo-name; in property <image> photo; in property <bool> custom-photo;
+    callback action(string);callback axis(string,float);callback save-axis();
+    private property <bool> narrow:self.width<505px;
+    private property <length> gutter:narrow ? 16px : 24px;
+    private property <int> columns:narrow ? 2 : 4;
+    private property <length> tile-height:narrow ? 62px : 77px;
+    private property <length> photo-bottom:narrow ? 219px : 182px;
+    private property <length> grid-top:root.photo-bottom+49px;
+    private property <length> controls-y:root.grid-top+(8/root.columns)*(root.tile-height+9px)+18px;
+    private property <length> style-bottom:root.controls-y+(root.narrow && root.has-width ? 150px : 96px);
+    private property <bool> choose-format:false;
+    public function dismiss-picker(){root.choose-format=false;}
+    width:690px;height:664px;background:#28252a;border-color:#59525a;border-width:1px;border-radius:10px;
+    Text{x:root.gutter;y:12px;width:parent.width - 70px;height:33px;text:"New tab";color:#f3eef1;font-size:20px;font-weight:700;vertical-alignment:center;}
+    Choice{x:parent.width - root.gutter - 18px;y:14px;width:28px;height:28px;framed:false;label:"×";accessible-label:"Close new tab settings";activate=>{root.action("dismiss");}}
+    Rule{x:root.gutter;y:55px;width:parent.width - root.gutter*2;}
+    list:=Flickable{
+        x:root.gutter;y:56px;width:parent.width - root.gutter*2;height:parent.height - 74px;
+        viewport-width:self.width;viewport-height:max(self.height,content.height);
+        content:=Rectangle{x:0px;y:0px;width:parent.width;height:root.style-bottom+78px;
+            Title {x:0px;y:19px;width:74px;height:29px;text:"Layout";}
+            Rectangle{x:parent.width - self.width;y:16px;width:min(238px,parent.width - 83px);height:36px;border-radius:7px;border-width:1px;border-color:#5a535a;background:#211f23;
+                Choice{x:1px;y:1px;width:(parent.width - 2px)/2;height:parent.height - 2px;label:"Classic";framed:false;current:root.classic;activate=>{root.action("classic");}}
+                Choice{x:parent.width/2;y:1px;width:(parent.width - 2px)/2;height:parent.height - 2px;label:"Minimal";framed:false;current:!root.classic;activate=>{root.action("minimal");}}
             }
-            if !root.classic : Caption {x:0px;y:66px;text:"Clock font";}
-            for f[i] in root.faces : Choice {visible:!root.classic;x:mod(i,4)*(parent.width+4px)/4;y:90px+floor(i/4)*51px;width:(parent.width - 12px)/4;height:46px;label:f.name;current:f.selected;preview:f.preview; activate=>{root.action("face:"+f.id);} }
-            weight-row := Rectangle {x:0px;y:196px;width:parent.width;height:!root.classic && (root.has-weight || root.editorial) ? 42px : 0px;
-                 if (root.has-weight || root.editorial) && !root.classic : Caption {x:0px;y:8px;width:56px;text:"Weight";}
-                 if root.has-weight && !root.classic : AxisSlider {x:65px;y:7px;width:parent.width - 109px;height:27px;minimum:root.minimum-weight;maximum:700;step:5;value:root.weight;label:"Clock font weight";changed(v)=>{root.axis("weight",v);}released(v)=>{root.save-axis();}}
-                 if root.has-weight && !root.classic : Caption {x:parent.width - 40px;y:10px;width:37px;text:""+root.weight;horizontal-alignment:right;}
-                 if root.editorial && !root.classic : HorizontalLayout {x:65px;y:6px;width:parent.width - 65px;height:29px;spacing:4px;
-                     Choice {label:"Regular";current:root.weight<600;activate=>{root.axis("weight",400);root.save-axis();}}
-                     Choice {label:"Bold";current:root.weight>=600;activate=>{root.axis("weight",700);root.save-axis();}}
+            Rule{y:67px;}
+            Title{x:0px;y:80px;text:"Wallpaper";}
+            Rectangle{x:0px;y:112px;width:root.narrow ? 69px : 88px;height:48px;clip:true;border-radius:4px;background:#201e22;
+                Image{width:parent.width;height:parent.height;source:root.photo;image-fit:cover;}
+            }
+            Text{x:root.narrow ? 81px : 103px;y:113px;width:parent.width - self.x - (root.narrow ? 0px : 235px);height:28px;vertical-alignment:center;text:root.photo-name;color:#efe9ed;font-size:14px;overflow:elide;}
+            Note{x:root.narrow ? 81px : 103px;y:137px;width:parent.width - self.x - (root.narrow ? 0px : 235px);text:root.custom-photo ? "Local photo · Both layouts" : "Applies to both layouts";}
+            Choice{x:root.narrow ? 0px : parent.width - 210px;y:root.narrow ? 167px : 120px;width:132px;height:35px;label:"Choose photo…";activate=>{root.action("choose-photo");}}
+            Choice{x:root.narrow ? 141px : parent.width - 69px;y:root.narrow ? 167px : 120px;width:69px;height:35px;label:"Reset";usable:root.custom-photo;activate=>{root.action("reset-photo");}}
+            Rule{y:root.photo-bottom;}
+            Title{x:0px;y:root.photo-bottom+16px;text:"Clock font";}
+            for f[i] in root.faces : Choice{
+                x:mod(i,root.columns)*(parent.width+8px)/root.columns;y:root.grid-top+floor(i/root.columns)*(root.tile-height+9px);
+                width:(parent.width - (root.columns - 1)*8px)/root.columns;height:root.tile-height;
+                label:f.name;current:f.selected;check-mark:true;preview:f.preview;activate=>{root.action("face:"+f.id);}
+            }
+            if root.has-weight || root.editorial : Rectangle{x:0px;y:root.controls-y;width:root.has-width && !root.narrow ? (parent.width - 34px)/2 : parent.width;height:47px;
+                 Text{x:0px;y:0px;width:parent.width/2;height:25px;text:"Weight";color:#eee7ec;font-size:13px;vertical-alignment:center;}
+                 if root.has-weight : Text{x:parent.width - 48px;y:0px;width:48px;height:25px;text:""+root.weight;color:#eee7ec;font-size:13px;vertical-alignment:center;horizontal-alignment:right;}
+                 if root.has-weight : AxisSlider{x:0px;y:25px;width:parent.width;height:22px;minimum:root.minimum-weight;maximum:700;step:5;value:root.weight;label:"Clock font weight";changed(v)=>{root.axis("weight",v);}released(v)=>{root.save-axis();}}
+                 if root.editorial : HorizontalLayout{x:0px;y:26px;width:min(250px,parent.width);height:27px;spacing:5px;
+                     Choice{label:"Regular";current:root.weight<600;activate=>{root.axis("weight",400);root.save-axis();}}
+                     Choice{label:"Bold";current:root.weight>=600;activate=>{root.axis("weight",700);root.save-axis();}}
                  }
             }
-            width-row := Rectangle {x:0px;y:weight-row.y+weight-row.height;width:parent.width;height:!root.classic && root.has-width ? 42px : 0px;
-                 if root.has-width && !root.classic : Caption {x:0px;y:8px;width:56px;text:"Width";}
-                 if root.has-width && !root.classic : AxisSlider {x:65px;y:7px;width:parent.width - 109px;height:27px;minimum:75;maximum:125;step:1;value:root.width-axis;label:"Clock font width";changed(v)=>{root.axis("width",v);}released(v)=>{root.save-axis();}}
-                 if root.has-width && !root.classic : Caption {x:parent.width - 40px;y:10px;width:37px;text:root.width-axis+"%";horizontal-alignment:right;}
+            if root.has-width : Rectangle{x:root.narrow ? 0px : (parent.width+34px)/2;y:root.controls-y+(root.narrow ? 54px : 0px);width:root.narrow ? parent.width : (parent.width - 34px)/2;height:47px;
+                Text{x:0px;y:0px;width:parent.width/2;height:25px;text:"Width";color:#eee7ec;font-size:13px;vertical-alignment:center;}
+                Text{x:parent.width - 60px;y:0px;width:60px;height:25px;text:root.width-axis+"%";color:#eee7ec;font-size:13px;vertical-alignment:center;horizontal-alignment:right;}
+                AxisSlider{x:0px;y:25px;width:parent.width;height:22px;minimum:75;maximum:125;step:1;value:root.width-axis;label:"Clock font width";changed(v)=>{root.axis("width",v);}released(v)=>{root.save-axis();}}
             }
-            format-row := Rectangle {x:0px;y:root.classic ? 62px : width-row.y+width-row.height;width:parent.width;height:root.classic ? 0px : 63px;
-                if !root.classic : Caption {x:0px;y:0px;width:parent.width;text:"Time format";}
-                if !root.classic : HorizontalLayout {x:0px;y:23px;height:30px;width:parent.width;spacing:4px;
-                    Choice {label:"System";current:root.time-format==0;activate=>{root.action("format:0");}}
-                    Choice {label:"12-hour";current:root.time-format==1;activate=>{root.action("format:1");}}
-                    Choice {label:"24-hour";current:root.time-format==2;activate=>{root.action("format:2");}}
-                }
-            }
-            photo-row := Rectangle {x:0px;y:format-row.y+format-row.height+5px;width:parent.width;height:76px;
-                Caption {x:0px;y:0px;width:parent.width;text:"Wallpaper";}
-                Rectangle {x:0px;y:26px;width:49px;height:35px;clip:true;background:#1e1e1f;Image{width:parent.width;height:parent.height;source:root.photo;image-fit:cover;}}
-                Text {x:60px;y:24px;width:parent.width - 64px;height:19px;color:#e3dddf;font-size:12px;text:root.photo-name;overflow:elide;}
-                Choice {x:59px;y:46px;width:min(119px,parent.width/2);height:27px;label:"Choose photo…";activate=>{root.action("choose-photo");}}
-                if root.custom-photo : Choice {x:185px;y:46px;width:74px;height:27px;label:"Reset";activate=>{root.action("reset-photo");}}
+            if !root.has-weight && !root.editorial : Text{x:0px;y:root.controls-y;width:parent.width;height:25px;text:"Fixed shape";color:#eee7ec;font-size:13px;vertical-alignment:center;}
+            Note{x:0px;y:root.controls-y+(!root.has-weight && !root.editorial ? 26px : root.narrow && root.has-width ? 106px : 52px);height:root.narrow ? 35px : 24px;wrap:word-wrap;
+                text:root.has-width ? "Weight changes the stroke. Width changes the shape, not the clock size." : root.has-weight ? "Weight changes the stroke." : root.editorial ? "Choose a regular or bold cut." : "This face has no weight or width adjustment.";}
+            Rule{y:root.style-bottom;}
+            Text{x:0px;y:root.style-bottom+12px;width:parent.width/2;height:35px;text:"Time format";color:#eee8ec;font-size:14px;vertical-alignment:center;}
+            Choice{x:parent.width - min(152px,parent.width/2);y:root.style-bottom+12px;width:min(152px,parent.width/2);height:35px;
+                 label:root.time-format==1 ? "12-hour    ⌄" : root.time-format==2 ? "24-hour    ⌄" : "System    ⌄";accessible-label:"Time format";
+                 activate=>{root.choose-format=!root.choose-format;}}
+            if root.choose-format : Rectangle{x:parent.width - min(152px,parent.width/2);y:root.style-bottom - 89px;width:min(152px,parent.width/2);height:100px;border-radius:5px;background:#28252b;border-width:1px;border-color:#645963;
+                 for v[i] in ["System","12-hour","24-hour"] : Choice{x:3px;y:3px+i*31px;width:parent.width - 6px;height:30px;framed:false;label:v;current:root.time-format==i;activate=>{root.choose-format=false;root.action("format:"+i);}}
             }
         }
     }
