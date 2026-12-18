@@ -1,7 +1,8 @@
 //! The bounded local document session. This is not a web origin, sandbox or account container.
 use crate::{
+    assets_cache::Assets,
     dom::Document,
-    layout::{layout, Scene},
+    layout::{layout_cached, Scene},
     resource::{self, Location},
 };
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ pub struct Page {
     pub path: PathBuf,
     pub title: String,
     document: Document,
+    assets: Assets,
 }
 impl Page {
     fn read(root: &Path, path: &Path) -> Result<Self, String> {
@@ -30,10 +32,12 @@ impl Page {
                     .to_string_lossy()
                     .into()
             });
+        let assets = Assets::new(root, &path);
         Ok(Self {
             path,
             title,
             document: doc,
+            assets,
         })
     }
 }
@@ -79,7 +83,7 @@ impl View {
         &self.current
     }
     pub fn layout(&self, width: i32) -> Scene {
-        layout(&self.page.document, width, &self.root, &self.page.path)
+        layout_cached(&self.page.document, width, &self.page.assets)
     }
     fn visit(&mut self, mut next: Location) -> Result<Location, String> {
         // A fragment change does not reread or reparse the current document.

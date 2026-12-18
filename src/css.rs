@@ -1,14 +1,14 @@
 //! An intentionally bounded CSS subset for static, local documents.
+use crate::assets_cache::Assets;
 use crate::box_model::{self, BoxModel, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Rules};
 use crate::flex::{Flex, Justify};
 use crate::{
     dom::{Document, Id},
-    resource,
     selector::Selector,
 };
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Color(pub u8, pub u8, pub u8);
 impl Color {
@@ -364,7 +364,7 @@ impl Sheet {
                 }
                 if let Some(q) = head
                     .strip_prefix("@media")
-                    .filter(|q| q.starts_with(char::is_whitespace))
+                    .filter(|q| q.starts_with(char::is_whitespace) || q.starts_with('('))
                 {
                     if media_matches(q, w) {
                         add(body, w, depth + 1, out)
@@ -385,13 +385,13 @@ impl Sheet {
         add(&cleaned, width, 0, &mut rules);
         Self(rules)
     }
-    pub fn document(d: &Document, root: &Path, page: &Path, width: i32) -> (Self, Vec<String>) {
+    pub(crate) fn document(d: &Document, assets: &Assets, width: i32) -> (Self, Vec<String>) {
         let mut sheets = Self::default();
         let mut warnings = vec![];
         let mut budget = 1_000_000;
         for (i, n) in d.nodes.iter().enumerate() {
-            let css = match n.tag() {
-                "style" if enabled_media(n.attr("media"), width) => d.text(i),
+            let css: Rc<str> = match n.tag() {
+                "style" if enabled_media(n.attr("media"), width) => Rc::from(d.text(i)),
                 "link"
                     if n.attr("rel").is_some_and(|v| {
                         v.split_ascii_whitespace()
@@ -400,10 +400,7 @@ impl Sheet {
                         && enabled_media(n.attr("media"), width) =>
                 {
                     let href = n.attr("href").unwrap_or("");
-                    let css = resource::local(root, page, href)
-                        .ok()
-                        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("css"))
-                        .and_then(|p| resource::text(&p, budget.min(262_144) as u64).ok());
+                    let css = assets.stylesheet(href);
                     if let Some(css) = css {
                         css
                     } else {

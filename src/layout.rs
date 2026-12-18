@@ -1,3 +1,4 @@
+use crate::assets_cache::Assets;
 use crate::{
     box_model::{Length, Margin},
     flex::{self, Request},
@@ -6,7 +7,7 @@ use crate::{
     css::{Align, Color, Display, Sheet, Style, WhiteSpace},
     dom::{Document, Id, Kind},
     font,
-    resource::{self, Image},
+    resource::Image,
 };
 use std::{collections::HashMap, path::Path, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -230,9 +231,7 @@ struct Builder<'a> {
     d: &'a Document,
     sheet: Sheet,
     sc: Scene,
-    root: &'a Path,
-    page: &'a Path,
-    images: HashMap<String, Option<Rc<Image>>>,
+    assets: &'a Assets,
 }
 impl Builder<'_> {
     fn node(&mut self, id: Id, ps: &Style, link: Option<&str>, f: &mut Flow) {
@@ -273,16 +272,7 @@ impl Builder<'_> {
         }
         if n.tag() == "img" {
             let src = n.attr("src").unwrap_or("");
-            let im = self
-                .images
-                .entry(src.to_owned())
-                .or_insert_with(|| {
-                    resource::local(self.root, self.page, src)
-                        .ok()
-                        .and_then(|p| Image::load(&p).ok())
-                        .map(Rc::new)
-                })
-                .clone();
+            let im = self.assets.image(src);
             if let Some(im) = im {
                 let desired = n
                     .attr("width")
@@ -426,8 +416,12 @@ impl Builder<'_> {
     }
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
+    let assets = Assets::new(root, page);
+    layout_cached(d, width, &assets)
+}
+pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene {
     let width = width.clamp(1, 4096);
-    let (sheet, warnings) = Sheet::document(d, root, page, width);
+    let (sheet, warnings) = Sheet::document(d, assets, width);
     let mut b = Builder {
         d,
         sheet,
@@ -440,9 +434,7 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
             anchors: HashMap::new(),
             warnings,
         },
-        root,
-        page,
-        images: HashMap::new(),
+        assets,
     };
     let mut flow = Flow::new(0, 0, width);
     b.node(0, &Style::default(), None, &mut flow);

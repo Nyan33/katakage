@@ -17,3 +17,5 @@ mod box_model;
 mod font_fallback;
 
 mod flex;
+
+mod assets_cache;
