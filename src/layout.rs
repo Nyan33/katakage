@@ -239,11 +239,11 @@ impl Builder<'_> {
                 })
                 .clone();
             if let Some(im) = im {
-                let want = s
-                    .width
-                    .or_else(|| n.attr("width").and_then(|a| a.parse().ok()))
-                    .unwrap_or(im.width as i32)
-                    .clamp(1, 2048);
+                let desired = n
+                    .attr("width")
+                    .and_then(|a| a.parse().ok())
+                    .unwrap_or(im.width as i32);
+                let want = s.box_model.image_width(f.width, s.font, desired);
                 let req_h = n
                     .attr("height")
                     .and_then(|a| a.parse::<i32>().ok())
@@ -260,13 +260,10 @@ impl Builder<'_> {
         }
         if s.display == Display::Block {
             f.flush(&mut self.sc);
-            let m = s.margin.min((f.width - 1) / 2);
-            let width = (f.width - 2 * m)
-                .min(s.width.map(|w| w + 2 * s.padding).unwrap_or(i32::MAX))
-                .max(1);
-            let p = s.padding.min((width - 1) / 2);
-            let x = f.left + m;
-            let y = f.y + m;
+            let used = s.box_model.block(f.width, s.font);
+            let width = used.outer_w;
+            let x = f.left + used.margin_l;
+            let y = f.y + used.margin_t;
             if let Some(anchor) = n.attr("id").filter(|s| !s.is_empty()) {
                 self.sc.anchors.entry(anchor.to_string()).or_insert(y);
             }
@@ -282,18 +279,22 @@ impl Builder<'_> {
                     c,
                 ))
             }
-            let mut b = Flow::new(x + p, y + p, width - p * 2);
+            let mut b = Flow::new(
+                x + used.pad[3],
+                y + used.pad[0],
+                width - used.pad[3] - used.pad[1],
+            );
             for &child in &n.children {
                 self.node(child, &s, href, &mut b)
             }
             b.flush(&mut self.sc);
-            let h = b.y + p - y;
+            let h = b.y + used.pad[2] - y;
             if s.bg.is_some() {
                 if let Op::Rect(rect, _) = &mut self.sc.ops[ix] {
                     rect.h = h
                 }
             }
-            f.y = y + h + m;
+            f.y = y + h + used.margin_b;
         } else {
             for &child in &n.children {
                 self.node(child, &s, href, f)

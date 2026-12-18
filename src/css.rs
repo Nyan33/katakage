@@ -1,4 +1,5 @@
 //! An intentionally bounded CSS subset for static, local documents.
+use crate::box_model::{self, BoxModel, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Rules};
 use crate::{
     dom::{Document, Id},
@@ -48,9 +49,7 @@ pub struct Style {
     pub bg: Option<Color>,
     pub font: i32,
     pub leading: i32,
-    pub padding: i32,
-    pub margin: i32,
-    pub width: Option<i32>,
+    pub(crate) box_model: BoxModel,
     pub underline: bool,
 }
 impl Default for Style {
@@ -61,9 +60,7 @@ impl Default for Style {
             bg: None,
             font: 18,
             leading: 0,
-            padding: 0,
-            margin: 0,
-            width: None,
+            box_model: BoxModel::default(),
             underline: false,
         }
     }
@@ -81,19 +78,53 @@ struct Rule {
 }
 #[derive(Debug, Default)]
 pub struct Sheet(Vec<Rule>);
+const MARGIN: [&str; 4] = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
+const PAD: [&str; 4] = [
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+];
 fn decls(t: &str) -> Vec<Declaration> {
-    t.split(';')
-        .filter_map(|s| {
-            let (k, v) = s.split_once(':')?;
-            let v = v.trim();
-            let base = v.strip_suffix("!important");
-            Some(Declaration {
-                key: k.trim().to_ascii_lowercase(),
-                value: base.unwrap_or(v).trim().to_owned(),
-                important: base.is_some(),
+    let mut list = vec![];
+    for raw in t.split(';') {
+        let Some((k, v)) = raw.split_once(':') else {
+            continue;
+        };
+        let k = k.trim().to_ascii_lowercase();
+        let important = v
+            .rsplit_once('!')
+            .filter(|(_, end)| end.trim().eq_ignore_ascii_case("important"));
+        let value = important.map_or(v, |(v, _)| v).trim();
+        let mut push = |key: &str, val: &str| {
+            list.push(Declaration {
+                key: key.to_owned(),
+                value: val.to_owned(),
+                important: important.is_some(),
             })
-        })
-        .collect()
+        };
+        match k.as_str() {
+            "margin" => {
+                if let Some(part) =
+                    box_model::shorthand(value, MARGIN, |v| Margin::parse(v).is_some())
+                {
+                    for (k, v) in part {
+                        push(k, v)
+                    }
+                }
+            }
+            "padding" => {
+                if let Some(part) = box_model::shorthand(value, PAD, |v| Length::parse(v).is_some())
+                {
+                    for (k, v) in part {
+                        push(k, v)
+                    }
+                }
+            }
+            _ => push(&k, value),
+        }
+    }
+    list
 }
 fn px(v: &str) -> Option<i32> {
     let x = v
@@ -146,25 +177,40 @@ fn apply(s: &mut Style, key: &str, v: &str) -> bool {
                 return false;
             }
         }
-        "padding" => {
-            if let Some(n) = px(v) {
-                s.padding = n
+        "width" | "max-width" | "min-width" => {
+            let val = if matches!(
+                (key, v),
+                ("width", "auto") | ("min-width", "auto") | ("max-width", "none")
+            ) {
+                None
+            } else if let Some(l) = Length::parse(v) {
+                Some(l)
+            } else {
+                return false;
+            };
+            match key {
+                "width" => s.box_model.width = val,
+                "max-width" => s.box_model.max = val,
+                _ => s.box_model.min = val,
+            }
+        }
+        "box-sizing" => {
+            s.box_model.border_box = match v {
+                "border-box" => true,
+                "content-box" => false,
+                _ => return false,
+            };
+        }
+        k if MARGIN.contains(&k) => {
+            if let Some(l) = Margin::parse(v) {
+                s.box_model.margin[MARGIN.iter().position(|i| *i == k).unwrap()] = l;
             } else {
                 return false;
             }
         }
-        "margin" => {
-            if let Some(n) = px(v) {
-                s.margin = n
-            } else {
-                return false;
-            }
-        }
-        "width" => {
-            if v == "auto" {
-                s.width = None
-            } else if let Some(n) = px(v) {
-                s.width = Some(n)
+        k if PAD.contains(&k) => {
+            if let Some(l) = Length::parse(v) {
+                s.box_model.padding[PAD.iter().position(|i| *i == k).unwrap()] = l;
             } else {
                 return false;
             }
@@ -282,13 +328,13 @@ impl Sheet {
         match n.tag() {
             "h1" => {
                 s.font = 36;
-                s.margin = 8
+                s.box_model.margin = [Margin::Length(Length::Px(8000)); 4]
             }
             "h2" => {
                 s.font = 26;
-                s.margin = 6
+                s.box_model.margin = [Margin::Length(Length::Px(6000)); 4]
             }
-            "p" => s.margin = 6,
+            "p" => s.box_model.margin = [Margin::Length(Length::Px(6000)); 4],
             "a" => {
                 s.color = Color(124, 30, 74);
                 s.underline = true
@@ -339,7 +385,7 @@ mod tests {
             &Style::default(),
         );
         assert_eq!(s.color, Color(170, 187, 204));
-        assert_eq!(s.margin, 8);
+        assert_eq!(s.box_model.block(200, 18).margin_t, 8);
     }
     #[test]
     fn source_order() {
