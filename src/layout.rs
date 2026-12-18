@@ -1,5 +1,6 @@
 use crate::assets_cache::Assets;
 use crate::bidi::{self, Direction};
+use crate::grid::Tracks as GridTracks;
 use crate::paint_bands::PaintBands;
 use crate::table::Tracks;
 use crate::{
@@ -372,7 +373,10 @@ impl Builder<'_> {
             }
             return;
         }
-        if matches!(s.display, Display::Block | Display::Flex | Display::Table) || forced.is_some()
+        if matches!(
+            s.display,
+            Display::Block | Display::Flex | Display::Table | Display::Grid
+        ) || forced.is_some()
         {
             if let Some(w) = forced {
                 s.box_model.width = Some(Length::Px(w * 1000));
@@ -424,6 +428,8 @@ impl Builder<'_> {
             b.dir = s.dir;
             if s.display == Display::Flex {
                 self.flex_children(id, &s, href, &mut b);
+            } else if s.display == Display::Grid {
+                self.grid_children(id, &s, href, &mut b);
             } else if s.display == Display::Table {
                 self.table_children(id, &s, href, &mut b);
             } else if matches!(n.tag(), "ul" | "ol") {
@@ -647,6 +653,41 @@ impl Builder<'_> {
             }
             flow.y = bottom;
         }
+    }
+    fn grid_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+        let t = GridTracks::new(
+            &style.grid.template,
+            flow.width,
+            style.font,
+            style.grid.gap.resolve(flow.width, style.font),
+        );
+        let mut col = 0;
+        let mut top = flow.y;
+        let mut bottom = top;
+        for &c in &self.d.nodes[id].children {
+            let n = &self.d.nodes[c];
+            let item = self.sheet.style(self.d, c, style);
+            if item.display == Display::None
+                || matches!(&n.kind,Kind::Text(s) if s.trim().is_empty())
+            {
+                continue;
+            }
+            let span = item.grid.span.min(t.len());
+            if col + span > t.len() {
+                top = bottom + t.gap;
+                bottom = top;
+                col = 0;
+            }
+            let (x, width) = t.area(col, span);
+            let mut area = Flow::new(flow.left + x, top, width);
+            area.align = style.align;
+            area.dir = style.dir;
+            self.node_forced(c, style, link, &mut area, Some(width));
+            area.flush(&mut self.sc);
+            bottom = bottom.max(area.y);
+            col += span;
+        }
+        flow.y = bottom;
     }
     fn flex_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
         let gap = style.flex.gap.resolve(flow.width, style.font);

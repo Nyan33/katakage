@@ -4,6 +4,7 @@ use crate::bidi::Direction;
 use crate::box_model::{self, BoxModel, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
+use crate::grid::{self, Grid};
 use crate::{
     dom::{Document, Id},
     selector::Selector,
@@ -41,6 +42,7 @@ impl Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
+    Grid,
     Table,
     Flex,
     Inline,
@@ -99,6 +101,7 @@ pub struct Style {
     pub(crate) whitespace: WhiteSpace,
     pub(crate) box_model: BoxModel,
     pub(crate) flex: Flex,
+    pub(crate) grid: Grid,
     pub(crate) stroke_color: Option<Option<Color>>,
     pub(crate) radius: Length,
     pub(crate) marker: Marker,
@@ -118,6 +121,7 @@ impl Default for Style {
             whitespace: WhiteSpace::Normal,
             box_model: BoxModel::default(),
             flex: Flex::default(),
+            grid: Grid::default(),
             stroke_color: None,
             radius: Length::ZERO,
             marker: Marker::None,
@@ -316,6 +320,7 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
             s.display = match v {
                 "block" => Display::Block,
                 "flex" => Display::Flex,
+                "grid" => Display::Grid,
                 "table" => Display::Table,
                 "inline" => Display::Inline,
                 "none" => Display::None,
@@ -358,9 +363,30 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
                 _ => return false,
             }
         }
+        "grid-template-columns" => {
+            if let Some(cols) = grid::template(v) {
+                s.grid.template = cols
+            } else {
+                return false;
+            }
+        }
+        "grid-column" => {
+            if v == "auto" {
+                s.grid.span = 1
+            } else if let Some(span) = v
+                .strip_prefix("span ")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|n| (1..=64).contains(n))
+            {
+                s.grid.span = span
+            } else {
+                return false;
+            }
+        }
         "gap" => {
             if let Some(l) = Length::parse(v) {
-                s.flex.gap = l
+                s.flex.gap = l;
+                s.grid.gap = l
             } else {
                 return false;
             }
