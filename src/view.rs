@@ -7,13 +7,21 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+mod page_icon;
+pub use page_icon::PageIcon;
+
 pub struct Page {
     pub path: PathBuf,
     pub title: String,
+    icon: Option<PageIcon>,
     document: Document,
     assets: Assets,
 }
 impl Page {
+    /// Explicit, bounded local <link rel="icon"> only. No fallback I/O or URLs.
+    pub fn icon(&self) -> Option<&PageIcon> {
+        self.icon.as_ref()
+    }
     fn read(root: &Path, path: &Path) -> Result<Self, String> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(root) || !resource::is_html(&path) || !path.is_file() {
@@ -32,10 +40,12 @@ impl Page {
                     .to_string_lossy()
                     .into()
             });
+        let icon = page_icon::load(root, &path, &doc);
         let assets = Assets::new(root, &path);
         Ok(Self {
             path,
             title,
+            icon,
             document: doc,
             assets,
         })

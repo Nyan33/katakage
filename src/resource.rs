@@ -113,7 +113,7 @@ impl Image {
     pub fn load(path: &Path) -> Result<Self, String> {
         let data = bytes(path, 8_000_000)?;
         let decoded = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Self::png(&data)
+            Self::png(&data, 2048)
         } else if data.starts_with(&[0xff, 0xd8]) {
             Self::jpeg(&data)
         } else if path
@@ -121,13 +121,24 @@ impl Image {
             .and_then(|v| v.to_str())
             .is_some_and(|s| s.eq_ignore_ascii_case("svg"))
         {
-            Self::svg(&data)
+            Self::svg(&data, 2048)
         } else if data.starts_with(b"P3") {
             std::str::from_utf8(&data).ok().and_then(Self::p3)
         } else {
             None
         };
         decoded.ok_or_else(|| "Unsupported or invalid local PNG/JPEG/P3/SVG image".into())
+    }
+    /// Small static PNG or SVG used by the local shell's tab and shortcut icons.
+    pub(crate) fn load_icon(path: &Path) -> Option<Self> {
+        let data = bytes(path, 512 * 1024).ok()?;
+        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Self::png(&data, 512)
+        } else if path.extension()?.to_str()?.eq_ignore_ascii_case("svg") {
+            Self::svg(&data, 512)
+        } else {
+            None
+        }
     }
     fn jpeg(data: &[u8]) -> Option<Self> {
         use zune_jpeg::{
@@ -154,7 +165,7 @@ impl Image {
             alpha: None,
         })
     }
-    fn svg(data: &[u8]) -> Option<Self> {
+    fn svg(data: &[u8], max_side: usize) -> Option<Self> {
         use resvg::{tiny_skia, usvg};
         // Read a small UTF-8 vector document, not SVGZ. Disable all nested
         // image resolution: the dependency's default resolver opens files.
@@ -170,7 +181,7 @@ impl Image {
             ..Default::default()
         };
         let tree = usvg::Tree::from_str(document, &options).ok()?;
-        if tree.size().width() > 2048. || tree.size().height() > 2048. {
+        if tree.size().width() > max_side as f32 || tree.size().height() > max_side as f32 {
             return None;
         }
         let size = tree.size().to_int_size();
@@ -194,7 +205,7 @@ impl Image {
             alpha: Some(alpha),
         })
     }
-    fn png(data: &[u8]) -> Option<Self> {
+    fn png(data: &[u8], max_side: usize) -> Option<Self> {
         use png::ColorType::*;
         let mut d = png::Decoder::new_with_limits(
             Cursor::new(data),
@@ -205,13 +216,13 @@ impl Image {
         d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut r = d.read_info().ok()?;
         let (w, h) = (r.info().width as usize, r.info().height as usize);
-        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 2_097_152 {
+        if !(1..=max_side).contains(&w) || !(1..=max_side).contains(&h) || w * h > 2_097_152 {
             return None;
         }
         let mut data = vec![0; r.output_buffer_size()];
         let info = r.next_frame(&mut data).ok()?;
         let (w, h) = (info.width as usize, info.height as usize);
-        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 2_097_152 {
+        if !(1..=max_side).contains(&w) || !(1..=max_side).contains(&h) || w * h > 2_097_152 {
             return None;
         }
         let mut rgb = Vec::with_capacity(w * h * 3);
