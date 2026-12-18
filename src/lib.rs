@@ -30,3 +30,6 @@ pub use find::Match as TextMatch;
 mod paint_bands;
 
 mod grid;
+
+mod text_selection;
+pub use text_selection::{TextPoint, TextSelection};

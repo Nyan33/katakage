@@ -2,103 +2,113 @@
 use crate::{
     font,
     layout::{Op, Rect, Scene},
+    text_selection::Join,
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     pub bounds: Vec<Rect>,
 }
-struct Run<'a> {
+#[derive(Debug)]
+struct Run {
     start: usize,
     end: usize,
-    text: &'a str,
-    rect: Rect,
-    baseline: i32,
-    font: i32,
+    op: usize,
 }
-
+#[derive(Debug)]
+pub(crate) struct Index {
+    text: String,
+    runs: Vec<Run>,
+}
+impl Index {
+    fn new(scene: &Scene) -> Self {
+        let mut index = Self {
+            text: String::new(),
+            runs: vec![],
+        };
+        let mut paragraph = None;
+        for f in &scene.text_fragments {
+            let Op::Text { text, .. } = &scene.ops[f.op] else {
+                continue;
+            };
+            if !index.text.is_empty()
+                && !index.text.ends_with(' ')
+                && (paragraph != Some(f.paragraph) || f.join != Join::Tight)
+            {
+                index.text.push(' ');
+            }
+            paragraph = Some(f.paragraph);
+            let start = index.text.len();
+            for c in text.chars() {
+                if c.is_whitespace() {
+                    if !index.text.ends_with(' ') {
+                        index.text.push(' ');
+                    }
+                } else {
+                    index.text.extend(c.to_lowercase());
+                }
+            }
+            if index.text.len() > 2_000_000 {
+                index.text.truncate(start);
+                break;
+            }
+            if start < index.text.len() {
+                index.runs.push(Run {
+                    start,
+                    end: index.text.len(),
+                    op: f.op,
+                });
+            }
+        }
+        index
+    }
+}
 pub(crate) fn matches(scene: &Scene, query: &str, limit: usize) -> Vec<Match> {
+    if query.len() > 4096 || limit == 0 {
+        return vec![];
+    }
     let needle = query
         .split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>()
         .join(" ");
-    if needle.is_empty() || needle.len() > 1024 || limit == 0 {
+    if needle.is_empty() || needle.len() > 1024 {
         return vec![];
     }
-    let mut buffer = String::new();
-    let mut runs: Vec<Run<'_>> = vec![];
-    for op in &scene.ops {
-        let Op::Text {
-            text,
-            rect,
-            baseline,
-            style,
-        } = op
-        else {
-            continue;
-        };
-        if let Some(prev) = runs.last() {
-            let separates = prev.baseline != *baseline
-                || prev.rect.x + prev.rect.w < rect.x
-                || rect.x + rect.w < prev.rect.x;
-            if separates && !buffer.ends_with(' ') {
-                buffer.push(' ');
-            }
-        }
-        let start = buffer.len();
-        for c in text.chars() {
-            if c.is_whitespace() {
-                if !buffer.ends_with(' ') {
-                    buffer.push(' ')
-                }
-            } else {
-                buffer.extend(c.to_lowercase());
-            }
-        }
-        if buffer.len() > 2_000_000 {
-            break;
-        }
-        if start < buffer.len() {
-            runs.push(Run {
-                start,
-                end: buffer.len(),
-                text,
-                rect: *rect,
-                baseline: *baseline,
-                font: style.font,
-            });
-        }
-    }
+    let idx = scene.search_index.get_or_init(|| Index::new(scene));
     let mut next = 0;
-    buffer
+    idx.text
         .match_indices(&needle)
         .take(limit.min(256))
         .filter_map(|(start, part)| {
             let end = start + part.len();
-            while next < runs.len() && runs[next].end <= start {
+            while next < idx.runs.len() && idx.runs[next].end <= start {
                 next += 1;
             }
-            let bounds = runs[next..]
+            let bounds = idx.runs[next..]
                 .iter()
                 .take_while(|r| r.start < end)
-                .map(|r| {
-                    // For an ASCII word, exact advance gives precise substring geometry.
-                    // Keep a shaped run together: splitting its ligatures is misleading.
-                    if r.text.is_ascii() && !r.text.contains([' ', '\t']) {
-                        let a = start.saturating_sub(r.start).min(r.text.len());
-                        let b = end.saturating_sub(r.start).min(r.text.len());
-                        let dx = font::measure(&r.text[..a], r.font);
-                        let width = font::measure(&r.text[a..b], r.font);
+                .filter_map(|r| {
+                    let Op::Text {
+                        text, rect, style, ..
+                    } = &scene.ops[r.op]
+                    else {
+                        return None;
+                    };
+                    // Use exact ASCII advance; a shaped run stays together to preserve
+                    // ligatures and right-to-left shaping.
+                    let bound = if text.is_ascii() && !text.contains(char::is_whitespace) {
+                        let a = start.saturating_sub(r.start).min(text.len());
+                        let b = end.saturating_sub(r.start).min(text.len());
                         Rect {
-                            x: r.rect.x + dx,
-                            w: width.max(1),
-                            ..r.rect
+                            x: rect.x + font::measure(&text[..a], style.font),
+                            w: font::measure(&text[a..b], style.font),
+                            ..*rect
                         }
                     } else {
-                        r.rect
-                    }
+                        *rect
+                    };
+                    (bound.w > 0 && bound.h > 0).then_some(bound)
                 })
-                .filter(|r| r.w > 0 && r.h > 0)
                 .collect::<Vec<_>>();
             (!bounds.is_empty()).then_some(Match { bounds })
         })

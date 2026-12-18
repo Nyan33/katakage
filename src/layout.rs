@@ -3,6 +3,7 @@ use crate::bidi::{self, Direction};
 use crate::grid::Tracks as GridTracks;
 use crate::paint_bands::PaintBands;
 use crate::table::Tracks;
+use crate::text_selection::{self, Fragment, Join};
 use crate::{
     box_model::{Length, Margin},
     flex::{self, Request},
@@ -13,7 +14,7 @@ use crate::{
     font,
     resource::Image,
 };
-use std::{collections::HashMap, path::Path, rc::Rc};
+use std::{cell::OnceCell, collections::HashMap, path::Path, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -59,6 +60,9 @@ pub struct Scene {
     pub height: i32,
     pub(crate) ops: Vec<Op>,
     pub(crate) bands: Option<PaintBands>,
+    pub(crate) text_fragments: Vec<Fragment>,
+    pub(crate) text_epoch: u64,
+    pub(crate) search_index: OnceCell<crate::find::Index>,
     pub links: Vec<(Rect, String)>,
     anchors: HashMap<String, i32>,
     link_id_to_index: HashMap<Id, usize>,
@@ -66,6 +70,19 @@ pub struct Scene {
     pub warnings: Vec<String>,
 }
 impl Scene {
+    /// Nearest visible text caret for document-space coordinates.
+    pub fn text_position(&self, x: i32, document_y: i32) -> Option<crate::TextPoint> {
+        text_selection::point(self, x, document_y)
+    }
+    /// Copyable local text plus document-space highlight rectangles. Endpoints
+    /// must come from this same layout, not a document before reflow.
+    pub fn select_text(
+        &self,
+        anchor: crate::TextPoint,
+        focus: crate::TextPoint,
+    ) -> Option<crate::TextSelection> {
+        text_selection::select(self, anchor, focus)
+    }
     /// Links in reading/focus order. Distinct anchors to the same destination
     /// retain distinct entries, wrapping does not create extra tab stops.
     pub fn keyboard_links(&self) -> &[LinkTarget] {
@@ -114,7 +131,9 @@ struct Flow {
     width: i32,
     x: i32,
     y: i32,
-    items: Vec<(i32, Item, Option<(Id, String)>)>,
+    items: Vec<(i32, Item, Option<(Id, String)>, Join)>,
+    paragraph: Id,
+    hard_break: bool,
     ascent: i32,
     descent: i32,
     space: bool,
@@ -122,13 +141,15 @@ struct Flow {
     dir: Direction,
 }
 impl Flow {
-    fn new(left: i32, y: i32, width: i32) -> Self {
+    fn new(left: i32, y: i32, width: i32, paragraph: Id) -> Self {
         Self {
             left,
             width: width.max(1),
             x: 0,
             y,
             items: vec![],
+            paragraph,
+            hard_break: false,
             ascent: 0,
             descent: 0,
             space: false,
@@ -158,10 +179,15 @@ impl Flow {
                 }
             }
         };
-        for (x, i, link) in self.items.drain(..) {
+        for (x, i, link, join) in self.items.drain(..) {
             let x = x + self.left + offset;
             let (op, r) = match i {
                 Item::Word(t, s) => {
+                    sc.text_fragments.push(Fragment {
+                        op: sc.ops.len(),
+                        paragraph: self.paragraph,
+                        join,
+                    });
                     let r = Rect {
                         x,
                         y: self.y + self.ascent - s.font,
@@ -204,7 +230,7 @@ impl Flow {
             && !self
                 .items
                 .iter()
-                .any(|(_, i, _)| matches!(i,Item::Word(s,_) if !s.is_ascii()))
+                .any(|(_, i, _, _)| matches!(i,Item::Word(s,_) if !s.is_ascii()))
         {
             return false;
         }
@@ -212,7 +238,7 @@ impl Flow {
         let mut cells = vec![];
         let mut starts = vec![];
         let mut last = 0i32;
-        for (i, (x, item, _)) in self.items.iter().enumerate() {
+        for (i, (x, item, _, _)) in self.items.iter().enumerate() {
             if *x > last {
                 starts.push(combining.len());
                 combining.push(' ');
@@ -256,6 +282,13 @@ impl Flow {
             }
             Item::Image(_, w, h) => (*w, *h, 0, 4),
         };
+        let join = if self.hard_break {
+            Join::Line
+        } else if self.space {
+            Join::Space
+        } else {
+            Join::Tight
+        };
         let mut gap = if self.space && self.x > 0 { space } else { 0 };
         let wrap = match &item {
             Item::Word(_, s) => matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap),
@@ -266,11 +299,16 @@ impl Flow {
             gap = 0
         }
         self.x += gap;
-        self.items
-            .push((self.x, item, link.map(|(id, href)| (id, href.to_owned()))));
+        self.items.push((
+            self.x,
+            item,
+            link.map(|(id, href)| (id, href.to_owned())),
+            join,
+        ));
         self.x += w;
         self.ascent = self.ascent.max(a);
         self.descent = self.descent.max(d);
+        self.hard_break = false;
         self.space = false;
     }
     fn word(&mut self, t: &str, s: &Style, link: Option<(Id, &str)>, sc: &mut Scene) {
@@ -284,7 +322,9 @@ impl Flow {
             return;
         }
         if self.x > 0 {
-            self.flush(sc)
+            let separated = self.space;
+            self.flush(sc);
+            self.space = separated;
         }
         let mut part = String::new();
         let mut width = 0;
@@ -320,6 +360,7 @@ impl Flow {
                     } else {
                         self.flush(sc)
                     }
+                    self.hard_break = true;
                 }
             }
             return;
@@ -376,6 +417,7 @@ impl Builder<'_> {
             } else {
                 f.flush(&mut self.sc)
             }
+            f.hard_break = true;
             return;
         }
         if n.tag() == "img" {
@@ -451,6 +493,7 @@ impl Builder<'_> {
                 x + used.pad[3],
                 y + used.pad[0],
                 width - used.pad[3] - used.pad[1],
+                id,
             );
             b.align = s.align;
             b.dir = s.dir;
@@ -531,7 +574,7 @@ impl Builder<'_> {
             };
             let rtl = computed.dir == Direction::Rtl;
             let x = if rtl { flow.left } else { flow.left + inset };
-            let mut item_flow = Flow::new(x, flow.y, flow.width - inset);
+            let mut item_flow = Flow::new(x, flow.y, flow.width - inset, c);
             item_flow.align = computed.align;
             item_flow.dir = computed.dir;
             let first = self.sc.ops.len();
@@ -666,7 +709,7 @@ impl Builder<'_> {
                 let Some((x, width)) = tracks.cell(position, span) else {
                     break;
                 };
-                let mut area = Flow::new(flow.left + x, top, width);
+                let mut area = Flow::new(flow.left + x, top, width, id);
                 area.align = style.align;
                 area.dir = style.dir;
                 self.node_forced(id, &style, link, &mut area, Some(width));
@@ -707,7 +750,7 @@ impl Builder<'_> {
                 col = 0;
             }
             let (x, width) = t.area(col, span);
-            let mut area = Flow::new(flow.left + x, top, width);
+            let mut area = Flow::new(flow.left + x, top, width, c);
             area.align = style.align;
             area.dir = style.dir;
             self.node_forced(c, style, link, &mut area, Some(width));
@@ -771,7 +814,7 @@ impl Builder<'_> {
             }
             let mut bottom = flow.y;
             for t in row {
-                let mut area = Flow::new(flow.left + t.x, flow.y, t.width);
+                let mut area = Flow::new(flow.left + t.x, flow.y, t.width, kids[next]);
                 area.align = style.align;
                 area.dir = style.dir;
                 self.node_forced(kids[next], style, link, &mut area, Some(t.width));
@@ -799,6 +842,9 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
             height: 0,
             ops: vec![],
             bands: None,
+            text_fragments: vec![],
+            text_epoch: text_selection::epoch(),
+            search_index: OnceCell::new(),
             links: vec![],
             anchors: HashMap::new(),
             link_id_to_index: HashMap::new(),
@@ -807,7 +853,7 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
         },
         assets,
     };
-    let mut flow = Flow::new(0, 0, width);
+    let mut flow = Flow::new(0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y;

@@ -32,3 +32,19 @@ fn finds_case_folded_substrings_and_phrases_across_measured_line_breaks() {
     assert!(part.x > word.x && part.w < word.w);
     assert_eq!(part.x + part.w, word.x + word.w);
 }
+
+#[test]
+fn wrapping_does_not_inject_spaces_inside_inline_text_or_a_long_word() {
+    let source = "<p>No<em>Spaces</em> in a longwordlongword.</p><p>Next paragraph.</p>";
+    let doc = katakage::dom::Document::parse(source).unwrap();
+    let sc = katakage::layout::layout(
+        &doc,
+        90,
+        std::path::Path::new("."),
+        std::path::Path::new("index.html"),
+    );
+    assert_eq!(sc.find("nospaces", 20).len(), 1);
+    assert_eq!(sc.find("longwordlongword", 20).len(), 1);
+    assert_eq!(sc.find("WORD. next", 20).len(), 1);
+    assert!(sc.find("no spaces", 20).is_empty());
+}
