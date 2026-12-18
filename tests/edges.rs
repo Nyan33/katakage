@@ -28,7 +28,7 @@ fn missing_image_falls_back_to_alt_and_hidden_nodes_stay_hidden() {
     let sc = layout(&d, 450, p.parent().unwrap(), &p);
     assert_eq!(sc.warnings.len(), 1);
     let words: Vec<_> = sc
-        .ops
+        .ops()
         .iter()
         .filter_map(|o| {
             if let Op::Text { text, .. } = o {

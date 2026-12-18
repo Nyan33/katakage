@@ -12,7 +12,7 @@ fn percent_max_width_centering_and_longhands_are_composed() {
     for (viewport, width, x) in [(800, 400, 200), (320, 240, 40)] {
         let sc = layout(&d, viewport, &root, &page);
         let region = sc
-            .ops
+            .ops()
             .iter()
             .find_map(|op| {
                 if let Op::Rect(r, Color(170, 0, 0)) = op {
@@ -33,7 +33,7 @@ fn percent_max_width_centering_and_longhands_are_composed() {
         );
         assert_eq!(sc.height, 78);
         assert!(sc
-            .ops
+            .ops()
             .iter()
             .any(|op| matches!(op,Op::Text{rect,text,..} if text=="one"&&rect.x==x+12)));
     }

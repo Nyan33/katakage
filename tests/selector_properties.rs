@@ -14,7 +14,7 @@ main > p:nth-child(even):last-child{background:#abc}
 </style><main><p id='朝' title='yes' data-name='north,west'>Morning</p><p data-choice='active picked'>Dusk</p></main>"#;
     let scene = layout(&Document::parse(html).unwrap(), 720, &root, &page);
     let styles = scene
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Text { text, style, .. } = op {
@@ -32,11 +32,11 @@ main > p:nth-child(even):last-child{background:#abc}
         ]
     );
     assert!(scene
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op, Op::Rect(_, Color(170, 187, 204)))));
     assert!(!scene
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op, Op::Rect(_, Color(187, 170, 221)))));
 }

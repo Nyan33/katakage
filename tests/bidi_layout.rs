@@ -13,7 +13,7 @@ fn rtl_inline_runs_reorder_and_align_the_logical_start() {
     .unwrap();
     let sc = layout(&d, 250, &root, &page);
     let words: Vec<_> = sc
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Text { text, rect, .. } = op {

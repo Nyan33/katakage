@@ -27,6 +27,9 @@ pub struct Surface {
 }
 impl Surface {
     pub fn render(sc: &Scene, height: i32, scroll: i32) -> Self {
+        Self::render_mode(sc, height, scroll, true)
+    }
+    fn render_mode(sc: &Scene, height: i32, scroll: i32, indexed: bool) -> Self {
         let h = height.clamp(1, 4096) as usize;
         let w = sc.width.clamp(1, 4096) as usize;
         let mut out = Self {
@@ -46,87 +49,93 @@ impl Surface {
             );
         }
         let off = scroll.clamp(0, (sc.height - h as i32).max(0));
-        for op in &sc.ops {
-            match op {
-                Op::Rect(r, c) => out.rect(Rect { y: r.y - off, ..*r }, *c),
-                Op::Frame {
-                    rect,
-                    fill,
-                    stroke,
-                    thickness,
-                    radius,
-                } => {
-                    out.frame(
-                        Rect {
-                            y: rect.y - off,
-                            ..*rect
-                        },
-                        *fill,
-                        *stroke,
-                        *thickness,
-                        *radius,
-                    );
-                }
-                Op::Image(r, img) => {
-                    let r = Rect { y: r.y - off, ..*r };
-                    for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
-                        for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
-                            let pixel = ((y - r.y) as usize * img.height / r.h as usize)
-                                * img.width
-                                + (x - r.x) as usize * img.width / r.w as usize;
-                            let src = &img.rgb[pixel * 3..pixel * 3 + 3];
-                            let dst = ((y as usize) * w + x as usize) * 3;
-                            let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
-                            if a == 255 {
-                                out.bytes[dst..dst + 3].copy_from_slice(src);
-                            } else if a != 0 {
-                                for (k, &c) in src.iter().enumerate() {
-                                    out.bytes[dst + k] = blend(c, out.bytes[dst + k], a);
-                                }
+        let mut draw = |op: &Op| match op {
+            Op::Rect(r, c) => out.rect(Rect { y: r.y - off, ..*r }, *c),
+            Op::Frame {
+                rect,
+                fill,
+                stroke,
+                thickness,
+                radius,
+            } => {
+                out.frame(
+                    Rect {
+                        y: rect.y - off,
+                        ..*rect
+                    },
+                    *fill,
+                    *stroke,
+                    *thickness,
+                    *radius,
+                );
+            }
+            Op::Image(r, img) => {
+                let r = Rect { y: r.y - off, ..*r };
+                for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
+                    for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
+                        let pixel = ((y - r.y) as usize * img.height / r.h as usize) * img.width
+                            + (x - r.x) as usize * img.width / r.w as usize;
+                        let src = &img.rgb[pixel * 3..pixel * 3 + 3];
+                        let dst = ((y as usize) * w + x as usize) * 3;
+                        let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
+                        if a == 255 {
+                            out.bytes[dst..dst + 3].copy_from_slice(src);
+                        } else if a != 0 {
+                            for (k, &c) in src.iter().enumerate() {
+                                out.bytes[dst + k] = blend(c, out.bytes[dst + k], a);
                             }
                         }
                     }
                 }
-                Op::Text {
-                    rect,
-                    baseline,
-                    text,
-                    style,
-                } => {
-                    let base = baseline - off;
-                    if base + style.font < 0 || base - style.font > h as i32 {
-                        continue;
-                    }
-                    if font_fallback::requires_shape(text) {
-                        let run = font_fallback::shape(text, style.font);
-                        for placed in run.glyphs {
-                            out.paint_glyph(
-                                placed.glyph,
-                                rect.x + placed.x,
-                                base - placed.y,
-                                style.font,
-                                style.color,
-                            );
-                        }
-                    } else {
-                        let mut x = rect.x;
-                        for c in text.chars() {
-                            out.letter(c, x, base, style.font, style.color);
-                            x += font::advance(c, style.font)
-                        }
-                    }
-                    if style.underline {
-                        out.rect(
-                            Rect {
-                                x: rect.x,
-                                y: base + 2,
-                                w: rect.w,
-                                h: (style.font / 16).max(1),
-                            },
+            }
+            Op::Text {
+                rect,
+                baseline,
+                text,
+                style,
+            } => {
+                let base = baseline - off;
+                if base + style.font < 0 || base - style.font > h as i32 {
+                    return;
+                }
+                if font_fallback::requires_shape(text) {
+                    let run = font_fallback::shape(text, style.font);
+                    for placed in run.glyphs {
+                        out.paint_glyph(
+                            placed.glyph,
+                            rect.x + placed.x,
+                            base - placed.y,
+                            style.font,
                             style.color,
-                        )
+                        );
+                    }
+                } else {
+                    let mut x = rect.x;
+                    for c in text.chars() {
+                        out.letter(c, x, base, style.font, style.color);
+                        x += font::advance(c, style.font)
                     }
                 }
+                if style.underline {
+                    out.rect(
+                        Rect {
+                            x: rect.x,
+                            y: base + 2,
+                            w: rect.w,
+                            h: (style.font / 16).max(1),
+                        },
+                        style.color,
+                    )
+                }
+            }
+        };
+        if let Some(bands) = sc.bands.as_ref().filter(|_| indexed) {
+            for index in bands.visible(off, h as i32) {
+                draw(&sc.ops[index]);
+            }
+        } else {
+            for op in &sc.ops {
+                draw(op);
             }
         }
         out
@@ -323,5 +332,32 @@ impl Surface {
         chunk(b"IDAT", &z);
         chunk(b"IEND", &[]);
         out
+    }
+}
+
+#[cfg(test)]
+mod culling_tests {
+    use super::*;
+    use crate::{dom::Document, layout::layout};
+    use std::path::Path;
+    #[test]
+    fn scrolling_an_indexed_document_does_not_change_any_pixels() {
+        let chunks=(0..440).map(|i|format!("<section class='card'><p>Local record {i}</p><p><a href='index.html'>Read detail</a></p></section>")).collect::<String>();
+        let doc=Document::parse(&format!("<style>body{{background:#eee}}.card{{border-radius:8px;border:1px solid #222;background:#ecc}}p{{margin:2px}}</style>{chunks}")).unwrap();
+        let scene = layout(
+            &doc,
+            440,
+            Path::new("fixtures"),
+            Path::new("fixtures/index.html"),
+        );
+        assert!(scene.height > 20000);
+        assert!(scene.bands.as_ref().unwrap().visible(768, 392).len() * 8 < scene.ops.len());
+        for off in [0, 255, 256, 257, 1000, 7999, i32::MAX] {
+            assert_eq!(
+                Surface::render_mode(&scene, 392, off, true).bytes,
+                Surface::render_mode(&scene, 392, off, false).bytes,
+                "scroll={off}"
+            );
+        }
     }
 }

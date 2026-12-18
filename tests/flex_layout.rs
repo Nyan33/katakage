@@ -15,11 +15,11 @@ fn the_same_cards_share_a_row_then_wrap_with_links_at_real_positions() {
             assert_eq!(scene.hit(r.x, r.y), Some(href.as_str()));
         }
         scene
-            .ops
+            .ops()
             .into_iter()
             .filter_map(|op| {
                 if let Op::Rect(r, Color(25, 25, 26)) = op {
-                    Some(r)
+                    Some(*r)
                 } else {
                     None
                 }

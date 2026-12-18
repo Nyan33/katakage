@@ -10,7 +10,7 @@ fn numbering_and_nested_markers_take_real_indents() {
     let html="<ol reversed start='4'><li>First<li value='2'>Next<ul><li>Nested</ul><li>Last</ol><ul style='list-style-type:none'><li>Plain</ul>";
     let scene = layout(&Document::parse(html).unwrap(), 380, &root, &page);
     let text = scene
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Text { text, rect, .. } = op {

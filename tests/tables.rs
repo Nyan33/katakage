@@ -11,7 +11,7 @@ fn implied_tbody_caption_and_spanning_header_share_tracks() {
     let html="<style>table{width:300px;border-spacing:4px}th,td{padding:5px;background:#abc}caption{display:block}</style><table><caption>Records</caption><tr><th colspan=2>Name</th><tr><td>First<td>Second</table>";
     let scene = layout(&Document::parse(html).unwrap(), 360, &root, &page);
     let boxes = scene
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Rect(r, Color(170, 187, 204)) = op {
@@ -27,7 +27,7 @@ fn implied_tbody_caption_and_spanning_header_share_tracks() {
     assert_eq!(boxes[2].x, boxes[1].w + 4);
     assert_eq!(boxes[1].y, boxes[0].y + boxes[0].h + 4);
     assert!(scene
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op,Op::Text{text,..} if text=="Records")));
 }

@@ -40,7 +40,7 @@ fn reflow_uses_the_same_static_asset_until_reload_and_new_views_are_independent(
     first.reload().unwrap();
     let last = first.layout(285);
     assert!(last
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op, Op::Rect(_, Color(34, 34, 34)))));
     assert_eq!(color(last), Color(34, 34, 34));

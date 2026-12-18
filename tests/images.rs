@@ -14,7 +14,7 @@ fn png_with_alpha_composites_in_the_cpu_frame() {
     let sc = layout(&d, 40, &root, &root.join("index.html"));
     assert!(sc.warnings.is_empty());
     assert!(sc
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op,Op::Image(_,im) if im.width==3&&im.height==1)));
     let rgba = Surface::render(&sc, 10, 0).bytes;

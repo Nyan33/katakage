@@ -10,7 +10,7 @@ fn paragraphs_and_preformatted_lines_keep_their_own_axis() {
     let d=Document::parse("<style>p,pre{margin:0}main{font-size:20px;line-height:1.75}p{font-size:150%;text-align:right}pre{font-size:1em}</style><main><p>word</p><pre>a  b\n    c</pre></main>").unwrap();
     let s = layout(&d, 200, &root, &page);
     let t: Vec<_> = s
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Text {

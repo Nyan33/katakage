@@ -17,10 +17,10 @@ fn local_styles_are_cascaded_in_document_order_and_print_is_ignored() {
     assert!(s.warnings.is_empty());
     assert_eq!(s.canvas, Some(Color(232, 223, 214)));
     assert!(s
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op, Op::Rect(_, Color(246, 240, 233)))));
-    assert!(s.ops.iter().any(|op|matches!(op,Op::Text{text,style,..} if text=="Local" && style.color==Color(132,33,67) && style.font==14)));
+    assert!(s.ops().iter().any(|op|matches!(op,Op::Text{text,style,..} if text=="Local" && style.color==Color(132,33,67) && style.font==14)));
 }
 #[test]
 fn remote_and_room_escape_css_are_not_loaded() {
@@ -32,7 +32,7 @@ fn remote_and_room_escape_css_are_not_loaded() {
     let s = layout(&d, 500, &root, &root.join("index.html"));
     assert_eq!(s.warnings.len(), 2);
     assert!(s
-        .ops
+        .ops()
         .iter()
         .any(|op| matches!(op,Op::Text{text,..} if text=="works")));
 }
@@ -48,7 +48,7 @@ fn actual_areas_change_on_media_breakpoint() {
     let wide = layout(&d, 500, &root, &p);
     let narrow = layout(&d, 420, &root, &p);
     let box_color = |sc: &katakage::layout::Scene| {
-        sc.ops.iter().find_map(|op| match op {
+        sc.ops().iter().find_map(|op| match op {
             Op::Rect(_, c @ Color(246, 240, 233)) | Op::Rect(_, c @ Color(250, 234, 240)) => {
                 Some(*c)
             }
@@ -56,7 +56,7 @@ fn actual_areas_change_on_media_breakpoint() {
         })
     };
     let headline = |sc: &katakage::layout::Scene| {
-        sc.ops.iter().find_map(|op| match op {
+        sc.ops().iter().find_map(|op| match op {
             Op::Text { text, style, .. } if text == "Local" && style.font > 20 => Some(style.font),
             _ => None,
         })

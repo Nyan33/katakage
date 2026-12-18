@@ -1,5 +1,6 @@
 use crate::assets_cache::Assets;
 use crate::bidi::{self, Direction};
+use crate::paint_bands::PaintBands;
 use crate::table::Tracks;
 use crate::{
     box_model::{Length, Margin},
@@ -48,12 +49,16 @@ pub struct Scene {
     pub canvas: Option<Color>,
     pub width: i32,
     pub height: i32,
-    pub ops: Vec<Op>,
+    pub(crate) ops: Vec<Op>,
+    pub(crate) bands: Option<PaintBands>,
     pub links: Vec<(Rect, String)>,
     anchors: HashMap<String, i32>,
     pub warnings: Vec<String>,
 }
 impl Scene {
+    pub fn ops(&self) -> &[Op] {
+        &self.ops
+    }
     pub fn anchor(&self, fragment: &str) -> Option<i32> {
         if fragment.is_empty() || fragment.eq_ignore_ascii_case("top") {
             return Some(0);
@@ -724,6 +729,7 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
             width,
             height: 0,
             ops: vec![],
+            bands: None,
             links: vec![],
             anchors: HashMap::new(),
             warnings,
@@ -734,5 +740,6 @@ pub(crate) fn layout_cached(d: &Document, width: i32, assets: &Assets) -> Scene 
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y;
+    b.sc.bands = PaintBands::build(&b.sc.ops);
     b.sc
 }

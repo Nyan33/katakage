@@ -100,7 +100,7 @@ fn run() -> Result<(), String> {
     if find.is_some() {
         println!("{} visible-text matches", matches.len());
     }
-    for w in scene.warnings {
+    for w in &scene.warnings {
         eprintln!("{w}")
     }
     println!(
@@ -108,7 +108,7 @@ fn run() -> Result<(), String> {
         width,
         height,
         scene.height,
-        scene.ops.len(),
+        scene.ops().len(),
         Path::new(&out).display()
     );
     Ok(())

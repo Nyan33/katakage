@@ -20,7 +20,7 @@ fn reflow_and_link() {
     assert!(wide.warnings.is_empty());
     assert!(narrow.warnings.is_empty());
     let lines = |sc: &katakage::layout::Scene| {
-        sc.ops
+        sc.ops()
             .iter()
             .filter_map(|op| {
                 if let Op::Text { baseline, .. } = op {
@@ -39,10 +39,10 @@ fn reflow_and_link() {
         assert_eq!(h, "study.html");
         assert!(s.hit(0, 0).is_none());
         assert!(s
-            .ops
+            .ops()
             .iter()
             .any(|op| matches!(op,Op::Image(_,im) if im.width==160)));
-        for op in &s.ops {
+        for op in s.ops() {
             if let Op::Text { rect, .. } = op {
                 assert!(rect.x >= 0 && rect.x + rect.w <= s.width, "{rect:?}")
             }
@@ -64,7 +64,7 @@ fn inline_text_not_auto_spaced() {
     let d = Document::parse("<p>mid<span>dle</span> word</p>").unwrap();
     let s = layout(&d, 500, p.parent().unwrap(), &p);
     let rects: Vec<_> = s
-        .ops
+        .ops()
         .iter()
         .filter_map(|op| {
             if let Op::Text { rect, .. } = op {

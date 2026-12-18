@@ -18,7 +18,7 @@ fn finds_case_folded_substrings_and_phrases_across_measured_line_breaks() {
     assert_eq!(both[0].bounds.len(), 2);
     assert_ne!(both[0].bounds[0].y, both[0].bounds[1].y);
     let word = scene
-        .ops
+        .ops()
         .iter()
         .find_map(|op| {
             if let Op::Text { text, rect, .. } = op {

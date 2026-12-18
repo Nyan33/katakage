@@ -26,3 +26,5 @@ mod table;
 
 mod find;
 pub use find::Match as TextMatch;
+
+mod paint_bands;
