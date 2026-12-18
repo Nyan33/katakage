@@ -21,6 +21,14 @@ fn outline_uses_visible_heading_text_real_geometry_and_local_fragment() {
 #[test]
 fn link_names_separate_same_href_and_keep_image_alt_in_the_reading_order() {
     let sc=book("<a href='study.html'>Before <img src='lightwell.ppm' width='24' alt='Arcade thumbnail'> After</a>      <a href='study.html' aria-label='Override name'>Other label</a>      <a href='study.html' aria-hidden='true'>Not spoken</a>      <a href='study.html'><img src='lightwell.ppm' width='24' alt=''></a>");
+    assert_eq!(
+        sc.ops()
+            .iter()
+            .filter(|op| matches!(op, layout::Op::Image(..)))
+            .count(),
+        2,
+        "both ordinary-root references must decode actual images"
+    );
     let labels: Vec<_> = sc
         .keyboard_links()
         .iter()

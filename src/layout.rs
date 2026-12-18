@@ -1250,7 +1250,7 @@ impl Builder<'_> {
     }
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
-    let assets = Assets::new(root, page);
+    let assets = standalone_assets(root, page);
     layout_cached(
         d,
         width,
@@ -1263,7 +1263,7 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
 }
 /// Layout with the CSS viewport height known, independent of physical DPI.
 pub fn layout_viewport(d: &Document, width: i32, height: i32, root: &Path, page: &Path) -> Scene {
-    let assets = Assets::new(root, page);
+    let assets = standalone_assets(root, page);
     layout_cached(
         d,
         width,
@@ -1273,6 +1273,13 @@ pub fn layout_viewport(d: &Document, width: i32, height: i32, root: &Path, page:
         &HashMap::new(),
         &controls::Book::new(d),
     )
+}
+fn standalone_assets(root: &Path, page: &Path) -> Assets {
+    // View already canonicalizes its root. Standalone callers can supply
+    // ordinary paths: compare canonical-to-canonical at the asset boundary,
+    // including the verbatim prefix returned by Windows.
+    let normalized = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    Assets::new(&normalized, page)
 }
 pub(crate) fn layout_cached(
     d: &Document,
