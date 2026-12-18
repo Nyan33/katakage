@@ -67,6 +67,7 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --disclosure-smoke out/disclosure
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --tab-smoke out/tabs
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --address-smoke out/address
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --chooser-smoke out/chooser
       - if: runner.os == 'Linux'
         run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --visual-audit out/design
       - if: runner.os == 'Linux'
@@ -89,6 +90,23 @@ jobs:
       - if: runner.os == 'Windows'
         name: Open and verify own Windows compositor surface
         run: python preview/desktop/tests/native_surface.py preview/desktop/target/debug/katakage-desktop.exe out/native
+      - if: runner.os == 'Windows'
+        name: Verify the actual Windows fixture file chooser
+        timeout-minutes: 3
+        shell: powershell
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_chooser_windows.ps1 -Binary $bin -Out 'out/native-chooser'
+      - if: runner.os == 'Windows'
+        name: Retain only the Windows chooser QA receipt and own-window image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-chooser-qa
+          path: |
+            out/native-chooser/native-chooser-receipt.json
+            out/native-chooser/native-chosen.png
+          if-no-files-found: error
+          retention-days: 7
       - if: runner.os == 'macOS'
         name: Open and verify own macOS compositor surface
         run: python3 preview/desktop/tests/native_surface.py preview/desktop/target/debug/katakage-desktop out/native
