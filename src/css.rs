@@ -2,7 +2,7 @@
 use crate::assets_cache::Assets;
 use crate::bidi::Direction;
 use crate::box_model::{self, BoxModel, Length, Margin};
-use crate::css_rules::{media_matches, strip_comments, Rules};
+use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
 use crate::{
     dom::{Document, Id},
@@ -80,6 +80,13 @@ impl Leading {
         .max(font)
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Marker {
+    #[default]
+    None,
+    Disc,
+    Decimal,
+}
 #[derive(Clone, Debug)]
 pub struct Style {
     pub display: Display,
@@ -94,6 +101,7 @@ pub struct Style {
     pub(crate) flex: Flex,
     pub(crate) stroke_color: Option<Option<Color>>,
     pub(crate) radius: Length,
+    pub(crate) marker: Marker,
     pub(crate) border_spacing: Length,
     pub underline: bool,
 }
@@ -112,6 +120,7 @@ impl Default for Style {
             flex: Flex::default(),
             stroke_color: None,
             radius: Length::ZERO,
+            marker: Marker::None,
             border_spacing: Length::Px(2000),
             underline: false,
         }
@@ -139,7 +148,7 @@ const PAD: [&str; 4] = [
 ];
 fn decls(t: &str) -> Vec<Declaration> {
     let mut list = vec![];
-    for raw in t.split(';') {
+    for raw in Parts::new(t, b';') {
         let Some((k, v)) = raw.split_once(':') else {
             continue;
         };
@@ -367,6 +376,14 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
                 _ => s.box_model.min = val,
             }
         }
+        "list-style-type" => {
+            s.marker = match v {
+                "none" => Marker::None,
+                "disc" => Marker::Disc,
+                "decimal" => Marker::Decimal,
+                _ => return false,
+            }
+        }
         "border-style" => {
             s.box_model.stroke_enabled = match v {
                 "solid" => true,
@@ -465,7 +482,7 @@ impl Sheet {
                     }
                 } else if !head.starts_with('@') {
                     let ds = decls(body);
-                    for s in head.split(',').take(64) {
+                    for s in Parts::new(head, b',').take(64) {
                         if let Some(selector) = Selector::parse(s) {
                             out.push(Rule {
                                 selector,
@@ -524,6 +541,7 @@ impl Sheet {
             align: parent.align,
             dir: parent.dir,
             whitespace: parent.whitespace,
+            marker: parent.marker,
             underline: parent.underline,
             ..Default::default()
         };
@@ -543,6 +561,8 @@ impl Sheet {
         }
         match n.tag() {
             "th" | "caption" => s.align = Align::Center,
+            "ul" => s.marker = Marker::Disc,
+            "ol" => s.marker = Marker::Decimal,
             "h1" => {
                 s.font = 36;
                 s.box_model.margin = [Margin::Length(Length::Px(8000)); 4]

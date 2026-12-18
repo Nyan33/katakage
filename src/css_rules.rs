@@ -87,11 +87,36 @@ impl<'a> Iterator for Rules<'a> {
         }
     }
 }
+pub(crate) struct Parts<'a> {
+    rest: Option<&'a str>,
+    sep: u8,
+}
+impl<'a> Parts<'a> {
+    pub(crate) fn new(source: &'a str, sep: u8) -> Self {
+        Self {
+            rest: Some(source),
+            sep,
+        }
+    }
+}
+impl<'a> Iterator for Parts<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        let s = self.rest.take()?;
+        if let Some((i, _)) = boundary(s, &[self.sep], false) {
+            self.rest = Some(&s[i + 1..]);
+            Some(&s[..i])
+        } else {
+            Some(s)
+        }
+    }
+}
 fn boundary(s: &str, delimiters: &[u8], block: bool) -> Option<(usize, u8)> {
     let mut in_quote = None;
     let mut escape = false;
     let mut curled = 0u32;
     let mut paren = 0u32;
+    let mut bracket = 0u32;
     for (i, c) in s.bytes().enumerate() {
         if escape {
             escape = false;
@@ -117,7 +142,13 @@ fn boundary(s: &str, delimiters: &[u8], block: bool) -> Option<(usize, u8)> {
         if c == b')' {
             paren = paren.saturating_sub(1)
         }
-        if paren != 0 {
+        if c == b'[' {
+            bracket += 1;
+        }
+        if c == b']' {
+            bracket = bracket.saturating_sub(1);
+        }
+        if paren != 0 || bracket != 0 {
             continue;
         }
         if curled == 0 && delimiters.contains(&c) {

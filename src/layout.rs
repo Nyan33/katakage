@@ -6,7 +6,7 @@ use crate::{
     flex::{self, Request},
 };
 use crate::{
-    css::{Align, Color, Display, Sheet, Style, WhiteSpace},
+    css::{Align, Color, Display, Marker, Sheet, Style, WhiteSpace},
     dom::{Document, Id, Kind},
     font,
     resource::Image,
@@ -417,6 +417,8 @@ impl Builder<'_> {
                 self.flex_children(id, &s, href, &mut b);
             } else if s.display == Display::Table {
                 self.table_children(id, &s, href, &mut b);
+            } else if matches!(n.tag(), "ul" | "ol") {
+                self.list_children(id, &s, href, &mut b);
             } else {
                 for &child in &n.children {
                     self.node(child, &s, href, &mut b);
@@ -439,6 +441,90 @@ impl Builder<'_> {
             for &child in &n.children {
                 self.node(child, &s, href, f)
             }
+        }
+    }
+    fn list_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+        let n = &self.d.nodes[id];
+        let reverse = n.attr("reversed").is_some();
+        let stride = if reverse { -1i64 } else { 1 };
+        let count = n
+            .children
+            .iter()
+            .filter(|&&c| self.d.nodes[c].tag() == "li")
+            .count() as i64;
+        let mut next = n
+            .attr("start")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(if reverse { count } else { 1 })
+            .clamp(-999_999, 999_999);
+        for &c in &n.children {
+            let item = &self.d.nodes[c];
+            if item.tag() != "li" {
+                if !matches!(&item.kind,Kind::Text(s) if s.trim().is_empty()) {
+                    self.node(c, style, link, flow);
+                }
+                continue;
+            }
+            if let Some(value) = item.attr("value").and_then(|v| v.parse::<i64>().ok()) {
+                next = value.clamp(-999_999, 999_999)
+            }
+            let computed = self.sheet.style(self.d, c, style);
+            if computed.display == Display::None {
+                continue;
+            }
+            let marker = match computed.marker {
+                Marker::None => String::new(),
+                Marker::Disc => "•".to_string(),
+                Marker::Decimal => format!("{next}."),
+            };
+            next = (next + stride).clamp(-999_999, 999_999);
+            let mark_w = font::measure(&marker, computed.font);
+            let inset = if marker.is_empty() {
+                0
+            } else {
+                (mark_w + computed.font)
+                    .max(computed.font * 2)
+                    .min(flow.width - 1)
+            };
+            let rtl = computed.dir == Direction::Rtl;
+            let x = if rtl { flow.left } else { flow.left + inset };
+            let mut item_flow = Flow::new(x, flow.y, flow.width - inset);
+            item_flow.align = computed.align;
+            item_flow.dir = computed.dir;
+            let first = self.sc.ops.len();
+            self.node(c, style, link, &mut item_flow);
+            item_flow.flush(&mut self.sc);
+            if !marker.is_empty() {
+                let baseline = self.sc.ops[first..]
+                    .iter()
+                    .find_map(|op| {
+                        if let Op::Text { baseline, .. } = op {
+                            Some(*baseline)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(flow.y + computed.font);
+                let x = if rtl {
+                    flow.left + flow.width - inset + computed.font / 2
+                } else {
+                    (flow.left + inset - mark_w - computed.font / 2).max(flow.left)
+                };
+                let rect = Rect {
+                    x,
+                    y: baseline - computed.font,
+                    w: mark_w,
+                    h: computed.font,
+                };
+                self.sc.ops.push(Op::Text {
+                    rect,
+                    baseline,
+                    text: marker,
+                    style: computed,
+                });
+                item_flow.y = item_flow.y.max(baseline + style.font / 3);
+            }
+            flow.y = item_flow.y;
         }
     }
     fn table_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
