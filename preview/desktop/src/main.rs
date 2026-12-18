@@ -5,6 +5,7 @@ mod findbar;
 mod frame;
 mod model;
 mod newtab;
+mod pagefocus;
 mod profile;
 mod smoke;
 mod wallpaper;
@@ -35,6 +36,8 @@ struct App {
     view: Option<View>,
     scene: Option<Scene>,
     size: (i32, i32),
+    page_focus: pagefocus::PageFocus,
+    icons: std::collections::VecDeque<(PathBuf, slint::Image)>,
     tab_context: Option<model::Id>,
     find: findbar::FindBar,
     panel: String,
@@ -59,12 +62,14 @@ impl App {
         if open_initial {
             view = browser.open_place(Place::Document(seed.file_name().unwrap().into()))?;
         }
-        Ok(Self {
+        let mut me = Self {
             ui: ui.as_weak(),
             browser,
             view,
             scene: None,
             size: (0, 0),
+            page_focus: Default::default(),
+            icons: Default::default(),
             tab_context: None,
             find: Default::default(),
             panel: String::new(),
@@ -78,7 +83,9 @@ impl App {
             other_sessions: Vec::new(),
             art: newtab::ArtState::new(),
             request: 0,
-        })
+        };
+        me.cache_current_icon();
+        Ok(me)
     }
     fn bind_profile(&mut self, p: Profile, explicit: bool) {
         match p.read() {
@@ -132,6 +139,7 @@ impl App {
             }
         }
         self.profile = Some(p);
+        self.cache_current_icon();
     }
     fn save(&mut self) {
         let Some(p) = self.profile.as_ref() else {
@@ -157,9 +165,35 @@ impl App {
             self.notice = format!("Could not save this local profile: {e}");
         }
     }
+    fn cache_current_icon(&mut self) {
+        let Some(key) = self.browser.active().place().path().map(Path::to_owned) else {
+            return;
+        };
+        self.icons.retain(|(k, _)| k != &key);
+        let Some(icon) = self.view.as_ref().and_then(|v| v.page.icon()) else {
+            return;
+        };
+        let side = icon.side();
+        let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side);
+        buf.make_mut_bytes().copy_from_slice(icon.rgba());
+        self.icons.push_front((key, slint::Image::from_rgba8(buf)));
+        self.icons.truncate(128);
+    }
+    fn image_for(&self, p: &Place) -> slint::Image {
+        p.path()
+            .and_then(|key| {
+                self.icons
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, i)| i.clone())
+            })
+            .unwrap_or_default()
+    }
     fn reset_view(&mut self, v: Option<View>) {
         self.find = Default::default();
+        self.page_focus = Default::default();
         self.view = v;
+        self.cache_current_icon();
         self.scene = None;
         self.size = (0, 0);
         self.panel.clear();
@@ -220,6 +254,7 @@ impl App {
                         id: p.id as i32,
                         title: p.title.clone().into(),
                         active: p.id == t.id,
+                        icon: self.image_for(p.place()),
                         is_new: p.place() == &Place::New,
                         pinned: p.pinned,
                         below_divider: gap && i >= pinned,
@@ -243,6 +278,7 @@ impl App {
                         id: i as i32,
                         title: n.as_str().into(),
                         short_name: docbadge::short(n).into(),
+                        icon: self.image_for(p),
                         letter: icon.letter.into(),
                         paper: icon.paper,
                         ink: icon.ink,
@@ -326,9 +362,34 @@ impl App {
         self.browser.active_mut().set_scroll(off);
         let mut out = Surface::render(s, h, off);
         self.find.decorate(&mut out, s.height, off);
+        self.page_focus.ring(s, &mut out, off);
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
         buffer.make_mut_bytes().copy_from_slice(&out.bytes);
         u.set_page_image(slint::Image::from_rgb8(buffer));
+    }
+    fn focus_step(&mut self, back: bool) -> bool {
+        let Some(scene) = self.scene.as_ref() else {
+            return false;
+        };
+        let captured = self.page_focus.step(scene, back);
+        let new = self
+            .page_focus
+            .reveal(scene, self.browser.active().scroll, self.size.1);
+        self.browser.active_mut().set_scroll(new);
+        self.paint(true);
+        captured
+    }
+    fn follow_focus(&mut self) -> bool {
+        let Some(href) = self
+            .scene
+            .as_ref()
+            .and_then(|s| self.page_focus.target(s))
+            .map(|l| l.href.clone())
+        else {
+            return false;
+        };
+        self.nav(&href, true);
+        true
     }
     fn sync_find(&self) {
         let Some(u) = self.ui.upgrade() else { return };
@@ -362,7 +423,8 @@ impl App {
             Ok(v) => {
                 self.reset_view(v);
                 self.save();
-                self.sync_views(true)
+                self.sync_views(true);
+                self.restore_content_focus();
             }
             Err(e) => {
                 self.notice = e;
@@ -564,7 +626,7 @@ impl App {
             self.save();
         }
         self.sync_views(sync_addr);
-        if act == "dismiss" {
+        if act == "dismiss" || (sync_addr && !focus) {
             self.restore_content_focus();
         }
         if focus {
@@ -596,6 +658,10 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
     let s = a.clone();
     u.on_tab_context(move |id, y| s.borrow_mut().open_tab_context(id as u64, y));
+    let s = a.clone();
+    u.on_focus_step(move |back| s.borrow_mut().focus_step(back));
+    let s = a.clone();
+    u.on_follow_focus(move || s.borrow_mut().follow_focus());
     let s = a.clone();
     u.on_select_tab(move |id| s.borrow_mut().handle(&format!("tab:{id}")));
     let s = a.clone();

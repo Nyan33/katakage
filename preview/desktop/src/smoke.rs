@@ -343,7 +343,7 @@ pub fn visual(out: &Path) -> Result<(), String> {
             "index.html",
             "study.html",
             "workbench/index.html",
-            "workbench/cards.html",
+            "workbench/gallery.html",
         ]
         .into_iter()
         .enumerate()
@@ -351,7 +351,8 @@ pub fn visual(out: &Path) -> Result<(), String> {
             if i > 0 {
                 a.browser.new_tab(0)?;
             }
-            a.browser.go(page, false)?;
+            let v = a.browser.go(page, false)?;
+            a.reset_view(v);
             a.browser.bookmark();
             if i < 2 {
                 let id = a.browser.active().id;
@@ -457,7 +458,12 @@ pub fn document(out: &Path) -> Result<(), String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = tmp.path().join("notes.html");
     let other = tmp.path().join("second.html");
-    fs::write(&seed, "<html><title>Workshop notebook</title><body style='background:#ece8e2;color:#29272b'><main><h1>Stone bench</h1><p>First line of the notebook.</p><p style='margin-top:1100px'>The stone bench is cold.</p></main></body></html>").map_err(|e|e.to_string())?;
+    fs::write(
+        tmp.path().join("notebook.svg"),
+        include_bytes!("../../../fixtures/workbench/bench-icon.svg"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(&seed, "<html><head><title>Workshop notebook</title><link rel='icon' href='notebook.svg'></head><body style='background:#ece8e2;color:#29272b'><main><h1>Stone bench</h1><p>First line of the notebook.</p><div style='width:134px'><a href='second.html'>A long link that wraps over several lines</a></div><p><a href='second.html'>Second route to the same file</a></p><p style='margin-top:1100px'>The stone bench is cold.</p></main></body></html>").map_err(|e|e.to_string())?;
     fs::write(
         &other,
         "<title>Second note</title><h1>Second note</h1><p>No search matches in this file.</p>",
@@ -474,6 +480,62 @@ pub fn document(out: &Path) -> Result<(), String> {
     app.borrow_mut().sync_views(true);
     scene(&off, &u, &app, out, "01-notebook.png")?;
     let original = app.borrow().browser.active().id;
+    expect(
+        u.get_tabs()
+            .row_data(0)
+            .is_some_and(|t| t.icon.size().width == 48),
+        "explicit local page icon did not reach sidebar",
+    )?;
+    chord(&u, Key::Control, "d");
+    expect(
+        u.get_favorites()
+            .row_data(0)
+            .is_some_and(|t| t.icon.size().width == 48),
+        "bookmark did not reuse page's actual icon",
+    )?;
+    click(&u, 450., 325.);
+    key(&u, Key::Tab.into());
+    let first = app
+        .borrow()
+        .page_focus
+        .id
+        .ok_or("Tab did not enter first document anchor")?;
+    key(&u, Key::Tab.into());
+    let second_link = app
+        .borrow()
+        .page_focus
+        .id
+        .ok_or("Tab did not reach second document anchor")?;
+    expect(
+        first != second_link,
+        "identical destinations merged two genuine anchors",
+    )?;
+    chord(&u, Key::Shift, slint::SharedString::from(Key::Tab).as_str());
+    expect(
+        app.borrow().page_focus.id == Some(first),
+        "Shift+Tab did not return to first anchor",
+    )?;
+    scene(&off, &u, &app, out, "06-keyboard-link.png")?;
+    key(&u, Key::Return.into());
+    expect(
+        u.get_window_title().contains("Second note"),
+        "keyboard Enter did not navigate through own engine",
+    )?;
+    expect(
+        u.get_tabs()
+            .row_data(0)
+            .is_some_and(|t| t.icon.size().width == 0),
+        "page without an explicit icon reused the previous page's icon",
+    )?;
+    chord(
+        &u,
+        Key::Alt,
+        slint::SharedString::from(Key::LeftArrow).as_str(),
+    );
+    expect(
+        u.get_window_title().contains("Workshop notebook"),
+        "back shortcut did not restore original document",
+    )?;
     chord(&u, Key::Control, "f");
     for c in "stone bench".chars() {
         key(&u, c.to_string().into());

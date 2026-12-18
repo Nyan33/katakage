@@ -3,16 +3,17 @@ import "../assets/fonts/Inter-Bold.ttf";
 import { AboutSlint } from "std-widgets.slint";
 import { SettingsCard, FaceTile } from "settings.slint";
 export { FaceTile } from "settings.slint";
-export struct TabItem { id: int, title: string, active: bool, is-new: bool, pinned:bool, starts-group:bool, below-divider:bool, letter:string, paper:color, ink:color }
+export struct TabItem { id: int, title: string, active: bool, is-new: bool, pinned:bool, starts-group:bool, below-divider:bool, letter:string, paper:color, ink:color, icon:image }
 export struct MenuItemData { action: string, title: string, chosen: bool }
-export struct Favorite { id:int, title:string, short-name:string, letter:string, paper:color, ink:color }
+export struct Favorite { id:int, title:string, short-name:string, letter:string, paper:color, ink:color, icon:image }
 
 component DocumentMark inherits Rectangle {
-    in property <string> letter;
+    in property <string> letter; in property <image> glyph;
     in property <color> ink;
     in property <color> paper;
-    background:root.paper;border-radius:4px;
-    Text{width:parent.width;height:parent.height;text:root.letter;color:root.ink;font-weight:600;
+    background:root.glyph.width>0 ? transparent : root.paper;border-radius:4px;
+    if root.glyph.width>0 : Image{width:parent.width;height:parent.height;source:root.glyph;image-fit:contain;}
+    if root.glyph.width==0 : Text{width:parent.width;height:parent.height;text:root.letter;color:root.ink;font-weight:600;
          vertical-alignment:center;horizontal-alignment:center;font-size:min(18px,root.height*0.68);}
 }
 component IconButton inherits Rectangle {
@@ -67,7 +68,7 @@ export component ShellWindow inherits Window {
     icon: @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
     in property <bool> finding; in property <bool> has-hits;
     in property <string> find-contents; in property <string> find-count;
-    callback find-text(string);
+    callback find-text(string);callback focus-step(bool)->bool;callback follow-focus()->bool;
     public function focus-find(){ find-input.select-text(); }
     public function focus-page(){ doc-input.focus(); }
     in property <string> window-title: "Katakage";
@@ -158,7 +159,7 @@ export component ShellWindow inherits Window {
                 accessible-role: button; accessible-label: item.title; accessible-action-default => {root.select-tab(item.id);}
                 if item.starts-group : Rectangle{x:3px;y:-7px;width:parent.width - 6px;height:1px;background:#484447;}
                 if item.is-new : Image {x:root.compact ? 8px : 10px;y:8px;width:20px;height:20px;source:@image-url("../../../assets/branding/flat/katakage-mark-ivory.svg");colorize:item.active ? #f1e8ed : #c8c4c6;}
-                if !item.is-new : DocumentMark {x:root.compact ? 9px : 11px;y:9px;width:18px;height:18px;letter:item.letter;ink:item.ink;paper:item.paper;}
+                if !item.is-new : DocumentMark {x:root.compact ? 9px : 11px;y:9px;width:18px;height:18px;letter:item.letter;ink:item.ink;paper:item.paper;glyph:item.icon;}
                 if !root.compact : Text { x:37px; width:parent.width - 71px; height:parent.height; vertical-alignment:center; text:item.title; color:#f0eeef; font-size:13px; overflow:elide; }
                 tab-hit := TouchArea { mouse-cursor:pointer; clicked=>{root.select-tab(item.id);}
                     pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.tab-context(item.id,(tab-scroll.y+tab-scroll.viewport-y+parent.y+self.mouse-y)/1px);}}
@@ -188,7 +189,7 @@ export component ShellWindow inherits Window {
                     for fav[j] in root.favorites : Rectangle{width:min(76px,(page-inner.width - 16px)/max(1,root.favorites.length));height:68px;
                         Rectangle{x:(parent.width - self.width)/2;y:0px;width:41px;height:41px;border-radius:7px;background:fav-hit.has-hover ? #494448 : #332f33;
                             accessible-role:button;accessible-label:"Open bookmark "+fav.title;accessible-action-default=>{root.choose-favorite(fav.id);}
-                            DocumentMark{x:9px;y:9px;width:23px;height:23px;letter:fav.letter;ink:fav.ink;paper:fav.paper;}
+                            DocumentMark{x:9px;y:9px;width:23px;height:23px;letter:fav.letter;ink:fav.ink;paper:fav.paper;glyph:fav.icon;}
                             fav-key:=FocusScope{key-pressed(e)=>{if e.text==Key.Return || e.text==" " {root.choose-favorite(fav.id);return accept;}return reject;}}
                             border-width:fav-key.has-focus ? 1px : 0px;border-color:#e77b9b;
                             fav-hit:=TouchArea{mouse-cursor:pointer;clicked=>{fav-key.focus();root.choose-favorite(fav.id);}}
@@ -201,7 +202,19 @@ export component ShellWindow inherits Window {
                     IconButton{x:1px;y:1px;glyph:@image-url("icons/settings.svg");label:"New tab settings";activated=>{root.action("settings");}}
                 }
                 if !root.is-new && !root.missing-file : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
-                doc-input := FocusScope {enabled: !root.is-new && !root.missing-file; key-pressed(ev)=>{root.shortcut(ev)}}
+                doc-input := FocusScope {enabled: !root.is-new && !root.missing-file;
+                  key-pressed(ev)=>{
+                    if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+                        if ev.text==Key.Tab {if root.focus-step(ev.modifiers.shift){return accept;} return reject;}
+                        if ev.text==Key.Return && root.follow-focus(){return accept;}
+                        if ev.text==Key.PageDown || (ev.text==" " && !ev.modifiers.shift) {root.scroll-document(-root.viewport-height*0.9);return accept;}
+                        if ev.text==Key.PageUp || (ev.text==" " && ev.modifiers.shift) {root.scroll-document(root.viewport-height*0.9);return accept;}
+                        if ev.text==Key.DownArrow {root.scroll-document(-42);return accept;}
+                        if ev.text==Key.UpArrow {root.scroll-document(42);return accept;}
+                    }
+                    return root.shortcut(ev);
+                  }
+                }
                 if !root.is-new && !root.missing-file : TouchArea { clicked=>{doc-input.focus();root.click-document(self.mouse-x/1px,self.mouse-y/1px);}scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
                 Rectangle {
                     visible:root.finding && !root.is-new && !root.missing-file;
