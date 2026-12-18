@@ -38,3 +38,5 @@ mod color;
 
 mod semantics;
 pub use semantics::Heading;
+
+pub mod controls;

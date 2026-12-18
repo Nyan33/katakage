@@ -1,6 +1,7 @@
 //! Roles and names derived from the same local document that was laid out.
 //! This is an engine projection, not an OS screen-reader adapter.
 use crate::{
+    controls,
     dom::{Document, Id, Node},
     layout::{Op, Rect, Scene},
     text_selection::Join,
@@ -19,6 +20,7 @@ struct Ancestry {
     hidden: bool,
     heading: Option<Id>,
     link: Option<Id>,
+    label: Option<Id>,
 }
 #[derive(Default)]
 struct Label {
@@ -89,7 +91,7 @@ fn plain(t: &str) -> String {
         .take(256)
         .collect()
 }
-pub(crate) fn build(doc: &Document, sc: &mut Scene) {
+pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
     let mut ancestry = Vec::<Ancestry>::with_capacity(doc.nodes.len());
     for (id, n) in doc.nodes.iter().enumerate() {
         let mut a = n
@@ -108,10 +110,12 @@ pub(crate) fn build(doc: &Document, sc: &mut Scene) {
         if !a.hidden && n.tag() == "a" && n.attr("href").is_some() {
             a.link = Some(id);
         }
+        a.label = choices.labels.get(&id).copied().or(a.label);
         ancestry.push(a)
     }
     let mut headings = BTreeMap::<Id, Label>::new();
     let mut links = HashMap::<Id, Label>::new();
+    let mut choice_labels = HashMap::<Id, Label>::new();
     let mut text = sc.text_fragments.iter().peekable();
     let mut image = sc.image_fragments.iter().peekable();
     while text.peek().is_some() || image.peek().is_some() {
@@ -132,6 +136,15 @@ pub(crate) fn build(doc: &Document, sc: &mut Scene) {
             (f.owner, *rect, text.as_str(), f.join != Join::Tight)
         };
         let a = ancestry[id];
+        if let Some(c) = a.label {
+            if !a.hidden {
+                choice_labels
+                    .entry(c)
+                    .or_default()
+                    .push(word, separator, rect, take_img);
+            }
+            sc.choice_aliases.push((rect, c));
+        }
         if a.hidden {
             continue;
         }
@@ -169,6 +182,22 @@ pub(crate) fn build(doc: &Document, sc: &mut Scene) {
             })
         })
         .collect();
+    for c in &mut sc.choices {
+        if ancestry[c.key.node].hidden {
+            continue;
+        }
+        let n = &doc.nodes[c.key.node];
+        let fallback = choice_labels
+            .get(&c.key.node)
+            .map(|l| l.value.as_str())
+            .unwrap_or("");
+        let name = plain(
+            n.attr("aria-label")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback),
+        );
+        c.label = (!name.is_empty()).then_some(name);
+    }
     let names = sc
         .keyboard_links()
         .iter()

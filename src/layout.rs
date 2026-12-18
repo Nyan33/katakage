@@ -1,5 +1,6 @@
 use crate::assets_cache::Assets;
 use crate::bidi::{self, Direction};
+use crate::controls::{self, ChoiceControl, ChoiceKey, ChoiceKind};
 use crate::grid::Tracks as GridTracks;
 use crate::paint_bands::PaintBands;
 use crate::table::Tracks;
@@ -81,6 +82,18 @@ pub struct FocusAction<'a> {
     pub rects: &'a [Rect],
     pub action: PageAction<'a>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interaction<'a> {
+    Link(&'a str),
+    Disclosure(DisclosureKey),
+    Choice(ChoiceKey),
+}
+#[derive(Clone, Copy, Debug)]
+pub struct KeyboardItem<'a> {
+    pub id: Id,
+    pub rects: &'a [Rect],
+    pub interaction: Interaction<'a>,
+}
 #[derive(Debug)]
 pub struct Scene {
     pub canvas: Option<Color>,
@@ -91,6 +104,8 @@ pub struct Scene {
     pub(crate) text_fragments: Vec<Fragment>,
     pub(crate) image_fragments: Vec<(usize, usize, Rect)>,
     pub(crate) headings: Vec<crate::Heading>,
+    pub(crate) choices: Vec<ChoiceControl>,
+    pub(crate) choice_aliases: Vec<(Rect, Id)>,
     pub(crate) text_epoch: u64,
     pub(crate) search_index: OnceCell<crate::find::Index>,
     pub links: Vec<(Rect, String)>,
@@ -101,6 +116,59 @@ pub struct Scene {
     pub warnings: Vec<String>,
 }
 impl Scene {
+    pub fn choices(&self) -> &[ChoiceControl] {
+        &self.choices
+    }
+    /// Link targets retain priority over a surrounding form label.
+    pub fn interactive_at(&self, x: i32, y: i32) -> Option<Interaction<'_>> {
+        if let Some(href) = self.hit(x, y) {
+            return Some(Interaction::Link(href));
+        }
+        if let Some(c) = self.choices.iter().rev().find(|c| c.rect.contains(x, y)) {
+            return Some(Interaction::Choice(c.key));
+        }
+        if let Some((_, id)) = self
+            .choice_aliases
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(x, y))
+        {
+            if let Some(c) = self.choices.iter().find(|c| c.key.node == *id) {
+                return Some(Interaction::Choice(c.key));
+            }
+        }
+        self.disclosures
+            .iter()
+            .rev()
+            .find(|d| d.rect.contains(x, y))
+            .map(|d| Interaction::Disclosure(d.key))
+    }
+    pub fn keyboard_items(&self) -> Vec<KeyboardItem<'_>> {
+        let mut v = self
+            .keyboard_actions()
+            .into_iter()
+            .map(|t| KeyboardItem {
+                id: t.id,
+                rects: t.rects,
+                interaction: match t.action {
+                    PageAction::Link(s) => Interaction::Link(s),
+                    PageAction::Disclosure(d) => Interaction::Disclosure(d),
+                },
+            })
+            .chain(
+                self.choices
+                    .iter()
+                    .filter(|c| !c.disabled)
+                    .map(|c| KeyboardItem {
+                        id: c.key.node,
+                        rects: std::slice::from_ref(&c.rect),
+                        interaction: Interaction::Choice(c.key),
+                    }),
+            )
+            .collect::<Vec<_>>();
+        v.sort_by_key(|t| t.id);
+        v
+    }
     /// Visible semantic heading metadata in document order, not a platform accessibility tree.
     pub fn outline(&self) -> &[crate::Heading] {
         &self.headings
@@ -198,6 +266,7 @@ impl Scene {
 enum Item {
     Word(String, Style, Id),
     Image(Rc<Image>, i32, i32, Id),
+    Choice(ChoiceControl, i32, Style),
 }
 struct Flow {
     left: i32,
@@ -290,6 +359,81 @@ impl Flow {
                     sc.image_fragments.push((sc.ops.len(), owner, r));
                     (Op::Image(r, im), r)
                 }
+                Item::Choice(mut control, size, style) => {
+                    let r = Rect {
+                        x,
+                        y: self.y + self.ascent - size,
+                        w: size,
+                        h: size,
+                    };
+                    control.rect = r;
+                    let radio = control.kind == ChoiceKind::Radio;
+                    let (fill, stroke) = if control.checked {
+                        (Color(137, 44, 84), Color(111, 39, 72))
+                    } else {
+                        (Color(249, 246, 245), Color(109, 92, 103))
+                    };
+                    let alpha = if control.disabled { 115 } else { 255 };
+                    let frame = Op::Frame {
+                        rect: r,
+                        fill: Some(fill),
+                        fill_alpha: alpha,
+                        stroke: Some(stroke),
+                        stroke_alpha: alpha,
+                        thickness: 1,
+                        radius: if radio { size / 2 } else { (size / 5).max(1) },
+                    };
+                    let checked = control.checked;
+                    sc.choices.push(control);
+                    if !checked || size < 8 {
+                        (frame, r)
+                    } else {
+                        sc.ops.push(frame);
+                        if radio {
+                            let dot = size / 2;
+                            let mark = Rect {
+                                x: r.x + (size - dot) / 2,
+                                y: r.y + (size - dot) / 2,
+                                w: dot,
+                                h: dot,
+                            };
+                            (
+                                Op::Frame {
+                                    rect: mark,
+                                    fill: Some(Color(255, 255, 255)),
+                                    fill_alpha: alpha,
+                                    stroke: None,
+                                    stroke_alpha: 0,
+                                    thickness: 0,
+                                    radius: dot / 2,
+                                },
+                                r,
+                            )
+                        } else {
+                            let mut check = style.clone();
+                            check.font = size;
+                            check.color = Color(255, 255, 255);
+                            check.ink_alpha = alpha;
+                            let baseline = r.y + size - 2;
+                            let w = font::measure("✓", check.font);
+                            let mark = Rect {
+                                x: r.x + (size - w) / 2,
+                                y: r.y,
+                                w,
+                                h: size,
+                            };
+                            (
+                                Op::Text {
+                                    rect: mark,
+                                    baseline,
+                                    text: "✓".into(),
+                                    style: check,
+                                },
+                                r,
+                            )
+                        }
+                    }
+                }
             };
             sc.ops.push(op);
             if let Some((id, href)) = link {
@@ -331,6 +475,11 @@ impl Flow {
                     combining.push('\u{fffc}');
                     *w
                 }
+
+                Item::Choice(_, size, _) => {
+                    combining.push('\u{fffc}');
+                    *size
+                }
             };
             cells.push((Some(i), w));
             last = *x + w;
@@ -358,6 +507,7 @@ impl Flow {
                 )
             }
             Item::Image(_, w, h, _) => (*w, *h, 0, 4),
+            Item::Choice(_, size, _) => (*size, *size, 0, 4),
         };
         let join = if self.hard_break {
             Join::Line
@@ -464,6 +614,7 @@ struct Builder<'a> {
     assets: &'a Assets,
     page: u64,
     open: &'a HashMap<Id, bool>,
+    choices: &'a controls::Book,
     viewport_height: Option<i32>,
     overflow_bottom: i32,
 }
@@ -522,6 +673,28 @@ impl Builder<'_> {
                 f.flush(&mut self.sc)
             }
             f.hard_break = true;
+            return;
+        }
+        if let Some(c) = self.choices.get(id) {
+            let bounds = Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+            let info = ChoiceControl {
+                key: ChoiceKey {
+                    page: self.page,
+                    node: id,
+                },
+                kind: c.kind,
+                checked: c.checked,
+                disabled: c.disabled,
+                rect: bounds,
+                label: None,
+            };
+            let size = s.font.clamp(13, 23).min(f.width).max(1);
+            f.add(Item::Choice(info, size, s), None, &mut self.sc);
             return;
         }
         if n.tag() == "img" {
@@ -1078,12 +1251,28 @@ impl Builder<'_> {
 }
 pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
     let assets = Assets::new(root, page);
-    layout_cached(d, width, None, &assets, 0, &HashMap::new())
+    layout_cached(
+        d,
+        width,
+        None,
+        &assets,
+        0,
+        &HashMap::new(),
+        &controls::Book::new(d),
+    )
 }
 /// Layout with the CSS viewport height known, independent of physical DPI.
 pub fn layout_viewport(d: &Document, width: i32, height: i32, root: &Path, page: &Path) -> Scene {
     let assets = Assets::new(root, page);
-    layout_cached(d, width, Some(height), &assets, 0, &HashMap::new())
+    layout_cached(
+        d,
+        width,
+        Some(height),
+        &assets,
+        0,
+        &HashMap::new(),
+        &controls::Book::new(d),
+    )
 }
 pub(crate) fn layout_cached(
     d: &Document,
@@ -1092,6 +1281,7 @@ pub(crate) fn layout_cached(
     assets: &Assets,
     page: u64,
     open: &HashMap<Id, bool>,
+    choices: &controls::Book,
 ) -> Scene {
     let width = width.clamp(1, 4096);
     let height = height.map(|h| h.clamp(1, 4096));
@@ -1108,6 +1298,8 @@ pub(crate) fn layout_cached(
             text_fragments: vec![],
             image_fragments: vec![],
             headings: vec![],
+            choices: vec![],
+            choice_aliases: vec![],
             text_epoch: text_selection::epoch(),
             search_index: OnceCell::new(),
             links: vec![],
@@ -1120,6 +1312,7 @@ pub(crate) fn layout_cached(
         assets,
         page,
         open,
+        choices,
         viewport_height: height,
         overflow_bottom: 0,
     };
@@ -1127,7 +1320,7 @@ pub(crate) fn layout_cached(
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y.max(b.overflow_bottom);
-    crate::semantics::build(d, &mut b.sc);
+    crate::semantics::build(d, choices, &mut b.sc);
     b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
     b.sc

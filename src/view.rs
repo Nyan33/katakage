@@ -1,6 +1,7 @@
 //! The bounded local document session. This is not a web origin, sandbox or account container.
 use crate::{
     assets_cache::Assets,
+    controls::{self, ChoiceKey},
     dom::Document,
     layout::{layout_cached, DisclosureKey, Scene},
     resource::{self, Location},
@@ -22,12 +23,22 @@ pub struct DisclosureState {
     source_fingerprint: (usize, u64),
     overrides: HashMap<usize, bool>,
 }
+/// Checkbox/radio presentation choices for returning to one unchanged local
+/// document in the same tab. No text inputs and never a disk profile.
+#[derive(Clone)]
+pub struct ChoiceState {
+    root: PathBuf,
+    path: PathBuf,
+    source_fingerprint: (usize, u64),
+    changes: Vec<(usize, bool)>,
+}
 pub struct Page {
     pub path: PathBuf,
     pub title: String,
     icon: Option<PageIcon>,
     instance: u64,
     disclosures: HashMap<usize, bool>,
+    choices: controls::Book,
     source_fingerprint: (usize, u64),
     document: Document,
     assets: Assets,
@@ -65,12 +76,14 @@ impl Page {
             });
         let icon = page_icon::load(root, &path, &doc);
         let assets = Assets::new(root, &path);
+        let choices = controls::Book::new(&doc);
         Ok(Self {
             path,
             title,
             icon,
             instance: crate::text_selection::epoch(),
             disclosures: HashMap::new(),
+            choices,
             source_fingerprint,
             document: doc,
             assets,
@@ -132,6 +145,7 @@ impl View {
             &self.page.assets,
             self.page.instance,
             &self.page.disclosures,
+            &self.page.choices,
         )
     }
     /// Store only modified disclosure choices. Bind this to the current tab in the shell.
@@ -154,6 +168,31 @@ impl View {
         }
         self.page.disclosures.clone_from(&snapshot.overrides);
         true
+    }
+    pub fn snapshot_choices(&self) -> Option<ChoiceState> {
+        let changes = self.page.choices.changes();
+        if changes.is_empty() {
+            return None;
+        }
+        Some(ChoiceState {
+            root: self.root.clone(),
+            path: self.page.path.clone(),
+            source_fingerprint: self.page.source_fingerprint,
+            changes,
+        })
+    }
+    pub fn restore_choices(&mut self, state: &ChoiceState) -> bool {
+        state.root == self.root
+            && state.path == self.page.path
+            && state.source_fingerprint == self.page.source_fingerprint
+            && self.page.choices.restore(&state.changes)
+    }
+    /// Edit a single, in-memory checkbox/radio choice. No form is submitted.
+    pub fn toggle_choice(&mut self, key: ChoiceKey) -> Result<bool, String> {
+        if key.page != self.page.instance {
+            return Err("Control belongs to another page instance".into());
+        }
+        self.page.choices.toggle(key.node)
     }
     /// Toggle a disclosure in this one local page. No script, navigation or I/O.
     pub fn toggle_disclosure(&mut self, key: DisclosureKey) -> Result<bool, String> {

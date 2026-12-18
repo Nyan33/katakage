@@ -1,5 +1,5 @@
 //! A framebuffer viewer for the engine, not the finished browser chrome.
-use katakage::{layout::PageAction, paint::Surface, view::View};
+use katakage::{layout::Interaction, paint::Surface, view::View};
 use minifb::{CursorStyle, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use std::path::PathBuf;
 fn run() -> Result<(), String> {
@@ -57,7 +57,7 @@ fn run() -> Result<(), String> {
         redraw |= scroll != was;
         let hover = window
             .get_mouse_pos(MouseMode::Discard)
-            .and_then(|(x, y)| sc.action_at(x as i32, y as i32 + scroll));
+            .and_then(|(x, y)| sc.interactive_at(x as i32, y as i32 + scroll));
         window.set_cursor_style(if hover.is_some() {
             CursorStyle::OpenHand
         } else {
@@ -65,7 +65,7 @@ fn run() -> Result<(), String> {
         });
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let left = window.get_mouse_down(MouseButton::Left);
-        let links = sc.keyboard_actions();
+        let links = sc.keyboard_items();
         if !links.is_empty() && window.is_key_pressed(Key::Tab, KeyRepeat::No) {
             let reverse = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
             let current = selected.and_then(|id| links.iter().position(|link| link.id == id));
@@ -85,17 +85,20 @@ fn run() -> Result<(), String> {
         }
         let selected_link = selected.and_then(|id| links.iter().find(|link| link.id == id));
         let key_link = if window.is_key_pressed(Key::Enter, KeyRepeat::No) {
-            selected_link.map(|link| link.action)
+            selected_link.map(|link| link.interaction)
         } else {
             None
         };
         let clicked = if left && !previous_left { hover } else { None };
         previous_left = left;
         let input = clicked.or(key_link);
-        let action = if let Some(PageAction::Disclosure(d)) = input {
+        let action = if let Some(Interaction::Disclosure(d)) = input {
             reflow = view.toggle_disclosure(d).is_ok();
             None
-        } else if let Some(PageAction::Link(link)) = input {
+        } else if let Some(Interaction::Choice(key)) = input {
+            reflow = view.toggle_choice(key).is_ok();
+            None
+        } else if let Some(Interaction::Link(link)) = input {
             Some(view.follow(link).map(|_| true))
         } else if window.is_key_pressed(Key::Backspace, KeyRepeat::No)
             || (alt && window.is_key_pressed(Key::Left, KeyRepeat::No))
