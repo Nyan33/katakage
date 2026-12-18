@@ -16,7 +16,7 @@ component IconButton inherits Rectangle {
     callback activated;
     width: 32px; height: 32px; border-radius: 6px;
     background: selected ? #342b30 : (area.has-hover && available ? #323132 : transparent);
-    border-width: key.has-focus ? 1px : 0px; border-color: #e77b9b;
+    border-width: key.has-focus && root.available ? 1px : 0px; border-color: #e77b9b;
     accessible-role: button; accessible-label: label; accessible-enabled: available;
     accessible-action-default => { if (root.available) { root.activated(); } }
     forward-focus: key;
@@ -57,6 +57,11 @@ export component ShellWindow inherits Window {
     title: root.window-title; preferred-width: 1080px; preferred-height: 720px; min-width: 350px; min-height: 320px;
     background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
     icon: @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
+    in property <bool> finding; in property <bool> has-hits;
+    in property <string> find-contents; in property <string> find-count;
+    callback find-text(string);
+    public function focus-find(){ find-input.select-text(); }
+    public function focus-page(){ doc-input.focus(); }
     in property <string> window-title: "Katakage";
     in property <[TabItem]> tabs;
     in property <[MenuItemData]> menu-items;
@@ -101,7 +106,10 @@ export component ShellWindow inherits Window {
     public function focus-address() { address-box.select-text(); }
     public function shortcut(ev: KeyEvent) -> EventResult {
         if ev.text == Key.Escape && root.panel != "" {root.action("dismiss"); return accept;}
+        if root.finding && ev.text==Key.Escape {root.action("find-close"); return accept;}
+        if root.finding && ev.text==Key.F3 {root.action(ev.modifiers.shift ? "find-prev" : "find-next");return accept;}
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
+            if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file {root.action("find-page");}return accept;}
             if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
             if ev.text == "t" || ev.text == "T" { root.action("new"); return accept; }
             if ev.text == "l" || ev.text == "L" {root.focus-address(); return accept;}
@@ -171,7 +179,23 @@ export component ShellWindow inherits Window {
                     IconButton{x:1px;y:1px;glyph:@image-url("icons/settings.svg");label:"New tab settings";activated=>{root.action("settings");}}
                 }
                 if !root.is-new && !root.missing-file : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
-                if !root.is-new && !root.missing-file : TouchArea { clicked=>{root.click-document(self.mouse-x/1px,self.mouse-y/1px);}scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
+                doc-input := FocusScope {enabled: !root.is-new && !root.missing-file; key-pressed(ev)=>{root.shortcut(ev)}}
+                if !root.is-new && !root.missing-file : TouchArea { clicked=>{doc-input.focus();root.click-document(self.mouse-x/1px,self.mouse-y/1px);}scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
+                Rectangle {
+                    visible:root.finding && !root.is-new && !root.missing-file;
+                    width:min(parent.width - 16px,400px);height:43px;x:parent.width - self.width - 8px;y:8px;
+                    border-radius:7px;border-width:1px;border-color:#5c545a;background:#29262a;
+                    TouchArea {}
+                    find-input:=Field{x:5px;y:5px;width:max(65px,parent.width - 179px);height:33px;hint:"Find in page";value:root.find-contents;
+                        modified(q)=>{root.find-text(q);}
+                        shortcuts(ev)=>{if ev.text==Key.Return && ev.modifiers.shift {root.action("find-prev");return accept;} return root.shortcut(ev);}
+                        submitted(q)=>{root.action("find-next");}
+                    }
+                    Text{x:find-input.x+find-input.width+3px;y:3px;width:78px;height:37px;text:root.find-count;horizontal-alignment:center;vertical-alignment:center;color:#ddd5da;font-size:12px;overflow:elide;}
+                    IconButton{x:parent.width - 95px;y:6px;glyph:@image-url("icons/back.svg");label:"Previous match";available:root.has-hits;activated=>{root.action("find-prev");}}
+                    IconButton{x:parent.width - 65px;y:6px;glyph:@image-url("icons/next.svg");label:"Next match";available:root.has-hits;activated=>{root.action("find-next");}}
+                    IconButton{x:parent.width - 35px;y:6px;glyph:@image-url("icons/close.svg");label:"Close find";activated=>{root.action("find-close");}}
+                }
                 if root.missing-file : Rectangle {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(parent.width - 30px,400px);height:140px;background:#1f1f22;
                     Text{x:0px;y:0px;width:parent.width;height:36px;color:#f2ecf0;font-size:21px;text:"Local file unavailable";horizontal-alignment:center;}
                     Text{x:0px;y:45px;width:parent.width;height:42px;color:#b9afb5;font-size:13px;text:"This tab still has its address, history and container.";wrap:word-wrap;horizontal-alignment:center;}

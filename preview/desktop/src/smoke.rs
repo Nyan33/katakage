@@ -429,3 +429,115 @@ pub fn visual(out: &Path) -> Result<(), String> {
     println!("PASS visual audit: desktop 1440×900 + 390×520 actual rendered frames; Classic/Minimal, centered settings, first two sections and real wallpaper Reset above the font tiles in either layout. Fixed QA time 23:42, fixture titles local; not screenshots of an interactive OS.");
     Ok(())
 }
+
+/// Drive the ordinary shell handlers on private disposable files so disappearing and restored
+/// pages can be tested without modifying either the user's documents or repo fixtures.
+pub fn document(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("notes.html");
+    let other = tmp.path().join("second.html");
+    fs::write(&seed, "<html><title>Workshop notebook</title><body style='background:#ece8e2;color:#29272b'><main><h1>Stone bench</h1><p>First line of the notebook.</p><p style='margin-top:1100px'>The stone bench is cold.</p></main></body></html>").map_err(|e|e.to_string())?;
+    fs::write(
+        &other,
+        "<title>Second note</title><h1>Second note</h1><p>No search matches in this file.</p>",
+    )
+    .map_err(|e| e.to_string())?;
+    let p = Profile(tmp.path().join("profile"));
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    app.borrow_mut().bind_profile(p.clone(), false);
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(940., 650.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-notebook.png")?;
+    let original = app.borrow().browser.active().id;
+    chord(&u, Key::Control, "f");
+    for c in "stone bench".chars() {
+        key(&u, c.to_string().into());
+    }
+    expect(
+        u.get_find_count().as_str() == "1 / 2",
+        "Ctrl+F did not focus Find in page or count the real text",
+    )?;
+    key(&u, Key::Return.into());
+    expect(
+        u.get_find_count().as_str() == "2 / 2" && app.borrow().browser.active().scroll > 200,
+        "Enter did not reveal second hit beyond the viewport",
+    )?;
+    scene(&off, &u, &app, out, "02-find-second.png")?;
+    // Check the mouse-accessible previous button, not only the search state machine.
+    click(&u, 846., 94.);
+    expect(
+        u.get_find_count().as_str() == "1 / 2" && app.borrow().browser.active().scroll == 0,
+        "Previous match control did not return to first match",
+    )?;
+    key(&u, Key::Escape.into());
+    expect(!u.get_finding(), "Escape did not leave page find")?;
+    chord(&u, Key::Control, "t");
+    for c in "second.html".chars() {
+        key(&u, c.to_string().into());
+    }
+    key(&u, Key::Return.into());
+    expect(
+        u.get_window_title().contains("Second note"),
+        "second fixture address did not navigate",
+    )?;
+    let second = app.borrow().browser.active().id;
+    // Remove only the test-owned file while the second document is active.
+    let moved = tmp.path().join("notes-temporarily-away.html");
+    fs::rename(&seed, &moved).map_err(|e| e.to_string())?;
+    // Ctrl+Tab on native text controls is handled by the shell, not a dock focus move.
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        app.borrow().browser.active().id == original
+            && u.get_missing_file()
+            && u.get_address().contains("notes.html"),
+        "missing file did not preserve original tab or retained previous document pixels",
+    )?;
+    scene(&off, &u, &app, out, "03-file-unavailable.png")?;
+    fs::rename(&moved, &seed).map_err(|e| e.to_string())?;
+    key(&u, Key::F5.into());
+    expect(
+        !u.get_missing_file()
+            && app.borrow().browser.active().id == original
+            && u.get_window_title().contains("Workshop notebook"),
+        "restored local file did not reload into original tab",
+    )?;
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        app.borrow().browser.active().id == second,
+        "recovery discarded other document",
+    )?;
+    chord(&u, Key::Control, "f");
+    for c in "nonexistent".chars() {
+        key(&u, c.to_string().into());
+    }
+    expect(
+        u.get_find_count().as_str() == "No matches",
+        "a search result leaked across documents",
+    )?;
+    u.window().set_size(LogicalSize::new(390., 520.));
+    scene(&off, &u, &app, out, "04-find-narrow.png")?;
+    expect(
+        !fs::read_to_string(p.0.join("shell-v1.json"))
+            .map_err(|e| e.to_string())?
+            .contains("nonexistent"),
+        "transient query was stored in profile",
+    )?;
+    println!("PASS document shell: Ctrl+F on a real fixture, two exact hits, ordinary Enter/previous/Escape, scroll to selection and back; two tabs, missing-file fallback, restore/F5, unchanged identity and private search state. Offscreen.");
+    Ok(())
+}

@@ -182,6 +182,18 @@ impl Profile {
                 include_bytes!("../../../fixtures/workbench/typography.html").as_slice(),
             ),
             (
+                "workbench/records.html",
+                include_bytes!("../../../fixtures/workbench/records.html").as_slice(),
+            ),
+            (
+                "workbench/codec-test.jpg",
+                include_bytes!("../../../fixtures/workbench/codec-test.jpg").as_slice(),
+            ),
+            (
+                "workbench/diagram.svg",
+                include_bytes!("../../../fixtures/workbench/diagram.svg").as_slice(),
+            ),
+            (
                 "workbench/alpha-pixels.png",
                 include_bytes!("../../../fixtures/workbench/alpha-pixels.png").as_slice(),
             ),

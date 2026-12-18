@@ -1,5 +1,6 @@
 //! The native renderer hosts a first-party fixture engine. It does not embed a web view.
 mod clockface;
+mod findbar;
 mod frame;
 mod model;
 mod newtab;
@@ -33,6 +34,7 @@ struct App {
     view: Option<View>,
     scene: Option<Scene>,
     size: (i32, i32),
+    find: findbar::FindBar,
     panel: String,
     query: String,
     compact: bool,
@@ -61,6 +63,7 @@ impl App {
             view,
             scene: None,
             size: (0, 0),
+            find: Default::default(),
             panel: String::new(),
             query: String::new(),
             compact: true,
@@ -152,6 +155,7 @@ impl App {
         }
     }
     fn reset_view(&mut self, v: Option<View>) {
+        self.find = Default::default();
         self.view = v;
         self.scene = None;
         self.size = (0, 0);
@@ -186,6 +190,7 @@ impl App {
                 .clone()
                 .into(),
         );
+        self.sync_find();
         u.set_is_new(t.place() == &Place::New);
         u.set_missing_file(t.place() != &Place::New && self.view.is_none());
         u.set_collapsed(self.compact);
@@ -253,6 +258,8 @@ impl App {
         }
         if self.scene.is_none() || self.size.0 != w {
             self.scene = Some(v.layout(w));
+            self.find.layout_changed(self.scene.as_ref());
+            self.sync_find();
         }
         self.size = (w, h);
         let s = self.scene.as_ref().unwrap();
@@ -263,10 +270,27 @@ impl App {
             .unwrap_or(t.scroll)
             .clamp(0, (s.height - h).max(0));
         self.browser.active_mut().set_scroll(off);
-        let out = Surface::render(s, h, off);
+        let mut out = Surface::render(s, h, off);
+        self.find.decorate(&mut out, s.height, off);
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
         buffer.make_mut_bytes().copy_from_slice(&out.bytes);
         u.set_page_image(slint::Image::from_rgb8(buffer));
+    }
+    fn sync_find(&self) {
+        let Some(u) = self.ui.upgrade() else { return };
+        u.set_finding(self.find.opened);
+        u.set_find_contents(self.find.text.as_str().into());
+        u.set_find_count(self.find.caption().into());
+        u.set_has_hits(!self.find.hits.is_empty());
+    }
+    fn reveal_find(&mut self) {
+        if let Some(s) = self.scene.as_ref() {
+            let at = self.browser.active().scroll;
+            let next = self.find.reveal(at, self.size.1, s.height);
+            self.browser.active_mut().set_scroll(next);
+        }
+        self.sync_find();
+        self.paint(true);
     }
     fn scroll(&mut self, delta: f32) {
         if let Some(s) = self.scene.as_ref() {
@@ -297,6 +321,30 @@ impl App {
         let mut sync_addr = false;
         let mut focus = false;
         match act {
+            "find-page" => {
+                if self.view.is_some() {
+                    self.panel.clear();
+                    self.find.opened = true;
+                    self.sync_menu();
+                    self.sync_find();
+                    u.invoke_focus_find();
+                }
+                return Ok(());
+            }
+            "find-next" | "find-prev" => {
+                if self.find.opened {
+                    self.find.step(act == "find-prev");
+                    self.reveal_find();
+                }
+                return Ok(());
+            }
+            "find-close" => {
+                self.find = Default::default();
+                self.sync_find();
+                self.paint(true);
+                u.invoke_focus_page();
+                return Ok(());
+            }
             "dismiss" => {
                 self.panel.clear();
                 self.query.clear();
@@ -465,6 +513,13 @@ fn wire(u: &ShellWindow, a: &Rc<RefCell<App>>) {
     let s = a.clone();
     u.on_choose_favorite(move |id| s.borrow_mut().handle(&format!("fav:{id}")));
     let s = a.clone();
+    u.on_find_text(move |val| {
+        let mut app = s.borrow_mut();
+        let App { find, scene, .. } = &mut *app;
+        find.edit(val.as_str(), scene.as_ref());
+        app.reveal_find();
+    });
+    let s = a.clone();
     u.on_filter_tabs(move |v| {
         let mut b = s.borrow_mut();
         b.query = v.to_string();
@@ -510,6 +565,13 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--document-smoke")) {
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("--document-smoke needs an output folder")?,
+        );
+        return smoke::document(&out);
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--visual-audit")) {
         let out = PathBuf::from(args.next().ok_or("--visual-audit needs an output folder")?);
