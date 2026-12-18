@@ -131,6 +131,23 @@ impl Surface {
         }
         out
     }
+    /// Decorate the current frame at the document positions returned by Scene::find.
+    pub fn highlight(&mut self, matches: &[crate::TextMatch], document_height: i32, scroll: i32) {
+        let at = scroll.clamp(0, (document_height - self.height as i32).max(0));
+        for m in matches {
+            for r in &m.bounds {
+                let y = r.y - at;
+                for dy in y.max(0)..(y + r.h).min(self.height as i32) {
+                    for dx in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
+                        let i = 3 * (dy as usize * self.width + dx as usize);
+                        for (k, c) in [214, 80, 121].into_iter().enumerate() {
+                            self.bytes[i + k] = blend(c, self.bytes[i + k], 58);
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn frame(
         &mut self,
         rect: Rect,

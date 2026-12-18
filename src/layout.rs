@@ -60,6 +60,10 @@ impl Scene {
         }
         self.anchors.get(fragment).copied()
     }
+    /// Find a bounded number of matches among laid-out, visible text; returns document-relative rectangles.
+    pub fn find(&self, query: &str, limit: usize) -> Vec<crate::TextMatch> {
+        crate::find::matches(self, query, limit)
+    }
     pub fn hit(&self, x: i32, y: i32) -> Option<&str> {
         self.links
             .iter()

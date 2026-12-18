@@ -23,3 +23,6 @@ mod assets_cache;
 mod bidi;
 
 mod table;
+
+mod find;
+pub use find::Match as TextMatch;

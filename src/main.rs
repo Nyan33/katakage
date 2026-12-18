@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 fn help() -> &'static str {
-    "katakage FILE.html [--width 800] [--height 600] [--scroll 0] [--out frame.png | frame.ppm] [--map hits.tsv] [--root DIRECTORY]\nRenders a trusted local document. Coordinates in link maps are document-relative."
+    "katakage FILE.html [--width 800] [--height 600] [--scroll 0] [--out frame.png | frame.ppm] [--map hits.tsv] [--find TEXT] [--root DIRECTORY]\nRenders a trusted local document. Coordinates in link maps are document-relative."
 }
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
@@ -23,6 +23,7 @@ fn run() -> Result<(), String> {
     let (mut width, mut height, mut scroll) = (800, 600, 0);
     let mut out = PathBuf::from("frame.png");
     let mut map = None;
+    let mut find = None;
     while let Some(k) = args.next() {
         let v = args.next().ok_or("Option needs a value")?;
         let num = || {
@@ -36,6 +37,9 @@ fn run() -> Result<(), String> {
             Some("--scroll") => scroll = num()?,
             Some("--out") => out = v.into(),
             Some("--map") => map = Some(PathBuf::from(v)),
+            Some("--find") => {
+                find = Some(v.into_string().map_err(|_| "Expected UTF-8 search text")?)
+            }
             Some("--root") => root = PathBuf::from(v).canonicalize().map_err(|e| e.to_string())?,
             _ => return Err(format!("Unknown option: {k:?}")),
         }
@@ -53,7 +57,9 @@ fn run() -> Result<(), String> {
     }
     let d = Document::parse(&resource::text(&page, 2_000_000)?)?;
     let scene = layout::layout(&d, width, &root, &page);
-    let image = Surface::render(&scene, height, scroll);
+    let mut image = Surface::render(&scene, height, scroll);
+    let matches = find.as_ref().map_or_else(Vec::new, |q| scene.find(q, 128));
+    image.highlight(&matches, scene.height, scroll);
     let encoded = match out.extension().and_then(|s| s.to_str()) {
         Some("png") => image.png(),
         Some("ppm") => image.ppm(),
@@ -84,7 +90,15 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        for (i, m) in matches.iter().enumerate() {
+            for r in &m.bounds {
+                info.push_str(&format!("find\t{i}\t{}\t{}\t{}\t{}\n", r.x, r.y, r.w, r.h));
+            }
+        }
         fs::write(path, info).map_err(|e| e.to_string())?
+    }
+    if find.is_some() {
+        println!("{} visible-text matches", matches.len());
     }
     for w in scene.warnings {
         eprintln!("{w}")
