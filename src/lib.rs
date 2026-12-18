@@ -19,3 +19,7 @@ mod font_fallback;
 mod flex;
 
 mod assets_cache;
+
+mod bidi;
+
+mod table;

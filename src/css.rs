@@ -1,5 +1,6 @@
 //! An intentionally bounded CSS subset for static, local documents.
 use crate::assets_cache::Assets;
+use crate::bidi::Direction;
 use crate::box_model::{self, BoxModel, Length, Margin};
 use crate::css_rules::{media_matches, strip_comments, Rules};
 use crate::flex::{Flex, Justify};
@@ -40,6 +41,7 @@ impl Color {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
+    Table,
     Flex,
     Inline,
     None,
@@ -47,6 +49,8 @@ pub enum Display {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Align {
     #[default]
+    Start,
+    End,
     Left,
     Center,
     Right,
@@ -84,11 +88,13 @@ pub struct Style {
     pub font: i32,
     pub(crate) leading: Leading,
     pub(crate) align: Align,
+    pub(crate) dir: Direction,
     pub(crate) whitespace: WhiteSpace,
     pub(crate) box_model: BoxModel,
     pub(crate) flex: Flex,
     pub(crate) stroke_color: Option<Option<Color>>,
     pub(crate) radius: Length,
+    pub(crate) border_spacing: Length,
     pub underline: bool,
 }
 impl Default for Style {
@@ -99,12 +105,14 @@ impl Default for Style {
             bg: None,
             font: 18,
             leading: Leading::Normal,
-            align: Align::Left,
+            align: Align::Start,
+            dir: Direction::Ltr,
             whitespace: WhiteSpace::Normal,
             box_model: BoxModel::default(),
             flex: Flex::default(),
             stroke_color: None,
             radius: Length::ZERO,
+            border_spacing: Length::Px(2000),
             underline: false,
         }
     }
@@ -234,6 +242,7 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
             s.display = match v {
                 "block" => Display::Block,
                 "flex" => Display::Flex,
+                "table" => Display::Table,
                 "inline" => Display::Inline,
                 "none" => Display::None,
                 _ => return false,
@@ -317,11 +326,20 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
         }
         "text-align" => {
             s.align = match v {
-                "left" | "start" => Align::Left,
+                "left" => Align::Left,
+                "start" => Align::Start,
                 "center" => Align::Center,
-                "right" | "end" => Align::Right,
+                "right" => Align::Right,
+                "end" => Align::End,
                 _ => return false,
             };
+        }
+        "direction" => {
+            s.dir = match v {
+                "ltr" => Direction::Ltr,
+                "rtl" => Direction::Rtl,
+                _ => return false,
+            }
         }
         "white-space" => {
             s.whitespace = match v {
@@ -370,6 +388,13 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
                 Some(None)
             } else if let Some(c) = Color::parse(v) {
                 Some(Some(c))
+            } else {
+                return false;
+            }
+        }
+        "border-spacing" => {
+            if let Some(l) = Length::parse(v) {
+                s.border_spacing = l
             } else {
                 return false;
             }
@@ -497,6 +522,7 @@ impl Sheet {
             font: parent.font,
             leading: parent.leading,
             align: parent.align,
+            dir: parent.dir,
             whitespace: parent.whitespace,
             underline: parent.underline,
             ..Default::default()
@@ -505,12 +531,18 @@ impl Sheet {
             "#document" | "html" | "body" | "section" | "article" | "aside" | "main" | "div"
             | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "pre" | "figure" | "ul" | "ol"
             | "li" | "nav" | "blockquote" => s.display = Display::Block,
+            "table" => s.display = Display::Table,
+            "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" => {
+                s.display = Display::Block
+            }
+            "col" | "colgroup" => s.display = Display::None,
             "script" | "style" | "head" | "title" | "meta" | "link" | "template" => {
                 s.display = Display::None
             }
             _ => {}
         }
         match n.tag() {
+            "th" | "caption" => s.align = Align::Center,
             "h1" => {
                 s.font = 36;
                 s.box_model.margin = [Margin::Length(Length::Px(8000)); 4]
@@ -526,6 +558,14 @@ impl Sheet {
                 s.underline = true
             }
             _ => {}
+        }
+        if let Some(dir) = n.attr("dir") {
+            match dir.to_ascii_lowercase().as_str() {
+                "ltr" => s.dir = Direction::Ltr,
+                "rtl" => s.dir = Direction::Rtl,
+                "auto" => s.dir = Direction::Auto,
+                _ => {}
+            }
         }
         let mut rank: BTreeMap<String, (bool, bool, (u16, u16, u16), usize)> = BTreeMap::new();
         let mut idx = 0;

@@ -1,4 +1,6 @@
 use crate::assets_cache::Assets;
+use crate::bidi::{self, Direction};
+use crate::table::Tracks;
 use crate::{
     box_model::{Length, Margin},
     flex::{self, Request},
@@ -80,6 +82,7 @@ struct Flow {
     descent: i32,
     space: bool,
     align: Align,
+    dir: Direction,
 }
 impl Flow {
     fn new(left: i32, y: i32, width: i32) -> Self {
@@ -92,15 +95,31 @@ impl Flow {
             ascent: 0,
             descent: 0,
             space: false,
-            align: Align::Left,
+            align: Align::Start,
+            dir: Direction::Ltr,
         }
     }
     fn flush(&mut self, sc: &mut Scene) {
+        let rtl = self.bidi_positions();
         let remaining = (self.width - self.x).max(0);
         let offset = match self.align {
             Align::Left => 0,
-            Align::Center => remaining / 2,
             Align::Right => remaining,
+            Align::Center => remaining / 2,
+            Align::Start => {
+                if rtl {
+                    remaining
+                } else {
+                    0
+                }
+            }
+            Align::End => {
+                if rtl {
+                    0
+                } else {
+                    remaining
+                }
+            }
         };
         for (x, i, link) in self.items.drain(..) {
             let x = x + self.left + offset;
@@ -142,6 +161,50 @@ impl Flow {
         self.ascent = 0;
         self.descent = 0;
         self.space = false
+    }
+    fn bidi_positions(&mut self) -> bool {
+        if self.dir == Direction::Ltr
+            && !self
+                .items
+                .iter()
+                .any(|(_, i, _)| matches!(i,Item::Word(s,_) if !s.is_ascii()))
+        {
+            return false;
+        }
+        let mut combining = String::new();
+        let mut cells = vec![];
+        let mut starts = vec![];
+        let mut last = 0i32;
+        for (i, (x, item, _)) in self.items.iter().enumerate() {
+            if *x > last {
+                starts.push(combining.len());
+                combining.push(' ');
+                cells.push((None, *x - last));
+            }
+            starts.push(combining.len());
+            let w = match item {
+                Item::Word(t, s) => {
+                    combining.push_str(t);
+                    font::measure(t, s.font)
+                }
+                Item::Image(_, w, _) => {
+                    combining.push('\u{fffc}');
+                    *w
+                }
+            };
+            cells.push((Some(i), w));
+            last = *x + w;
+        }
+        let (rtl, order) = bidi::visual_order(&combining, &starts, self.dir);
+        let mut x = 0;
+        for i in order {
+            let (item, width) = cells[i];
+            if let Some(item) = item {
+                self.items[item].0 = x;
+            }
+            x += width;
+        }
+        rtl
     }
     fn add(&mut self, item: Item, link: Option<&str>, sc: &mut Scene) {
         let (w, a, d, space) = match &item {
@@ -300,7 +363,8 @@ impl Builder<'_> {
             }
             return;
         }
-        if matches!(s.display, Display::Block | Display::Flex) || forced.is_some() {
+        if matches!(s.display, Display::Block | Display::Flex | Display::Table) || forced.is_some()
+        {
             if let Some(w) = forced {
                 s.box_model.width = Some(Length::Px(w * 1000));
                 s.box_model.border_box = true;
@@ -348,8 +412,11 @@ impl Builder<'_> {
                 width - used.pad[3] - used.pad[1],
             );
             b.align = s.align;
+            b.dir = s.dir;
             if s.display == Display::Flex {
                 self.flex_children(id, &s, href, &mut b);
+            } else if s.display == Display::Table {
+                self.table_children(id, &s, href, &mut b);
             } else {
                 for &child in &n.children {
                     self.node(child, &s, href, &mut b);
@@ -372,6 +439,118 @@ impl Builder<'_> {
             for &child in &n.children {
                 self.node(child, &s, href, f)
             }
+        }
+    }
+    fn table_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
+        let mut rows = vec![];
+        let mut caption = vec![];
+        for &ch in &self.d.nodes[id].children {
+            let tag = self.d.nodes[ch].tag();
+            if tag == "caption" {
+                caption.push(ch)
+            } else if tag == "tr" {
+                rows.push((ch, style.clone()));
+            } else if matches!(tag, "thead" | "tbody" | "tfoot") {
+                let group = self.sheet.style(self.d, ch, style);
+                if group.display == Display::None {
+                    continue;
+                }
+                rows.extend(
+                    self.d.nodes[ch]
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|&r| self.d.nodes[r].tag() == "tr")
+                        .map(|r| (r, group.clone())),
+                );
+            }
+        }
+        for c in caption {
+            self.node(c, style, link, flow);
+        }
+        if rows.is_empty() {
+            for &child in &self.d.nodes[id].children {
+                if self.d.nodes[child].tag() != "caption" {
+                    self.node(child, style, link, flow);
+                }
+            }
+            return;
+        }
+        let mut cells = vec![];
+        let mut count = 1;
+        for (r, ps) in rows {
+            let row = self.sheet.style(self.d, r, &ps);
+            if row.display == Display::None {
+                continue;
+            }
+            let mut items = vec![];
+            let mut span_sum = 0;
+            for &c in &self.d.nodes[r].children {
+                let n = &self.d.nodes[c];
+                if !matches!(n.tag(), "td" | "th")
+                    || self.sheet.style(self.d, c, &row).display == Display::None
+                {
+                    continue;
+                }
+                let span = n
+                    .attr("colspan")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .clamp(1, 64);
+                items.push((c, span));
+                span_sum += span;
+                if span_sum >= 64 {
+                    break;
+                }
+            }
+            count = count.max(span_sum);
+            if !items.is_empty() {
+                cells.push((row, items));
+            }
+        }
+        let tracks = Tracks::new(
+            count,
+            flow.width,
+            style.border_spacing.resolve(flow.width, style.font),
+        );
+        for (i, (style, items)) in cells.into_iter().enumerate() {
+            if i > 0 {
+                flow.y += tracks.gap();
+            }
+            let top = flow.y;
+            let mut bottom = top;
+            let mut position = 0;
+            let background = style.bg.map(|ink| {
+                let offset = self.sc.ops.len();
+                self.sc.ops.push(Op::Rect(
+                    Rect {
+                        x: flow.left,
+                        y: top,
+                        w: flow.width,
+                        h: 0,
+                    },
+                    ink,
+                ));
+                offset
+            });
+            for (id, span) in items {
+                let Some((x, width)) = tracks.cell(position, span) else {
+                    break;
+                };
+                let mut area = Flow::new(flow.left + x, top, width);
+                area.align = style.align;
+                area.dir = style.dir;
+                self.node_forced(id, &style, link, &mut area, Some(width));
+                area.flush(&mut self.sc);
+                bottom = bottom.max(area.y);
+                position += span;
+            }
+            if let Some(ix) = background {
+                if let Op::Rect(rect, _) = &mut self.sc.ops[ix] {
+                    rect.h = bottom - top
+                }
+            }
+            flow.y = bottom;
         }
     }
     fn flex_children(&mut self, id: Id, style: &Style, link: Option<&str>, flow: &mut Flow) {
@@ -430,6 +609,7 @@ impl Builder<'_> {
             for t in row {
                 let mut area = Flow::new(flow.left + t.x, flow.y, t.width);
                 area.align = style.align;
+                area.dir = style.dir;
                 self.node_forced(kids[next], style, link, &mut area, Some(t.width));
                 area.flush(&mut self.sc);
                 bottom = bottom.max(area.y);
