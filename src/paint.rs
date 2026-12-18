@@ -6,6 +6,9 @@ use crate::{
 fn blend(fg: u8, bg: u8, alpha: u32) -> u8 {
     ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha) + 127) / 255) as u8
 }
+fn opacity(coverage: u32, amount: u8) -> u32 {
+    (coverage * u32::from(amount) + 127) / 255
+}
 fn coverage(x: i32, y: i32, w: i32, h: i32, r: i32) -> u32 {
     if x < 0 || y < 0 || x >= w || y >= h {
         return 0;
@@ -95,10 +98,13 @@ impl Surface {
         let off = scroll.clamp(0, (sc.height - logical_height).max(0));
         let mut draw = |op: &Op| match op {
             Op::Rect(r, c) => out.rect(scale.rect(*r, off), *c),
+            Op::Translucent(r, c, a) => out.rect_alpha(scale.rect(*r, off), *c, *a),
             Op::Frame {
                 rect,
                 fill,
+                fill_alpha,
                 stroke,
+                stroke_alpha,
                 thickness,
                 radius,
             } => {
@@ -108,6 +114,8 @@ impl Surface {
                     *stroke,
                     scale.px(*thickness),
                     scale.px(*radius),
+                    *fill_alpha,
+                    *stroke_alpha,
                 );
             }
             Op::Image(r, img) => {
@@ -150,17 +158,25 @@ impl Surface {
                             base - placed.y,
                             device_font,
                             style.color,
+                            style.ink_alpha,
                         );
                     }
                 } else {
                     let mut x = rect.x;
                     for c in text.chars() {
-                        out.letter(c, scale.px(x), base, device_font, style.color);
+                        out.letter(
+                            c,
+                            scale.px(x),
+                            base,
+                            device_font,
+                            style.color,
+                            style.ink_alpha,
+                        );
                         x += font::advance(c, style.font)
                     }
                 }
                 if style.underline {
-                    out.rect(
+                    out.rect_alpha(
                         scale.rect(
                             Rect {
                                 x: rect.x,
@@ -171,6 +187,7 @@ impl Surface {
                             off,
                         ),
                         style.color,
+                        style.ink_alpha,
                     )
                 }
             }
@@ -239,6 +256,8 @@ impl Surface {
         stroke: Option<Color>,
         thickness: i32,
         radius: i32,
+        fill_alpha: u8,
+        stroke_alpha: u8,
     ) {
         let half = (rect.w.min(rect.h) / 2).max(0);
         let r = radius.clamp(0, half);
@@ -262,16 +281,34 @@ impl Surface {
             if k <= dy && dy < rect.h - k {
                 // Both coverage masks are solid rectangles on this scanline.
                 if b > 0 {
-                    self.span(row, x0, cx(rect.x + b), s);
-                    self.span(row, cx(rect.x + b), cx(rect.x + rect.w - b), f);
-                    self.span(row, cx(rect.x + rect.w - b), x1, s);
+                    // Background lies under the border. Opaque borders can
+                    // skip writing the two covered spans.
+                    if stroke_alpha < 255 {
+                        self.span_alpha(row, x0, x1, f, fill_alpha);
+                    } else {
+                        self.span_alpha(
+                            row,
+                            cx(rect.x + b),
+                            cx(rect.x + rect.w - b),
+                            f,
+                            fill_alpha,
+                        );
+                    }
+                    self.span_alpha(row, x0, cx(rect.x + b), s, stroke_alpha);
+                    self.span_alpha(row, cx(rect.x + rect.w - b), x1, s, stroke_alpha);
                 } else {
-                    self.span(row, x0, x1, f);
+                    self.span_alpha(row, x0, x1, f, fill_alpha);
                 }
                 continue;
             }
             // Only the two corner pieces need supersample coverage math.
-            self.span(row, xl, xr, if b <= dy && dy < rect.h - b { f } else { s });
+            let inside = b <= dy && dy < rect.h - b;
+            if inside || stroke_alpha < 255 {
+                self.span_alpha(row, xl, xr, f, fill_alpha);
+            }
+            if !inside {
+                self.span_alpha(row, xl, xr, s, stroke_alpha);
+            }
             for x in (x0..xl).chain(xr..x1) {
                 let dx = x - rect.x;
                 let outer = coverage(dx, dy, rect.w, rect.h, r);
@@ -290,7 +327,8 @@ impl Surface {
                 } else {
                     outer
                 };
-                let (fa, sa) = (f.map_or(0, |_| inner), s.map_or(0, |_| outer - inner));
+                let sa = s.map_or(0, |_| opacity(outer - inner, stroke_alpha));
+                let fa = f.map_or(0, |_| opacity(outer - sa, fill_alpha));
                 let at = row + x as usize * 3;
                 let fill = f.unwrap_or([0; 3]);
                 let stroke = s.unwrap_or([0; 3]);
@@ -310,6 +348,36 @@ impl Surface {
                 self.bytes[row + left as usize * 3..row + right as usize * 3].chunks_exact_mut(3)
             {
                 px.copy_from_slice(&color);
+            }
+        }
+    }
+    fn span_alpha(&mut self, row: usize, left: i32, right: i32, color: Option<[u8; 3]>, alpha: u8) {
+        if alpha == 255 {
+            self.span(row, left, right, color);
+        } else if let Some(color) = color.filter(|_| left < right && alpha > 0) {
+            for px in
+                self.bytes[row + left as usize * 3..row + right as usize * 3].chunks_exact_mut(3)
+            {
+                for (k, c) in color.into_iter().enumerate() {
+                    px[k] = blend(c, px[k], u32::from(alpha));
+                }
+            }
+        }
+    }
+    fn rect_alpha(&mut self, r: Rect, c: Color, alpha: u8) {
+        if alpha == 255 {
+            self.rect(r, c);
+        } else if alpha != 0 {
+            let x0 = r.x.max(0);
+            let x1 = r.x.saturating_add(r.w).min(self.width as i32);
+            for y in r.y.max(0)..r.y.saturating_add(r.h).min(self.height as i32) {
+                self.span_alpha(
+                    y as usize * self.width * 3,
+                    x0,
+                    x1,
+                    Some([c.0, c.1, c.2]),
+                    alpha,
+                );
             }
         }
     }
@@ -389,6 +457,7 @@ impl Surface {
         baseline: i32,
         size: i32,
         ink: Color,
+        alpha: u8,
     ) {
         let bitmap = font_fallback::bitmap(id, size);
         let m = bitmap.metrics;
@@ -396,8 +465,10 @@ impl Surface {
         let top = baseline - m.ymin - m.height as i32;
         for dy in top.max(0)..(top + m.height as i32).min(self.height as i32) {
             for dx in left.max(0)..(left + m.width as i32).min(self.width as i32) {
-                let a =
-                    u32::from(bitmap.mask[(dy - top) as usize * m.width + (dx - left) as usize]);
+                let a = opacity(
+                    u32::from(bitmap.mask[(dy - top) as usize * m.width + (dx - left) as usize]),
+                    alpha,
+                );
                 if a == 0 {
                     continue;
                 }
@@ -408,7 +479,7 @@ impl Surface {
             }
         }
     }
-    fn letter(&mut self, ch: char, x: i32, base: i32, size: i32, color: Color) {
+    fn letter(&mut self, ch: char, x: i32, base: i32, size: i32, color: Color, alpha: u8) {
         let g = font::glyph(ch);
         if g.w == 0 || g.h == 0 {
             return;
@@ -436,6 +507,7 @@ impl Surface {
                 let a = ((sample(ix, iy) * (1. - tx) + sample(ix + 1, iy) * tx) * (1. - ty)
                     + (sample(ix, iy + 1) * (1. - tx) + sample(ix + 1, iy + 1) * tx) * ty)
                     .round() as u32;
+                let a = opacity(a, alpha);
                 let off = (dy as usize * self.width + dx as usize) * 3;
                 for (k, c) in [color.0, color.1, color.2].iter().enumerate() {
                     self.bytes[off + k] =
@@ -559,7 +631,7 @@ mod culling_tests {
                 Color(16, 43, 210),
             );
             reference.frame_reference(r, a, b, stroke, radius);
-            fast.frame(r, a, b, stroke, radius);
+            fast.frame(r, a, b, stroke, radius, 255, 255);
             assert_eq!(
                 fast.bytes, reference.bytes,
                 "row {i}, {r:?}, r={radius}, b={stroke}"

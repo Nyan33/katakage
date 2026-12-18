@@ -29,7 +29,10 @@ impl PaintBands {
                     // visit under its own conservative baseline clip.
                     (*baseline - style.font - 2, *baseline + style.font + 2)
                 }
-                Op::Image(r, _) | Op::Rect(r, _) | Op::Frame { rect: r, .. } => (r.y, r.y + r.h),
+                Op::Image(r, _)
+                | Op::Rect(r, _)
+                | Op::Translucent(r, _, _)
+                | Op::Frame { rect: r, .. } => (r.y, r.y + r.h),
             };
             if end <= 0 || end <= start {
                 continue;

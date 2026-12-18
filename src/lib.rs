@@ -33,3 +33,5 @@ mod grid;
 
 mod text_selection;
 pub use text_selection::{TextPoint, TextSelection};
+
+mod color;

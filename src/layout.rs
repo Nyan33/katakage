@@ -31,10 +31,13 @@ impl Rect {
 #[derive(Debug)]
 pub enum Op {
     Rect(Rect, Color),
+    Translucent(Rect, Color, u8),
     Frame {
         rect: Rect,
         fill: Option<Color>,
+        fill_alpha: u8,
         stroke: Option<Color>,
+        stroke_alpha: u8,
         thickness: i32,
         radius: i32,
     },
@@ -463,11 +466,24 @@ impl Builder<'_> {
             return;
         }
         let mut s = self.sheet.style(self.d, id, ps);
-        if matches!(n.tag(), "html" | "body") && self.sc.canvas.is_none() {
-            self.sc.canvas = s.bg;
-        }
         if s.display == Display::None {
             return;
+        }
+        if matches!(n.tag(), "html" | "body") && self.sc.canvas.is_none() {
+            if let Some(c) = s.bg {
+                let v = |p: u8| {
+                    ((u32::from(p) * u32::from(s.bg_alpha)
+                        + 255 * u32::from(255 - s.bg_alpha)
+                        + 127)
+                        / 255) as u8
+                };
+                self.sc.canvas = Some(Color(v(c.0), v(c.1), v(c.2)));
+                if s.bg_alpha != 255 {
+                    // The root background propagates to the canvas. Painting a
+                    // second translucent box over it would darken it twice.
+                    s.bg = None;
+                }
+            }
         }
         let details = n.tag() == "details";
         // Closed/open semantics must not disappear if author CSS changes display.
@@ -561,12 +577,18 @@ impl Builder<'_> {
                 self.sc.ops.push(Op::Frame {
                     rect: placeholder,
                     fill: s.bg,
+                    fill_alpha: s.bg_alpha,
                     stroke,
+                    stroke_alpha: s.stroke_color.map_or(s.ink_alpha, |_| s.stroke_alpha),
                     thickness: used.stroke,
                     radius: 0,
                 });
             } else if let Some(c) = s.bg {
-                self.sc.ops.push(Op::Rect(placeholder, c));
+                self.sc.ops.push(if s.bg_alpha == 255 {
+                    Op::Rect(placeholder, c)
+                } else {
+                    Op::Translucent(placeholder, c, s.bg_alpha)
+                });
             }
             let has_box = self.sc.ops.len() > ix;
             let mut b = Flow::new(
@@ -607,7 +629,7 @@ impl Builder<'_> {
             }
             if has_box {
                 match &mut self.sc.ops[ix] {
-                    Op::Rect(rect, _) => rect.h = h,
+                    Op::Rect(rect, _) | Op::Translucent(rect, _, _) => rect.h = h,
                     Op::Frame { rect, radius, .. } => {
                         rect.h = h;
                         *radius = s.radius.resolve(width.min(h), s.font);
@@ -894,15 +916,18 @@ impl Builder<'_> {
             let mut position = 0;
             let background = style.bg.map(|ink| {
                 let offset = self.sc.ops.len();
-                self.sc.ops.push(Op::Rect(
-                    Rect {
-                        x: flow.left,
-                        y: top,
-                        w: flow.width,
-                        h: 0,
-                    },
-                    ink,
-                ));
+                let rect = Rect {
+                    x: flow.left,
+                    y: top,
+                    w: flow.width,
+                    h: 0,
+                };
+                self.sc.ops.push(if style.bg_alpha == 255 {
+                    Op::Rect(rect, ink)
+                } else {
+                    Op::Translucent(rect, ink, style.bg_alpha)
+                });
+
                 offset
             });
             for (id, span) in items {
@@ -918,7 +943,7 @@ impl Builder<'_> {
                 position += span;
             }
             if let Some(ix) = background {
-                if let Op::Rect(rect, _) = &mut self.sc.ops[ix] {
+                if let Op::Rect(rect, _) | Op::Translucent(rect, _, _) = &mut self.sc.ops[ix] {
                     rect.h = bottom - top
                 }
             }

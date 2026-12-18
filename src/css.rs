@@ -2,6 +2,7 @@
 use crate::assets_cache::Assets;
 use crate::bidi::Direction;
 use crate::box_model::{self, BoxModel, Height, Length, Margin};
+pub use crate::color::{Color, Rgba};
 use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
 use crate::grid::{self, Grid};
@@ -11,34 +12,6 @@ use crate::{
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Color(pub u8, pub u8, pub u8);
-impl Color {
-    pub fn parse(t: &str) -> Option<Self> {
-        match t.trim().to_ascii_lowercase().as_str() {
-            "white" => Some(Self(255, 255, 255)),
-            "black" => Some(Self(0, 0, 0)),
-            "red" => Some(Self(255, 0, 0)),
-            "blue" => Some(Self(0, 0, 255)),
-            t => {
-                let s = t.strip_prefix('#')?;
-                if !s.is_ascii() {
-                    return None;
-                }
-                let v = if s.len() == 3 {
-                    s.chars().flat_map(|x| [x, x]).collect::<String>()
-                } else {
-                    s.into()
-                };
-                if v.len() != 6 {
-                    return None;
-                }
-                let n = u32::from_str_radix(&v, 16).ok()?;
-                Some(Self((n >> 16) as u8, (n >> 8) as u8, n as u8))
-            }
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
@@ -93,7 +66,9 @@ pub(crate) enum Marker {
 pub struct Style {
     pub display: Display,
     pub color: Color,
+    pub(crate) ink_alpha: u8,
     pub bg: Option<Color>,
+    pub(crate) bg_alpha: u8,
     pub font: i32,
     pub(crate) leading: Leading,
     pub(crate) align: Align,
@@ -103,6 +78,7 @@ pub struct Style {
     pub(crate) flex: Flex,
     pub(crate) grid: Grid,
     pub(crate) stroke_color: Option<Option<Color>>,
+    pub(crate) stroke_alpha: u8,
     pub(crate) radius: Length,
     pub(crate) marker: Marker,
     pub(crate) border_spacing: Length,
@@ -113,7 +89,9 @@ impl Default for Style {
         Self {
             display: Display::Inline,
             color: Color(35, 34, 36),
+            ink_alpha: 255,
             bg: None,
+            bg_alpha: 255,
             font: 18,
             leading: Leading::Normal,
             align: Align::Start,
@@ -123,6 +101,7 @@ impl Default for Style {
             flex: Flex::default(),
             grid: Grid::default(),
             stroke_color: None,
+            stroke_alpha: 255,
             radius: Length::ZERO,
             marker: Marker::None,
             border_spacing: Length::Px(2000),
@@ -215,6 +194,28 @@ const PAD: [&str; 4] = [
     "padding-bottom",
     "padding-left",
 ];
+fn component_words(v: &str) -> Vec<&str> {
+    let mut start = 0;
+    let mut nesting = 0u32;
+    let mut words = vec![];
+    for (i, c) in v.char_indices() {
+        match c {
+            '(' => nesting = nesting.saturating_add(1),
+            ')' => nesting = nesting.saturating_sub(1),
+            c if c.is_ascii_whitespace() && nesting == 0 => {
+                if start < i {
+                    words.push(&v[start..i]);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < v.len() {
+        words.push(&v[start..]);
+    }
+    words
+}
 fn decls(t: &str) -> Vec<Declaration> {
     let mut list = vec![];
     for raw in Parts::new(t, b';') {
@@ -234,6 +235,7 @@ fn decls(t: &str) -> Vec<Declaration> {
             })
         };
         match k.as_str() {
+            "background" => push("background-color", value),
             "border" => {
                 if value == "none" {
                     push("border-style", "none");
@@ -245,15 +247,14 @@ fn decls(t: &str) -> Vec<Declaration> {
                 let mut solid = false;
                 let mut color = None;
                 let mut valid = true;
-                for token in value.split_ascii_whitespace() {
+                for token in component_words(value) {
                     if token == "solid" && !solid {
                         solid = true;
                     } else if width.is_none() && Length::parse(token).is_some() {
                         width = Some(token);
                     } else if color.is_none()
-                        && (Color::parse(token).is_some()
-                            || token.eq_ignore_ascii_case("currentColor")
-                            || token == "transparent")
+                        && (Rgba::parse(token).is_some()
+                            || token.eq_ignore_ascii_case("currentColor"))
                     {
                         color = Some(token);
                     } else {
@@ -301,17 +302,17 @@ fn px(v: &str) -> Option<i32> {
 fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
     match key {
         "color" => {
-            if let Some(c) = Color::parse(v) {
-                s.color = c
+            if let Some(c) = Rgba::parse(v) {
+                s.color = c.color;
+                s.ink_alpha = c.alpha;
             } else {
                 return false;
             }
         }
-        "background" | "background-color" => {
-            if v == "transparent" {
-                s.bg = None
-            } else if let Some(c) = Color::parse(v) {
-                s.bg = Some(c)
+        "background-color" => {
+            if let Some(c) = Rgba::parse(v) {
+                s.bg = (c.alpha > 0).then_some(c.color);
+                s.bg_alpha = c.alpha;
             } else {
                 return false;
             }
@@ -508,14 +509,14 @@ fn apply(s: &mut Style, key: &str, v: &str, parent_font: i32) -> bool {
         }
         "border-color" => {
             s.stroke_color = if v.eq_ignore_ascii_case("currentColor") {
+                s.stroke_alpha = 255;
                 None
-            } else if v == "transparent" {
-                Some(None)
-            } else if let Some(c) = Color::parse(v) {
-                Some(Some(c))
+            } else if let Some(c) = Rgba::parse(v) {
+                s.stroke_alpha = c.alpha;
+                Some((c.alpha > 0).then_some(c.color))
             } else {
                 return false;
-            }
+            };
         }
         "border-spacing" => {
             if let Some(l) = Length::parse(v) {
@@ -628,6 +629,7 @@ impl Sheet {
         let n = &doc.nodes[id];
         let mut s = Style {
             color: parent.color,
+            ink_alpha: parent.ink_alpha,
             font: parent.font,
             leading: parent.leading,
             align: parent.align,
