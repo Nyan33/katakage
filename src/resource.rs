@@ -114,12 +114,39 @@ impl Image {
         let data = bytes(path, 8_000_000)?;
         let decoded = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
             Self::png(&data)
+        } else if data.starts_with(&[0xff, 0xd8]) {
+            Self::jpeg(&data)
         } else if data.starts_with(b"P3") {
             std::str::from_utf8(&data).ok().and_then(Self::p3)
         } else {
             None
         };
-        decoded.ok_or_else(|| "Unsupported or invalid local PNG/P3 image".into())
+        decoded.ok_or_else(|| "Unsupported or invalid local PNG/JPEG/P3 image".into())
+    }
+    fn jpeg(data: &[u8]) -> Option<Self> {
+        use zune_jpeg::{
+            zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+            JpegDecoder,
+        };
+        let opt = DecoderOptions::default()
+            .set_max_width(2048)
+            .set_max_height(2048)
+            .set_use_unsafe(false)
+            .jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut dec = JpegDecoder::new_with_options(ZCursor::new(data), opt);
+        dec.decode_headers().ok()?;
+        let (w, h) = dec.output_dimensions()?;
+        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 2_097_152 {
+            return None;
+        }
+        let mut rgb = vec![0; w * h * 3];
+        dec.decode_into(&mut rgb).ok()?;
+        Some(Self {
+            width: w,
+            height: h,
+            rgb,
+            alpha: None,
+        })
     }
     fn png(data: &[u8]) -> Option<Self> {
         use png::ColorType::*;

@@ -24,3 +24,16 @@ fn png_with_alpha_composites_in_the_cpu_frame() {
     assert_eq!(px(25), [0, 0, 255]);
     assert_eq!(px(37), [0, 0, 255]);
 }
+
+#[test]
+fn jpeg_decodes_to_expected_local_pixels() {
+    use katakage::resource::Image;
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workbench/codec-test.jpg");
+    let im = Image::load(&p).unwrap();
+    assert_eq!((im.width, im.height), (16, 12));
+    let near =
+        |actual: &[u8], exp: [u8; 3]| actual.iter().zip(exp).all(|(&x, y)| x.abs_diff(y) <= 4);
+    let px = |x: usize, y: usize| &im.rgb[(y * 16 + x) * 3..(y * 16 + x + 1) * 3];
+    assert!(near(px(2, 7), [196, 72, 98]));
+    assert!(near(px(14, 7), [43, 37, 44]));
+}
