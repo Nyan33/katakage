@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 fn help() -> &'static str {
-    "katakage FILE.html [--width 800] [--height 600] [--scroll 0] [--out frame.png | frame.ppm] [--map hits.tsv] [--find TEXT] [--root DIRECTORY]\nRenders a trusted local document. Coordinates in link maps are document-relative."
+    "katakage FILE.html [--width 800] [--height 600] [--scroll 0] [--scale 1.0] [--out frame.png | frame.ppm] [--map hits.tsv] [--find TEXT] [--root DIRECTORY]\nRenders a trusted local document. Coordinates in link maps are document-relative."
 }
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
@@ -21,6 +21,7 @@ fn run() -> Result<(), String> {
     }
     let mut root = page.parent().ok_or("Missing directory")?.to_owned();
     let (mut width, mut height, mut scroll) = (800, 600, 0);
+    let mut device_scale = 1.0;
     let mut out = PathBuf::from("frame.png");
     let mut map = None;
     let mut find = None;
@@ -35,6 +36,13 @@ fn run() -> Result<(), String> {
             Some("--width") => width = num()?,
             Some("--height") => height = num()?,
             Some("--scroll") => scroll = num()?,
+            Some("--scale") => {
+                device_scale = v
+                    .to_str()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|s| (0.5..=3.0).contains(s))
+                    .ok_or("Device scale must be 0.5..=3.0")?;
+            }
             Some("--out") => out = v.into(),
             Some("--map") => map = Some(PathBuf::from(v)),
             Some("--find") => {
@@ -57,7 +65,7 @@ fn run() -> Result<(), String> {
     }
     let d = Document::parse(&resource::text(&page, 2_000_000)?)?;
     let scene = layout::layout(&d, width, &root, &page);
-    let mut image = Surface::render(&scene, height, scroll);
+    let mut image = Surface::render_at_scale(&scene, height, scroll, device_scale);
     let matches = find.as_ref().map_or_else(Vec::new, |q| scene.find(q, 128));
     image.highlight(&matches, scene.height, scroll);
     let encoded = match out.extension().and_then(|s| s.to_str()) {
@@ -105,8 +113,8 @@ fn run() -> Result<(), String> {
     }
     println!(
         "{}x{} | document height {} | {} paint operations | {}",
-        width,
-        height,
+        image.width,
+        image.height,
         scene.height,
         scene.ops().len(),
         Path::new(&out).display()

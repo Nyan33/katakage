@@ -20,22 +20,66 @@ fn coverage(x: i32, y: i32, w: i32, h: i32, r: i32) -> u32 {
     }
     ((r as f32 + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.) * 255.).round() as u32
 }
+#[derive(Clone, Copy)]
+struct Scale(f64);
+impl Scale {
+    fn new(width: i32, height: i32, requested: f32) -> Self {
+        let q = if requested.is_finite() && requested > 0.0 {
+            f64::from(requested).clamp(0.5, 3.0)
+        } else {
+            1.0
+        };
+        Self(q.min(4096.0 / f64::from(width.max(height))))
+    }
+    fn px(self, logical: i32) -> i32 {
+        (f64::from(logical) * self.0).round() as i32
+    }
+    fn rect(self, r: Rect, scroll: i32) -> Rect {
+        let x = self.px(r.x);
+        let y = self.px(r.y.saturating_sub(scroll));
+        Rect {
+            x,
+            y,
+            w: self.px(r.x.saturating_add(r.w)).saturating_sub(x),
+            h: self
+                .px(r.y.saturating_add(r.h).saturating_sub(scroll))
+                .saturating_sub(y),
+        }
+    }
+}
+
 pub struct Surface {
     pub width: usize,
     pub height: usize,
     pub bytes: Vec<u8>,
+    logical_height: i32,
+    scale: Scale,
 }
 impl Surface {
     pub fn render(sc: &Scene, height: i32, scroll: i32) -> Self {
-        Self::render_mode(sc, height, scroll, true)
+        Self::render_at_scale(sc, height, scroll, 1.0)
     }
-    fn render_mode(sc: &Scene, height: i32, scroll: i32, indexed: bool) -> Self {
-        let h = height.clamp(1, 4096) as usize;
-        let w = sc.width.clamp(1, 4096) as usize;
+    /// Paint at device resolution without regenerating the logical page.
+    /// The effective ratio is uniform and reduced to fit 4096x4096 pixels.
+    /// Hit testing, scroll, selections and find rectangles stay in CSS pixels.
+    pub fn render_at_scale(sc: &Scene, height: i32, scroll: i32, scale: f32) -> Self {
+        Self::render_mode(sc, height, scroll, scale, true)
+    }
+    pub fn device_scale(&self) -> f32 {
+        self.scale.0 as f32
+    }
+    fn render_mode(sc: &Scene, height: i32, scroll: i32, device_scale: f32, indexed: bool) -> Self {
+        let logical_height = height.clamp(1, 4096);
+        let logical_width = sc.width.clamp(1, 4096);
+        let scale = Scale::new(logical_width, logical_height, device_scale);
+        let h = scale.px(logical_height).clamp(1, 4096) as usize;
+        let w = scale.px(logical_width).clamp(1, 4096) as usize;
         let mut out = Self {
             width: w,
             height: h,
             bytes: vec![255; w * h * 3],
+            logical_height,
+            scale,
         };
         if let Some(c) = sc.canvas {
             out.rect(
@@ -48,9 +92,9 @@ impl Surface {
                 c,
             );
         }
-        let off = scroll.clamp(0, (sc.height - h as i32).max(0));
+        let off = scroll.clamp(0, (sc.height - logical_height).max(0));
         let mut draw = |op: &Op| match op {
-            Op::Rect(r, c) => out.rect(Rect { y: r.y - off, ..*r }, *c),
+            Op::Rect(r, c) => out.rect(scale.rect(*r, off), *c),
             Op::Frame {
                 rect,
                 fill,
@@ -59,18 +103,15 @@ impl Surface {
                 radius,
             } => {
                 out.frame(
-                    Rect {
-                        y: rect.y - off,
-                        ..*rect
-                    },
+                    scale.rect(*rect, off),
                     *fill,
                     *stroke,
-                    *thickness,
-                    *radius,
+                    scale.px(*thickness),
+                    scale.px(*radius),
                 );
             }
             Op::Image(r, img) => {
-                let r = Rect { y: r.y - off, ..*r };
+                let r = scale.rect(*r, off);
                 for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
                     for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
                         let pixel = ((y - r.y) as usize * img.height / r.h as usize) * img.width
@@ -94,43 +135,48 @@ impl Surface {
                 text,
                 style,
             } => {
-                let base = baseline - off;
-                if base + style.font < 0 || base - style.font > h as i32 {
+                let logical_base = baseline - off;
+                if logical_base + style.font < 0 || logical_base - style.font > logical_height {
                     return;
                 }
+                let base = scale.px(logical_base);
+                let device_font = scale.px(style.font).max(1);
                 if font_fallback::requires_shape(text) {
-                    let run = font_fallback::shape(text, style.font);
+                    let run = font_fallback::shape(text, device_font);
                     for placed in run.glyphs {
                         out.paint_glyph(
                             placed.glyph,
-                            rect.x + placed.x,
+                            scale.px(rect.x) + placed.x,
                             base - placed.y,
-                            style.font,
+                            device_font,
                             style.color,
                         );
                     }
                 } else {
                     let mut x = rect.x;
                     for c in text.chars() {
-                        out.letter(c, x, base, style.font, style.color);
+                        out.letter(c, scale.px(x), base, device_font, style.color);
                         x += font::advance(c, style.font)
                     }
                 }
                 if style.underline {
                     out.rect(
-                        Rect {
-                            x: rect.x,
-                            y: base + 2,
-                            w: rect.w,
-                            h: (style.font / 16).max(1),
-                        },
+                        scale.rect(
+                            Rect {
+                                x: rect.x,
+                                y: baseline + 2,
+                                w: rect.w,
+                                h: (style.font / 16).max(1),
+                            },
+                            off,
+                        ),
                         style.color,
                     )
                 }
             }
         };
         if let Some(bands) = sc.bands.as_ref().filter(|_| indexed) {
-            for index in bands.visible(off, h as i32) {
+            for index in bands.visible(off, logical_height) {
                 draw(&sc.ops[index]);
             }
         } else {
@@ -140,18 +186,47 @@ impl Surface {
         }
         out
     }
-    /// Decorate the current frame at the document positions returned by Scene::find.
+    /// Highlight find results from Scene::find at the current device scale.
     pub fn highlight(&mut self, matches: &[crate::TextMatch], document_height: i32, scroll: i32) {
-        let at = scroll.clamp(0, (document_height - self.height as i32).max(0));
-        for m in matches {
-            for r in &m.bounds {
-                let y = r.y - at;
-                for dy in y.max(0)..(y + r.h).min(self.height as i32) {
-                    for dx in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
-                        let i = 3 * (dy as usize * self.width + dx as usize);
-                        for (k, c) in [214, 80, 121].into_iter().enumerate() {
-                            self.bytes[i + k] = blend(c, self.bytes[i + k], 58);
-                        }
+        self.tint(
+            matches.iter().flat_map(|m| &m.bounds),
+            document_height,
+            scroll,
+            [214, 80, 121],
+            58,
+        );
+    }
+    /// Paint a selection overlay without changing layout or clipboard text.
+    pub fn mark_selection(
+        &mut self,
+        selection: &crate::TextSelection,
+        document_height: i32,
+        scroll: i32,
+    ) {
+        self.tint(
+            &selection.bounds,
+            document_height,
+            scroll,
+            [91, 150, 229],
+            85,
+        );
+    }
+    fn tint<'a>(
+        &mut self,
+        regions: impl IntoIterator<Item = &'a Rect>,
+        document_height: i32,
+        scroll: i32,
+        color: [u8; 3],
+        alpha: u32,
+    ) {
+        let at = scroll.clamp(0, (document_height - self.logical_height).max(0));
+        for logical in regions {
+            let r = self.scale.rect(*logical, at);
+            for y in r.y.max(0)..(r.y + r.h).min(self.height as i32) {
+                for x in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
+                    let i = 3 * (y as usize * self.width + x as usize);
+                    for (k, c) in color.into_iter().enumerate() {
+                        self.bytes[i + k] = blend(c, self.bytes[i + k], alpha);
                     }
                 }
             }
@@ -354,8 +429,8 @@ mod culling_tests {
         assert!(scene.bands.as_ref().unwrap().visible(768, 392).len() * 8 < scene.ops.len());
         for off in [0, 255, 256, 257, 1000, 7999, i32::MAX] {
             assert_eq!(
-                Surface::render_mode(&scene, 392, off, true).bytes,
-                Surface::render_mode(&scene, 392, off, false).bytes,
+                Surface::render_mode(&scene, 392, off, 1., true).bytes,
+                Surface::render_mode(&scene, 392, off, 1., false).bytes,
                 "scroll={off}"
             );
         }
