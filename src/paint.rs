@@ -240,6 +240,88 @@ impl Surface {
         thickness: i32,
         radius: i32,
     ) {
+        let half = (rect.w.min(rect.h) / 2).max(0);
+        let r = radius.clamp(0, half);
+        let b = stroke.map_or(0, |_| thickness.clamp(0, half));
+        let x0 = rect.x.max(0);
+        let x1 = rect.x.saturating_add(rect.w).min(self.width as i32);
+        let y0 = rect.y.max(0);
+        let y1 = rect.y.saturating_add(rect.h).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 || (fill.is_none() && b == 0) {
+            return;
+        }
+        let rgb = |v: Color| [v.0, v.1, v.2];
+        let f = fill.map(rgb);
+        let s = stroke.map(rgb);
+        let k = r.max(b);
+        let cx = |x: i32| x.clamp(x0, x1);
+        let (xl, xr) = (cx(rect.x + k), cx(rect.x + rect.w - k));
+        for y in y0..y1 {
+            let dy = y - rect.y;
+            let row = y as usize * self.width * 3;
+            if k <= dy && dy < rect.h - k {
+                // Both coverage masks are solid rectangles on this scanline.
+                if b > 0 {
+                    self.span(row, x0, cx(rect.x + b), s);
+                    self.span(row, cx(rect.x + b), cx(rect.x + rect.w - b), f);
+                    self.span(row, cx(rect.x + rect.w - b), x1, s);
+                } else {
+                    self.span(row, x0, x1, f);
+                }
+                continue;
+            }
+            // Only the two corner pieces need supersample coverage math.
+            self.span(row, xl, xr, if b <= dy && dy < rect.h - b { f } else { s });
+            for x in (x0..xl).chain(xr..x1) {
+                let dx = x - rect.x;
+                let outer = coverage(dx, dy, rect.w, rect.h, r);
+                if outer == 0 {
+                    continue;
+                }
+                let inner = if b > 0 {
+                    coverage(
+                        dx - b,
+                        dy - b,
+                        rect.w - 2 * b,
+                        rect.h - 2 * b,
+                        (r - b).max(0),
+                    )
+                    .min(outer)
+                } else {
+                    outer
+                };
+                let (fa, sa) = (f.map_or(0, |_| inner), s.map_or(0, |_| outer - inner));
+                let at = row + x as usize * 3;
+                let fill = f.unwrap_or([0; 3]);
+                let stroke = s.unwrap_or([0; 3]);
+                for i in 0..3 {
+                    self.bytes[at + i] = ((fa * u32::from(fill[i])
+                        + sa * u32::from(stroke[i])
+                        + (255 - fa - sa) * u32::from(self.bytes[at + i])
+                        + 127)
+                        / 255) as u8;
+                }
+            }
+        }
+    }
+    fn span(&mut self, row: usize, left: i32, right: i32, color: Option<[u8; 3]>) {
+        if let Some(color) = color.filter(|_| left < right) {
+            for px in
+                self.bytes[row + left as usize * 3..row + right as usize * 3].chunks_exact_mut(3)
+            {
+                px.copy_from_slice(&color);
+            }
+        }
+    }
+    #[cfg(test)]
+    fn frame_reference(
+        &mut self,
+        rect: Rect,
+        fill: Option<Color>,
+        stroke: Option<Color>,
+        thickness: i32,
+        radius: i32,
+    ) {
         let max_radius = rect.w.min(rect.h) / 2;
         let r = radius.clamp(0, max_radius.max(0));
         let b = if stroke.is_some() {
@@ -283,11 +365,21 @@ impl Surface {
         }
     }
     fn rect(&mut self, r: Rect, c: Color) {
-        for y in r.y.max(0)..(r.y + r.h).min(self.height as i32) {
-            for x in r.x.max(0)..(r.x + r.w).min(self.width as i32) {
-                let i = (y as usize * self.width + x as usize) * 3;
-                self.bytes[i..i + 3].copy_from_slice(&[c.0, c.1, c.2]);
-            }
+        let x0 = r.x.max(0);
+        let x1 = r.x.saturating_add(r.w).min(self.width as i32);
+        let y0 = r.y.max(0);
+        let y1 = r.y.saturating_add(r.h).min(self.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let stride = self.width * 3;
+        let row = y0 as usize * stride;
+        self.span(row, x0, x1, Some([c.0, c.1, c.2]));
+        let first = row + x0 as usize * 3;
+        let limit = row + x1 as usize * 3;
+        for y in y0 + 1..y1 {
+            let next = y as usize * stride + x0 as usize * 3;
+            self.bytes.copy_within(first..limit, next);
         }
     }
     fn paint_glyph(&mut self, id: u16, x: i32, baseline: i32, size: i32, ink: Color) {
@@ -415,6 +507,58 @@ mod culling_tests {
     use super::*;
     use crate::{dom::Document, layout::layout};
     use std::path::Path;
+    #[test]
+    fn fast_frame_paths_are_byte_exact_on_color_stroke_and_clipping() {
+        let mut state = 0x1343153a_u32;
+        let mut next = |limit: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) % limit
+        };
+        let sc = layout(
+            &Document::parse("<p></p>").unwrap(),
+            72,
+            Path::new("."),
+            Path::new("index.html"),
+        );
+        for i in 0..440 {
+            let r = Rect {
+                x: next(104) as i32 - 40,
+                y: next(102) as i32 - 38,
+                w: next(87) as i32,
+                h: next(91) as i32,
+            };
+            let radius = next(54) as i32;
+            let stroke = next(30) as i32;
+            let a = (i % 3 != 0).then_some(Color(30, 120, 14));
+            let b = (i % 5 != 0).then_some(Color(232, 31, 97));
+            let mut reference = Surface::render(&sc, 69, 0);
+            let mut fast = Surface::render(&sc, 69, 0);
+            reference.rect(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 72,
+                    h: 69,
+                },
+                Color(16, 43, 210),
+            );
+            fast.rect(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 72,
+                    h: 69,
+                },
+                Color(16, 43, 210),
+            );
+            reference.frame_reference(r, a, b, stroke, radius);
+            fast.frame(r, a, b, stroke, radius);
+            assert_eq!(
+                fast.bytes, reference.bytes,
+                "row {i}, {r:?}, r={radius}, b={stroke}"
+            );
+        }
+    }
     #[test]
     fn scrolling_an_indexed_document_does_not_change_any_pixels() {
         let chunks=(0..440).map(|i|format!("<section class='card'><p>Local record {i}</p><p><a href='index.html'>Read detail</a></p></section>")).collect::<String>();
