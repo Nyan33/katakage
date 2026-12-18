@@ -47,7 +47,7 @@ fn dist(v: i32, a: i32, size: i32) -> i64 {
     (a - v).max(v - (a + i64::from(size))).max(0)
 }
 fn shaped_offset(text: &str, style: &Style, x: i32) -> usize {
-    let clusters = font_fallback::clusters(text, style.font, style.font_family);
+    let clusters = font_fallback::clusters(text, style.font, style.typeface());
     clusters
         .iter()
         .flat_map(|c| {
@@ -63,14 +63,14 @@ pub(crate) fn run_rects(r: Rect, text: &str, style: &Style, from: usize, to: usi
     if from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
         return vec![];
     }
-    if !style.font_family.shaped(text) {
+    if !style.typeface().shaped(text) {
         return vec![Rect {
-            x: r.x + style.font_family.measure(&text[..from], style.font),
-            w: style.font_family.measure(&text[from..to], style.font),
+            x: r.x + style.typeface().measure(&text[..from], style.font),
+            w: style.typeface().measure(&text[from..to], style.font),
             ..r
         }];
     }
-    let mut spans: Vec<_> = font_fallback::clusters(text, style.font, style.font_family)
+    let mut spans: Vec<_> = font_fallback::clusters(text, style.font, style.typeface())
         .into_iter()
         .filter(|c| c.start < to && c.end > from && c.right > c.left)
         .map(|c| (c.left, c.right))
@@ -112,13 +112,13 @@ pub(crate) fn point(sc: &Scene, x: i32, y: i32) -> Option<TextPoint> {
         return None;
     };
     let dx = x.saturating_sub(r.x).clamp(0, r.w.max(0));
-    let offset = if style.font_family.shaped(text) {
+    let offset = if style.typeface().shaped(text) {
         shaped_offset(text, style, dx)
     } else {
         let mut x = 0;
         let mut result = text.len();
         for (off, c) in text.char_indices() {
-            let advance = style.font_family.advance(c, style.font);
+            let advance = style.typeface().advance(c, style.font);
             if dx < x + (advance + 1) / 2 {
                 result = off;
                 break;

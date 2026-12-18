@@ -245,13 +245,30 @@ impl Surface {
                 }
                 let base = scale.px(logical_base);
                 let device_font = scale.px(style.font).max(1);
-                if style.font_family.shaped(text) {
-                    let run = font_fallback::shape(text, device_font, style.font_family);
+                let face = style.typeface();
+                if face.shaped(text) {
+                    let logical_clusters = face != font::Typeface::DEFAULT;
+                    let shape_font = if logical_clusters {
+                        style.font
+                    } else {
+                        device_font
+                    };
+                    let run = font_fallback::shape(text, shape_font, face);
                     for placed in run.glyphs {
+                        let x = if logical_clusters {
+                            scale.px(rect.x + placed.x)
+                        } else {
+                            scale.px(rect.x) + placed.x
+                        };
+                        let y = if logical_clusters {
+                            scale.px(logical_base - placed.y)
+                        } else {
+                            base - placed.y
+                        };
                         self.paint_glyph(
                             placed.glyph,
-                            scale.px(rect.x) + placed.x,
-                            base - placed.y,
+                            x,
+                            y,
                             device_font,
                             style.color,
                             style.ink_alpha,

@@ -74,3 +74,47 @@ fn alternative_fonts_change_actual_pixels_and_metrics_and_keep_text_selection_al
     assert_ne!(pixels(&sans), pixels(&serif));
     assert_ne!(pixels(&serif), pixels(&mono));
 }
+
+#[test]
+fn weight_selects_actual_font_files_not_a_stroked_simulation() {
+    let source = r#"<style>.proof {font-weight: 400}
+      .strong {font-weight:bolder}.override {font-weight:bolder; font-weight:1800}
+      .quiet {font-weight:lighter}.initial {font-weight:initial}</style>
+      <main class="proof"><p>Base</p><p class="strong">Bold <a class="quiet">Quiet</a></p>
+      <p class="override">Inherited</p><p class="initial">Standard</p></main>"#;
+    let weights = scene(source, 640)
+        .ops()
+        .iter()
+        .filter_map(|op| match op {
+            Op::Text { text, style, .. } => Some((text.clone(), style.font_weight)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        weights,
+        [
+            ("Base".into(), 400),
+            ("Bold".into(), 700),
+            ("Quiet".into(), 400),
+            ("Inherited".into(), 700),
+            ("Standard".into(), 400),
+        ]
+    );
+    for family in ["sans-serif", "serif", "monospace"] {
+        let w = |weight| {
+            let fixture = format!(
+                "<body style='font-family:{family};font-weight:{weight};font-size:34px'>Katakage</body>"
+            );
+            let d = scene(&fixture, 650);
+            let surface = Surface::render_at_scale(&d, 70, 0, 1.5);
+            let density = surface.bytes.chunks_exact(3).filter(|p| p[0] < 128).count();
+            (density, surface.bytes)
+        };
+        let (normal, plain) = w("normal");
+        let (bold, heavy) = w("bold");
+        assert!(normal > 80 && bold > normal, "{family}: {normal} {bold}");
+        assert_ne!(plain, heavy, "{family}");
+        assert_eq!(w("600").1, heavy);
+        assert_eq!(w("500").1, plain);
+    }
+}

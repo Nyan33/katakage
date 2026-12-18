@@ -45,27 +45,42 @@ pub enum Family {
     Serif,
     Monospace,
 }
-impl Family {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Typeface {
+    pub(crate) family: Family,
+    pub(crate) bold: bool,
+}
+impl Typeface {
+    pub(crate) const DEFAULT: Self = Self::new(Family::SansSerif, false);
+    pub(crate) const ALL: [Self; 6] = [
+        Self::DEFAULT,
+        Self::new(Family::SansSerif, true),
+        Self::new(Family::Serif, false),
+        Self::new(Family::Serif, true),
+        Self::new(Family::Monospace, false),
+        Self::new(Family::Monospace, true),
+    ];
+    const fn new(family: Family, bold: bool) -> Self {
+        Self { family, bold }
+    }
+    pub(crate) fn index(self) -> usize {
+        self.family as usize * 2 + self.bold as usize
+    }
     pub(crate) fn bytes(self) -> &'static [u8] {
-        match self {
-            Self::SansSerif => include_bytes!("../assets/dejavu-sans-2.37.ttf"),
-            Self::Serif => include_bytes!("../assets/dejavu-serif-2.37.ttf"),
-            Self::Monospace => include_bytes!("../assets/dejavu-mono-2.37.ttf"),
+        match (self.family, self.bold) {
+            (Family::SansSerif, false) => include_bytes!("../assets/dejavu-sans-2.37.ttf"),
+            (Family::SansSerif, true) => include_bytes!("../assets/dejavu-sans-bold-2.37.ttf"),
+            (Family::Serif, false) => include_bytes!("../assets/dejavu-serif-2.37.ttf"),
+            (Family::Serif, true) => include_bytes!("../assets/dejavu-serif-bold-2.37.ttf"),
+            (Family::Monospace, false) => include_bytes!("../assets/dejavu-mono-2.37.ttf"),
+            (Family::Monospace, true) => include_bytes!("../assets/dejavu-mono-bold-2.37.ttf"),
         }
     }
     pub(crate) fn shaped(self, s: &str) -> bool {
-        self != Self::SansSerif || s.chars().any(|c| !c.is_ascii() && c != '\u{a0}')
+        self != Self::DEFAULT || s.chars().any(|c| !c.is_ascii() && c != '\u{a0}')
     }
-}
-pub fn advance(c: char, size: i32) -> i32 {
-    Family::SansSerif.advance(c, size)
-}
-pub fn measure(s: &str, size: i32) -> i32 {
-    Family::SansSerif.measure(s, size)
-}
-impl Family {
     pub(crate) fn advance(self, c: char, size: i32) -> i32 {
-        if self != Self::SansSerif || (!c.is_ascii() && c != '\u{a0}') {
+        if self != Self::DEFAULT || (!c.is_ascii() && c != '\u{a0}') {
             let mut data = [0; 4];
             crate::font_fallback::shape(c.encode_utf8(&mut data), size, self).width
         } else {
@@ -79,4 +94,10 @@ impl Family {
             s.chars().map(|c| advance(c, size)).sum()
         }
     }
+}
+pub fn advance(c: char, size: i32) -> i32 {
+    Typeface::DEFAULT.advance(c, size)
+}
+pub fn measure(s: &str, size: i32) -> i32 {
+    Typeface::DEFAULT.measure(s, size)
 }

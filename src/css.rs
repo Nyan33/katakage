@@ -5,7 +5,7 @@ use crate::box_model::{self, BoxModel, Height, Length, Margin};
 pub use crate::color::{Color, Rgba};
 use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
-use crate::font::Family;
+use crate::font::{Family, Typeface};
 use crate::grid::{self, Grid};
 use crate::{
     dom::{Document, Id},
@@ -72,6 +72,7 @@ pub struct Style {
     pub(crate) bg_alpha: u8,
     pub font: i32,
     pub font_family: Family,
+    pub font_weight: u16,
     pub(crate) leading: Leading,
     pub(crate) align: Align,
     pub(crate) dir: Direction,
@@ -96,6 +97,7 @@ impl Default for Style {
             bg_alpha: 255,
             font: 18,
             font_family: Family::SansSerif,
+            font_weight: 400,
             leading: Leading::Normal,
             align: Align::Start,
             dir: Direction::Ltr,
@@ -109,6 +111,14 @@ impl Default for Style {
             marker: Marker::None,
             border_spacing: Length::Px(2000),
             underline: false,
+        }
+    }
+}
+impl Style {
+    pub(crate) fn typeface(&self) -> Typeface {
+        Typeface {
+            family: self.font_family,
+            bold: self.font_weight > 500,
         }
     }
 }
@@ -384,6 +394,29 @@ fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
                 return false;
             };
             s.font_family = family;
+        }
+        "font-weight" => {
+            s.font_weight = match v.to_ascii_lowercase().as_str() {
+                "normal" | "initial" => 400,
+                "bold" => 700,
+                "inherit" | "unset" => parent.font_weight,
+                "bolder" => match parent.font_weight {
+                    1..=349 => 400,
+                    350..=549 => 700,
+                    550..=899 => 900,
+                    w => w,
+                },
+                "lighter" => match parent.font_weight {
+                    100..=549 => 100,
+                    550..=749 => 400,
+                    750..=1000 => 700,
+                    w => w,
+                },
+                _ => match v.parse::<f32>() {
+                    Ok(n) if (1.0..=1000.0).contains(&n) => n.ceil() as u16,
+                    _ => return false,
+                },
+            };
         }
         "line-height" => {
             s.leading = if v == "normal" {
@@ -682,6 +715,7 @@ impl Sheet {
             ink_alpha: parent.ink_alpha,
             font: parent.font,
             font_family: parent.font_family,
+            font_weight: parent.font_weight,
             leading: parent.leading,
             align: parent.align,
             dir: parent.dir,
