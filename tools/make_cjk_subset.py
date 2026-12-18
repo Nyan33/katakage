@@ -18,7 +18,7 @@ opt.name_IDs=["*"]
 opt.name_languages=["*"]
 opt.notdef_outline=True
 builder=subset.Subsetter(options=opt)
-builder.populate(unicodes=kana | set(map(ord,examples)) | {0xFFFD})
+builder.populate(unicodes=kana | set(range(0x20, 0x7f)) | set(map(ord,examples)) | {0xFFFD})
 builder.subset(font)
 full="Katakage Local Japanese"
 ps="KatakageLocalJapanese-Regular"
