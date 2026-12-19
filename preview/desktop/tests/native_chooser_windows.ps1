@@ -18,9 +18,20 @@ public static class KatakageOwnedDialog {
   [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent,IntPtr child);
   [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,StringBuilder name,int n);
+  [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr h,int id);
+  public static bool IsOwnFixture(IntPtr h,int pid) {
+    uint owner;if(h==IntPtr.Zero || GetWindowThreadProcessId(h,out owner)==0 || owner!=pid)return false;
+    var cls=new StringBuilder(128);GetClassName(h,cls,cls.Capacity);
+    var title=new StringBuilder(128);GetWindowText(h,title,title.Capacity);
+    return cls.ToString()=="#32770" && title.ToString()=="Open HTML in this workspace";
+  }
   // Only for descendants of this exact verified common dialog in our own test process.
   public static bool IsFileField(IntPtr dlg,IntPtr input,int pid) {
-    if(input==IntPtr.Zero || !IsChild(dlg,input))return false;
+    if(!IsOwnFixture(dlg,pid) || input==IntPtr.Zero || !IsChild(dlg,input))return false;
+    uint ownerId;GetWindowThreadProcessId(input,out ownerId);if(ownerId!=pid)return false;
+    foreach(int id in new int[]{1148,1152}) {IntPtr host=GetDlgItem(dlg,id);
+      if(host!=IntPtr.Zero && (host==input || IsChild(host,input)))return true;}
     bool field=false;IntPtr h=input;
     for(int i=0;i<16 && h!=IntPtr.Zero && h!=dlg;i++,h=GetParent(h)) {
       uint owner;GetWindowThreadProcessId(h,out owner);if(owner!=pid)return false;
@@ -65,7 +76,7 @@ try {
     $label=($name -replace '[&_:\uFF1A]','').Trim().ToLowerInvariant()
     return $label -in @('file name','filename','nom du fichier','dateiname','nombre de archivo',(-join [char[]]@(0x0438,0x043C,0x044F,0x0020,0x0444,0x0430,0x0439,0x043B,0x0430)),(-join [char[]]@(0x30D5,0x30A1,0x30A4,0x30EB,0x540D)))
   }
-  function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope,$ids) {
+  function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope,$open) {
     $ae=[Windows.Automation.AutomationElement]
     $role=$ae::ControlTypeProperty
     $edit=[Windows.Automation.ControlType]::Edit
@@ -78,7 +89,16 @@ try {
     $unlabelled=[Collections.Generic.List[object]]::new()
     # Accept at most one otherwise unidentified visible *Edit* in the exact
     # fixture dialog. Never consider a search/address bar, or a foreign child.
-    $allowSingle=$dialog.Current.ProcessId -eq $child.Id -and $dialog.Current.Name -ceq 'Open HTML in this workspace' -and [IntPtr]$dialog.Current.NativeWindowHandle -eq $handle
+    # UIA proxy roots can report a zero NativeWindowHandle. Establish identity by
+    # the independently checked native HWND AND a fresh UIA element for that HWND.
+    $allowSingle=([KatakageOwnedDialog]::IsOwnFixture($handle,$child.Id)) -and
+      ($dialog.Current.ProcessId -eq $child.Id) -and
+      ([Windows.Automation.Automation]::Compare($dialog,[Windows.Automation.AutomationElement]::FromHandle($handle)))
+    $spatial=[Collections.Generic.List[object]]::new()
+    $focused=[Collections.Generic.List[object]]::new()
+    $db=$dialog.Current.BoundingRectangle;$ob=$open.Current.BoundingRectangle
+    [void]$script:chooserCandidates.Add(("ownedRoot=$allowSingle providerHandleMatches="+([IntPtr]$dialog.Current.NativeWindowHandle -eq $handle)))
+
     foreach($el in $dialog.FindAll($scope,$cond)){
       if($el.Current.ProcessId -ne $child.Id -or -not $el.Current.IsEnabled){continue}
       $isEdit=$el.Current.ControlType -eq $edit
@@ -107,13 +127,33 @@ try {
       [void]$script:chooserCandidates.Add(("$tag known=$known label=$linked writable=$writable excluded=$negative"))
       if($negative -or -not $writable){continue}
       if(-not $known -and -not $linked){
-        if($allowSingle -and $isEdit -and -not $el.Current.IsOffscreen){$unlabelled.Add($el)}
+        if($allowSingle -and $isEdit){
+          # Use only relationships inside this exact fixture window. Never inspect
+          # global focus. A disconnected runner may mark all UIA controls offscreen.
+          $eb=$el.Current.BoundingRectangle;$inForm=$false
+          if(-not $db.IsEmpty -and -not $ob.IsEmpty -and -not $eb.IsEmpty -and $db.Height -gt 100 -and $eb.Width -gt 16 -and $eb.Height -gt 3){
+            $cy=$eb.Top+$eb.Height/2;$oy=$ob.Top+$ob.Height/2
+            $inForm=($cy -gt $db.Top+$db.Height*0.55) -and ($cy -le $db.Bottom) -and
+              ($eb.Left -ge $db.Left) -and ($eb.Left -lt $ob.Right) -and ($eb.Right -le $db.Right+2) -and
+              ([Math]::Abs($cy-$oy) -le [Math]::Max(64,3*$ob.Height))
+          }
+          $visible=-not $el.Current.IsOffscreen;$focus=$el.Current.HasKeyboardFocus
+          if($visible){$unlabelled.Add($el)}
+          if($inForm){$spatial.Add($el)}
+          if($focus){$focused.Add($el)}
+          [void]$script:chooserCandidates.Add(("eligible visible=$visible nearOpen=$inForm hasFocus=$focus"))
+        }
         continue
       }
       if($isEdit){$edits.Add($el)}else{$combos.Add($el)}
     }
     if($edits.Count -eq 1){return $edits[0]}
     if($edits.Count -eq 0 -and $combos.Count -eq 1){return $combos[0]}
+    [void]$script:chooserCandidates.Add(("counts knownEdit="+$edits.Count+" knownCombo="+$combos.Count+" visible="+$unlabelled.Count+" nearOpen="+$spatial.Count+" focused="+$focused.Count))
+    if($allowSingle -and $edits.Count -eq 0 -and $combos.Count -eq 0 -and $spatial.Count -eq 1){
+      [void]$script:chooserCandidates.Add('selected only writable bottom-form edit adjacent to Open')
+      return $spatial[0]
+    }
     if($allowSingle -and $edits.Count -eq 0 -and $combos.Count -eq 0 -and $unlabelled.Count -eq 1){
       [void]$script:chooserCandidates.Add('selected only visible writable non-address edit')
       return $unlabelled[0]
@@ -134,8 +174,9 @@ try {
         $matchedTitle=$true
         $scope=[Windows.Automation.TreeScope]::Descendants
         $ids=[Windows.Automation.AutomationElement]::AutomationIdProperty
-        $text=Find-FilenameEdit $dlg $h $scope $ids
         $open=$dlg.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ids,'1'))
+        if($null -eq $open -or $open.Current.ProcessId -ne $child.Id){continue}
+        $text=Find-FilenameEdit $dlg $h $scope $open
         if($null -ne $text){$sawEdit=$true}
         if($null -ne $open -and $open.Current.ProcessId -eq $child.Id){$sawOpen=$true}
         if($null -eq $text -or $null -eq $open -or $open.Current.ProcessId -ne $child.Id){continue}
