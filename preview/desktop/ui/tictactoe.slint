@@ -63,6 +63,9 @@ export component GameBoard inherits Rectangle {
             border-color: keys.has-focus && root.cursor==i ? #f5a8bf : square.winning ? #be7894 : square.last-reply ? #87717f : #53454e;
             background: square.winning ? #5b3547 : hit.has-hover && square.playable ? #433540 : #302a31;
             accessible-role:button; accessible-label:square.label;
+            accessible-description:square.winning
+                ? (square.last-reply ? "Winning line. Katakage's last move." : "Winning line.")
+                : (square.last-reply ? "Katakage's last move." : "");
             accessible-enabled:root.interactive && square.playable;
             accessible-action-default=>{if root.interactive && square.playable {root.cursor=i;root.played(i);}}
             Image {

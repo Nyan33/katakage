@@ -3079,7 +3079,31 @@ pub(super) fn tictactoe(out: &Path) -> Result<(), String> {
         !u.get_game_visible() && a.borrow().games.is_empty() && a.borrow().offline_games.is_empty(),
         "closing the final game tab retained transient state",
     )?;
-    println!("PASS native tic-tac-toe route with actual address, keyboard, click, tab history, independent rounds, restart and scope cleanup. Software backend; no OS connection evidence.");
+    // A complete, independently worked-out drawing line in a fresh first
+    // round: use the actual squares, not the Game API or a constructed board.
+    enter(model::TIC_TAC_TOE);
+    for human in [4usize, 2, 3, 8, 7] {
+        expect(
+            cell(human).playable,
+            "a square in the drawing line was not playable",
+        )?;
+        press(human);
+    }
+    expect(
+        u.get_game_finished()
+            && u.get_game_status() == "Draw"
+            && (0..9).all(|i| !cell(i).playable && !cell(i).winning && !cell(i).mark.is_empty()),
+        "a completed human draw did not disable all nine squares or incorrectly showed a winner",
+    )?;
+    let drawn = marks();
+    press(0);
+    key(&u, Key::Return.into());
+    expect(
+        marks() == drawn && u.get_game_status() == "Draw",
+        "playing again on a completed draw altered the board",
+    )?;
+    scene(&off, &u, &a, out, "05-draw.png")?;
+    println!("PASS native tic-tac-toe route with actual address, keyboard, click, tab history, independent rounds, complete drawn game, restart and scope cleanup. Software backend; no OS connection evidence.");
     Ok(())
 }
 
@@ -3169,6 +3193,44 @@ fn game_squares_are_live_accessible_buttons() {
             .filter(|&i| !u.get_game_squares().row_data(i).unwrap().mark.is_empty())
             .count(),
         occupied
+    );
+    let last = &played
+        .iter()
+        .find(|(l, _)| l.ends_with(": Katakage O"))
+        .unwrap()
+        .1;
+    assert_eq!(
+        last.accessible_string_property(Attr::Description).unwrap(),
+        "Katakage's last move."
+    );
+    // Continue an actual losing line with accessible default actions only.
+    // 0,1,3 for the human lets O complete the opposite diagonal.
+    for label in ["Row 1, column 2: empty", "Row 2, column 1: empty"] {
+        let current = nodes();
+        current
+            .iter()
+            .find(|(l, _)| l == label)
+            .unwrap()
+            .1
+            .accessible_action(&AccessibilityAction::Default);
+    }
+    assert_eq!(u.get_game_status(), "Katakage wins");
+    let completed = nodes();
+    let spoken: Vec<_> = completed
+        .iter()
+        .filter(|(l, _)| l.starts_with("Row "))
+        .filter_map(|(_, n)| n.accessible_string_property(Attr::Description))
+        .collect();
+    assert_eq!(
+        spoken
+            .iter()
+            .filter(|s| s.contains("Winning line."))
+            .count(),
+        3
+    );
+    assert_eq!(
+        spoken.iter().filter(|s| s.contains("last move.")).count(),
+        1
     );
     let restart = &played
         .iter()
