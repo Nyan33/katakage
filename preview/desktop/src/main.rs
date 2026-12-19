@@ -1578,6 +1578,18 @@ fn run() -> Result<(), String> {
                 .ok_or("--native-apps-smoke needs a new output directory")?,
         ));
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--window-chrome-smoke")) {
+        return smoke::window_chrome::run(&PathBuf::from(
+            args.next()
+                .ok_or("use a fresh window chrome output folder")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-commands-smoke")) {
+        return native_probe::window_controls::component_commands(&PathBuf::from(
+            args.next()
+                .ok_or("use a fresh native controls output folder")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-controls-driver")) {
         return native_probe::window_controls::run(&PathBuf::from(
             args.next()
