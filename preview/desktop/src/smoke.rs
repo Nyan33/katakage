@@ -2394,3 +2394,230 @@ fn native_choice_fixture_reaches_the_compiled_accessibility_tree() {
         assert!(m.4, "{name}: no geometrical bounds");
     }
 }
+
+/// Deliver actual wheel and keyboard events to the normal desktop component, then
+/// compare the active window's document bitmap with a clean independent paint.
+pub fn wheel_scroll(out: &Path) -> Result<(), String> {
+    use katakage::paint::ScrollPaint;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("reading.html");
+    let article=format!("<title>Daybook</title><style>body{{background:#eee5df}}p{{margin:0;padding:4px;background:rgba(143,84,119,.15)}}</style><h1>Daybook</h1>{}","<p>Café and tea, with a <a href='chapter.html'>small map</a>.</p>".repeat(55));
+    fs::write(&seed, article).map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.path().join("chapter.html"),
+        "<title>Chapter</title><h1>New page</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(720., 500.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-daybook.png")?;
+    let wheel = |dy: f32| {
+        u.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(
+                u.get_page_origin_x() + 170.,
+                u.get_page_origin_y() + 150.,
+            ),
+            delta_x: 0.,
+            delta_y: dy,
+        });
+    };
+    let reference = || -> Result<(), String> {
+        let a = app.borrow();
+        let sc = a.scene.as_ref().ok_or("Missing scene")?;
+        let off = a.browser.active().scroll;
+        let mut f = Surface::render_at_scale(sc, a.size.1, off, a.paint_scale);
+        a.find.decorate(&mut f, sc.height, off);
+        if let Some(sel) = &a.selection.contents {
+            f.mark_selection(sel, sc.height, off);
+        }
+        a.page_focus.ring(sc, &mut f, off);
+        let actual = u
+            .get_page_image()
+            .to_rgb8()
+            .ok_or("No displayed RGB document")?;
+        expect(
+            actual.width() == f.width as u32
+                && actual.height() == f.height as u32
+                && actual.as_bytes() == f.bytes.as_slice(),
+            "Wheel frame differed from independent repaint",
+        )
+    };
+    for (dy, expected) in [(-12., 12), (-20., 32), (8., 24)] {
+        wheel(dy);
+        reference()?;
+        let a = app.borrow();
+        expect(
+            a.browser.active().scroll == expected
+                && matches!(a.last_row_update,Some(ScrollPaint::Reused{repainted_rows}) if repainted_rows==(dy as f32).abs() as usize),
+            "Genuine document wheel did not reuse only the exposed rows",
+        )?;
+    }
+    scene(&off, &u, &app, out, "02-wheel.png")?;
+    chord(&u, Key::Control, "f");
+    key(&u, "Café".into());
+    expect(u.get_has_hits(), "Missing document highlights")?;
+    wheel(-12.);
+    reference()?;
+    expect(
+        app.borrow().clean_frame.is_none(),
+        "Decorated pixels leaked into the clean scroll cache",
+    )?;
+    key(&u, Key::Escape.into());
+    reference()?;
+    wheel(-8.);
+    reference()?;
+    u.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    u.window().set_size(LogicalSize::new(720., 500.));
+    app.borrow_mut().paint(false);
+    wheel(-4.);
+    reference()?;
+    expect(
+        matches!(
+            app.borrow().last_row_update,
+            Some(ScrollPaint::Reused { repainted_rows: 5 })
+        ),
+        "125% DPI should move five physical rows for four aligned logical pixels",
+    )?;
+    wheel(-1.);
+    reference()?;
+    expect(
+        matches!(app.borrow().last_row_update, Some(ScrollPaint::Full)),
+        "A fractional physical row must not reuse stale antialiasing",
+    )?;
+    chord(&u, Key::Control, "l");
+    key(&u, "chapter.html".into());
+    key(&u, Key::Return.into());
+    reference()?;
+    expect(
+        u.get_window_title().contains("Chapter"),
+        "Changed page did not replace the previous cached frame",
+    )?;
+    println!("PASS ordinary desktop wheel: copied only exposed rows, pixels matched a full independent paint; edited Find overlay and local page navigation left no stale pixels.");
+    Ok(())
+}
+
+/// Test independent page zoom using ordinary desktop shortcuts and pointer input.
+/// The test checks responsive layout, chrome geometry, accessibility coordinates,
+/// file navigation, and per-tab state; it never replaces the OS zoom setting.
+pub fn reading_zoom(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("reader.html");
+    fs::write(&seed,"<title>Bookshop</title><style>body{margin:0;color:#253342}.wide{display:block}.small{display:none}@media (max-width:560px){.wide{display:none}.small{display:block}}main{padding:18px}a{font-size:20px}</style><main><h1>Bookshop</h1><p class=wide>Wide layout</p><p class=small>Narrow layout</p><p><a href='chapter.html'>The reading room</a></p><p>Open late.</p></main>").map_err(|e|e.to_string())?;
+    fs::write(
+        tmp.path().join("chapter.html"),
+        "<title>Chapter</title><h1>Into the reading room</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    let a = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &a);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 580.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    a.borrow_mut().sync_views(true);
+    scene(&off, &u, &a, out, "01-actual-size.png")?;
+    let origin = (u.get_page_origin_x(), u.get_page_origin_y());
+    let default_size = a.borrow().size;
+    let visible = |phrase: &str| {
+        a.borrow()
+            .scene
+            .as_ref()
+            .is_some_and(|s| !s.find(phrase, 1).is_empty())
+    };
+    expect(
+        visible("Wide layout") && !visible("Narrow layout"),
+        "Fixture should have a wide layout at 100%",
+    )?;
+    for _ in 0..3 {
+        chord(&u, Key::Control, "+");
+    }
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 150,
+        "Ctrl++ did not reach 150%",
+    )?;
+    scene(&off, &u, &a, out, "02-reflow-150.png")?;
+    expect(
+        origin == (u.get_page_origin_x(), u.get_page_origin_y())
+            && a.borrow().size.0 < default_size.0
+            && !visible("Wide layout")
+            && visible("Narrow layout"),
+        "Zoom stretched the chrome or bitmap instead of reflowing the document",
+    )?;
+    let target = u
+        .get_page_semantics()
+        .iter()
+        .find(|e| e.name.as_str() == "The reading room" && e.actionable)
+        .ok_or("Missing readable link")?;
+    // Use compositor/logical coordinates from the real a11y target, not engine hit geometry.
+    click(
+        &u,
+        origin.0 + target.left as f32 + (target.w as f32 / 2.),
+        origin.1 + target.top as f32 + (target.h as f32 / 2.),
+    );
+    expect(
+        u.get_window_title().contains("Chapter"),
+        "Zoomed native target geometry did not match the actual link hit",
+    )?;
+    chord(&u, Key::Control, "t");
+    chord(&u, Key::Control, "l");
+    key(&u, "reader.html".into());
+    key(&u, Key::Return.into());
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 100 && visible("Wide layout"),
+        "New tab inherited another tab's reading zoom",
+    )?;
+    chord(
+        &u,
+        Key::Control,
+        slint::SharedString::from(Key::Tab).as_str(),
+    );
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 150,
+        "Switching back lost the first tab's zoom",
+    )?;
+    chord(
+        &u,
+        Key::Alt,
+        slint::SharedString::from(Key::LeftArrow).as_str(),
+    );
+    chord(&u, Key::Control, "0");
+    expect(
+        a.borrow().size == default_size && visible("Wide layout"),
+        "Reset did not restore the original article and its layout",
+    )?;
+    for _ in 0..12 {
+        chord(&u, Key::Control, "-");
+    }
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 75,
+        "Could not clamp zoom at the lower bound",
+    )?;
+    for _ in 0..14 {
+        chord(&u, Key::Control, "=");
+    }
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 200,
+        "Could not clamp zoom at the upper bound",
+    )?;
+    chord(&u, Key::Meta, "0");
+    expect(
+        a.borrow().zoom.percent(a.borrow().browser.active().id) == 100,
+        "Meta+0 did not reset page zoom",
+    )?;
+    println!("PASS page zoom: actual Ctrl/Meta shortcuts, responsive reflow with unchanged toolbar, real link clicked through the scaled target, independent tab zoom, reset and both limits.");
+    Ok(())
+}

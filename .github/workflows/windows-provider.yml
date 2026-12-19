@@ -29,6 +29,16 @@ jobs:
         run: |
           $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
           & ./preview/desktop/tests/native_choice_provider_windows.ps1 -Binary $bin -Out 'out/native-choice'
+      - name: Check responsive page zoom and scoped scroll presentation
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & $bin --zoom-smoke out/reading-zoom
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin --scroll-smoke out/reading-scroll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the separate local-app acceptance binary only
         id: apps_build
         if: ${{ always() && steps.build.outcome == 'success' }}

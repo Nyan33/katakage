@@ -170,6 +170,11 @@ export component ShellWindow inherits Window {
         if root.finding && ev.text==Key.Escape {root.action("find-close"); return accept;}
         if root.finding && ev.text==Key.F3 {root.action(ev.modifiers.shift ? "find-prev" : "find-next");return accept;}
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
+            if !root.is-new && !root.missing-file {
+                if ev.text=="+" || ev.text=="=" {root.action("zoom-in");return accept;}
+                if ev.text=="-" {root.action("zoom-out");return accept;}
+                if ev.text=="0" {root.action("zoom-reset");return accept;}
+            }
             if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file {root.action("find-page");}return accept;}
             if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
             if ev.text == "t" || ev.text == "T" {root.action(ev.modifiers.shift ? "reopen" : "new"); return accept; }

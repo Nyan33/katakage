@@ -14,6 +14,7 @@ mod omnibox;
 mod pagefocus;
 mod picker;
 mod profile;
+mod reading_zoom;
 mod selection;
 mod smoke;
 mod standalone;
@@ -80,6 +81,10 @@ struct App {
     scene: Option<Scene>,
     size: (i32, i32),
     paint_scale: f32,
+    zoom: reading_zoom::ReadingZoom,
+    wheel_fraction: f32,
+    clean_frame: Option<Surface>,
+    last_row_update: Option<katakage::paint::ScrollPaint>,
     semantic_generation: i32,
     semantic_viewport: Option<(i32, i32, i32, i32)>,
     corners_scale: f32,
@@ -140,6 +145,10 @@ impl App {
             semantic_generation: 0,
             semantic_viewport: None,
             paint_scale: 0.,
+            zoom: Default::default(),
+            wheel_fraction: 0.,
+            clean_frame: None,
+            last_row_update: None,
             corners_scale: 0.,
             selection: Default::default(),
             page_focus: Default::default(),
@@ -275,6 +284,7 @@ impl App {
             == Some(fresh.document_root());
         self.explicit_folder = !self.builtin_catalog;
         self.browser = fresh;
+        self.zoom = Default::default();
         self.other_sessions = previous;
         self.settings = settings;
         self.pending_document = None;
@@ -282,6 +292,7 @@ impl App {
         self.icons.clear();
         self.view = None;
         self.scene = None;
+        self.clean_frame = None;
         self.document_states.clear();
         self.semantic_viewport = None;
         self.semantic_generation = self.semantic_generation.wrapping_add(1);
@@ -372,6 +383,7 @@ impl App {
     }
     fn reset_view(&mut self, mut v: Option<View>) {
         self.reset_completions();
+        self.wheel_fraction = 0.;
         self.remember_disclosures();
         self.auxiliary = None;
         self.view_owner = self.browser.active().id;
@@ -398,6 +410,7 @@ impl App {
         self.view = v;
         self.cache_current_icon();
         self.scene = None;
+        self.clean_frame = None;
         self.size = (0, 0);
         self.panel.clear();
         self.notice.clear();
@@ -541,7 +554,8 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
- "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if cfg!(feature="qa-local-apps"){items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}items}),
+ "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if cfg!(feature="qa-local-apps"){items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}if self.view.is_some(){items.push(menu("zoom-menu",&format!("Page zoom · {}%",self.zoom.percent(self.browser.active().id)),false));}items}),
+ "zoom-menu"=>("Page zoom","",vec![menu("zoom-out","Smaller",false),menu("zoom-reset","Actual size · 100%",self.zoom.percent(self.browser.active().id)==100),menu("zoom-in","Larger",false)]),
  "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a trusted local page to install it as an app."}else{""},{
     let mut list=Vec::new();
     if self.view.is_some(){list.push(menu("install-app","Install this page as an app…",false));}
@@ -571,15 +585,48 @@ impl App {
         u.set_panel_note(note.into());
         u.set_menu_items(rows(items));
     }
+    fn zoom_factor(&self) -> f32 {
+        f32::from(self.zoom.percent(self.browser.active().id)) / 100.
+    }
+    fn geometry(&self, u: &ShellWindow) -> reading_zoom::Geometry {
+        reading_zoom::Geometry::new(
+            u.get_viewport_width(),
+            u.get_viewport_height(),
+            self.zoom_factor(),
+        )
+    }
+    fn document_point(&self, x: f32, y: f32) -> (i32, i32) {
+        self.ui
+            .upgrade()
+            .map_or((x.floor() as i32, y.floor() as i32), |u| {
+                self.geometry(&u).point(x, y)
+            })
+    }
+    fn zoom_page(&mut self, dir: i8) {
+        if self.view.is_none() {
+            return;
+        }
+        let id = self.browser.active().id;
+        if self.zoom.set(id, dir, &self.browser.tabs) {
+            self.wheel_fraction = 0.;
+            self.auxiliary = None;
+            self.clean_frame = None;
+            self.paint(false);
+        }
+    }
     fn paint(&mut self, scroll_only: bool) {
         let Some(v) = self.view.as_ref() else { return };
         let Some(u) = self.ui.upgrade() else { return };
-        let w = (u.get_viewport_width().round() as i32).clamp(1, 4096);
-        let h = (u.get_viewport_height().round() as i32).clamp(1, 4096);
-        let scale = u.window().scale_factor();
+        let geo = self.geometry(&u);
+        let (w, h) = (geo.css_w, geo.css_h);
+        let scale = u.window().scale_factor() * self.zoom_factor();
         if (w, h) == self.size && self.paint_scale == scale && !scroll_only && self.scene.is_some()
         {
             return;
+        }
+        let same_target = self.size == (w, h) && self.paint_scale == scale && self.scene.is_some();
+        if !same_target {
+            self.clean_frame = None;
         }
         if self.scene.is_none() || self.size != (w, h) {
             self.selection = Default::default(); // A width reflow creates a new text-position epoch.
@@ -604,13 +651,14 @@ impl App {
             let nodes = docsem::visible(s, w, h, off)
                 .into_iter()
                 .filter_map(|e| {
+                    let rect = geo.rect(e.rect);
                     Some(DocumentSemantic {
                         id: i32::try_from(e.id).ok()?,
                         generation: self.semantic_generation,
-                        left: e.rect.x,
-                        top: e.rect.y,
-                        w: e.rect.w,
-                        h: e.rect.h,
+                        left: rect.x,
+                        top: rect.y,
+                        w: rect.w,
+                        h: rect.h,
                         name: e.name.into(),
                         detail: e.detail.into(),
                         actionable: e.kind != docsem::Kind::Heading && !e.disabled,
@@ -623,7 +671,18 @@ impl App {
             u.set_page_semantics(rows(nodes));
             self.semantic_viewport = Some(key);
         }
-        let mut out = Surface::render_at_scale(s, h, off, scale);
+        // The engine can move unchanged rows rather than rasterizing every glyph on
+        // every wheel tick. Never carry decorated pixels, another page or stale DPI.
+        let decorated = (self.find.opened && !self.find.hits.is_empty())
+            || self.selection.contents.is_some()
+            || self.page_focus.id.is_some();
+        let mut out = if let Some(mut frame) = self.clean_frame.take() {
+            self.last_row_update = Some(frame.scroll_to(s, off));
+            frame
+        } else {
+            self.last_row_update = None;
+            Surface::render_at_scale(s, h, off, scale)
+        };
         self.find.decorate(&mut out, s.height, off);
         if let Some(sel) = &self.selection.contents {
             out.mark_selection(sel, s.height, off);
@@ -632,6 +691,11 @@ impl App {
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(out.width as u32, out.height as u32);
         buffer.make_mut_bytes().copy_from_slice(&out.bytes);
         u.set_page_image(slint::Image::from_rgb8(buffer));
+        // Bound extra memory to one small/medium RGB frame per window. On a very
+        // large display we still paint correctly without retaining a duplicate.
+        if !decorated && out.bytes.len() <= 8 * 1024 * 1024 {
+            self.clean_frame = Some(out);
+        }
     }
     fn focus_step(&mut self, back: bool) -> bool {
         let Some(scene) = self.scene.as_ref() else {
@@ -732,10 +796,16 @@ impl App {
         self.paint(true);
     }
     fn scroll(&mut self, delta: f32) {
+        let Some(u) = self.ui.upgrade() else {
+            return;
+        };
+        let dd = self.geometry(&u).delta(delta) + self.wheel_fraction;
+        let steps = dd.round();
+        self.wheel_fraction = dd - steps;
         if let Some(s) = self.scene.as_ref() {
             let t = self.browser.active_mut();
             let old = t.scroll;
-            t.set_scroll((old - delta.round() as i32).clamp(0, (s.height - self.size.1).max(0)));
+            t.set_scroll((old - steps as i32).clamp(0, (s.height - self.size.1).max(0)));
             if old != t.scroll {
                 self.paint(true)
             }
@@ -803,6 +873,24 @@ impl App {
                 || act.starts_with("remove-app:") =>
             {
                 return self.app_command(act);
+            }
+            "zoom-in" | "zoom-out" | "zoom-reset" => {
+                self.zoom_page(match act {
+                    "zoom-in" => 1,
+                    "zoom-out" => -1,
+                    _ => 0,
+                });
+                if self.panel == "zoom-menu" {
+                    self.sync_menu();
+                }
+                return Ok(());
+            }
+            "zoom-menu" => {
+                if self.view.is_some() {
+                    self.panel = "zoom-menu".into();
+                    self.sync_menu();
+                }
+                return Ok(());
             }
             "find-page" => {
                 if self.view.is_some() {
@@ -1015,6 +1103,9 @@ fn wire_with_picker(
                     | "back"
                     | "forward"
                     | "find-page"
+                    | "zoom-in"
+                    | "zoom-out"
+                    | "zoom-reset"
                     | "find-next"
                     | "find-prev"
                     | "find-close"
@@ -1112,7 +1203,7 @@ fn wire_with_picker(
     let s = a.clone();
     u.on_auxiliary_link(move |down, x, y| {
         let mut b = s.borrow_mut();
-        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let (x, y) = b.document_point(x, y);
         let hit = b
             .scene
             .as_ref()
@@ -1133,8 +1224,7 @@ fn wire_with_picker(
     let s = a.clone();
     u.on_page_pointer(move |phase, x, y| {
         let mut b = s.borrow_mut();
-        let x = x.floor() as i32;
-        let y = y.floor() as i32;
+        let (x, y) = b.document_point(x, y);
         let scroll = b.browser.active().scroll;
         let App {
             scene, selection, ..
@@ -1253,6 +1343,18 @@ fn run() -> Result<(), String> {
         return smoke::local_apps(&PathBuf::from(
             args.next()
                 .ok_or("--apps-smoke needs an output directory")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--zoom-smoke")) {
+        return smoke::reading_zoom(&PathBuf::from(
+            args.next()
+                .ok_or("--zoom-smoke needs an output directory")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--scroll-smoke")) {
+        return smoke::wheel_scroll(&PathBuf::from(
+            args.next()
+                .ok_or("--scroll-smoke needs an output directory")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--folder-smoke")) {
