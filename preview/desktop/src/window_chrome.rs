@@ -33,6 +33,10 @@ fn synchronize(u: &ShellWindow) {
 /// or in a separately saved local app. Unknown commands are ignored.
 pub(super) fn install(u: &ShellWindow) {
     u.set_custom_window_chrome(!u.get_standalone());
+    // Only the explicit disposable fixture logs which caption command it received.
+    // The ordinary browser never logs input or window state.
+    let trace = std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--native-window-controls-driver"));
     let owner = u.as_weak();
     u.on_window_command(move |cmd| {
         let Some(u) = owner.upgrade() else { return };
@@ -62,6 +66,9 @@ pub(super) fn install(u: &ShellWindow) {
                         edge(s).is_some_and(|e| native.drag_resize_window(e).is_ok())
                     }
                 });
+                if trace {
+                    eprintln!("Owned native caption command {s}, accepted {supported:?}, maximized {:?}, size {:?}",win.with_winit_window(|w|w.is_maximized()),win.size());
+                }
                 if supported == Some(false) {
                     // An unusual backend may reject client-managed gestures.
                     // Give control back to the OS rather than stranding the window.

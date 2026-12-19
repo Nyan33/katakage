@@ -78,14 +78,24 @@ def main():
             def click(x,y):
                 assert owner();motion(d,-1,x,y,0);sync(d,0);time.sleep(.08)
                 button(d,1,1,0);sync(d,0);button(d,1,0,0);sync(d,0)
-            before=rect(); x,y,w,h=before
+            def settled():
+                # Openbox sends several ConfigureNotify events for one native
+                # drag. Do not start the next edge press at an intermediate position.
+                for _ in range(9):
+                    p=rect();time.sleep(.12)
+                    if rect()==p:
+                        time.sleep(.15)
+                        if rect()==p:return p
+                raise RuntimeError("The owned window geometry did not settle")
+            before=settled(); x,y,w,h=before
             drag(x+180,y+12,94,58)
             moved=wait(lambda:(r if (r:=rect())[0]-x>=55 and r[1]-y>=30 and r[2:]==before[2:] else None),
                       "real title-bar drag did not move the OS window")
-            x,y,w,h=moved
+            moved=settled(); x,y,w,h=moved
+            print("Owned geometry before and after title drag:",before,moved,"scale",ready["frame"]["scale"],flush=True)
             drag(x+w-2,y+h-2,55,43)
             bigger=wait(lambda:(r if (r:=rect())[2]>=w+25 and r[3]>=h+20 else None),"real bottom-right drag did not resize the OS window")
-            x,y,w,h=bigger
+            bigger=settled(); x,y,w,h=bigger
             click(x+w-48,y+12)
             def maximized():
                 states=read("xprop","-id",win,"_NET_WM_STATE")
@@ -100,6 +110,8 @@ def main():
                 "maximize_restore":True,"close_saved":True,"before":before,"moved":moved,"resized":bigger,"maximized":full}),encoding="utf-8")
             print("PASS private real X11 WM: title-bar drag moved the window, border drag resized it, actual triangle clicks maximized/restored/closed the same fixture.")
         except Exception:
+            if "rect" in locals() and owner():
+                print("Owned OS rectangle and constraints:",rect(),read("xprop","-id",win,"WM_NORMAL_HINTS","_NET_WM_ALLOWED_ACTIONS","_NET_FRAME_EXTENTS")[-1200:],file=sys.stderr)
             log=tmp/"own-browser.log"
             if log.is_file():
                 print("Owned fixture log:",log.read_text(errors="replace")[-2600:], file=sys.stderr)
