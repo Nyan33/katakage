@@ -8,6 +8,8 @@ An independent browser experiment with its own local HTML layout and CPU rendere
 
 [The same document at 320 pixels](docs/field-note-narrow.png). These two images are engine frames, not a screenshot of the native shell.
 
+Next product milestone: [read a live Wikipedia article](docs/roadmap.md). This is planned, not supported yet.
+
 ## Try it
 
 Install Rust with Cargo (the repository pins 1.85.1). Run from the checkout:
