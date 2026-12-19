@@ -75,6 +75,10 @@ try {
       [Windows.Automation.PropertyCondition]::new($role,$combo))
     $edits=[Collections.Generic.List[object]]::new()
     $combos=[Collections.Generic.List[object]]::new()
+    $unlabelled=[Collections.Generic.List[object]]::new()
+    # Accept at most one otherwise unidentified visible *Edit* in the exact
+    # fixture dialog. Never consider a search/address bar, or a foreign child.
+    $allowSingle=$dialog.Current.ProcessId -eq $child.Id -and $dialog.Current.Name -ceq 'Open HTML in this workspace' -and [IntPtr]$dialog.Current.NativeWindowHandle -eq $handle
     foreach($el in $dialog.FindAll($scope,$cond)){
       if($el.Current.ProcessId -ne $child.Id -or -not $el.Current.IsEnabled){continue}
       $isEdit=$el.Current.ControlType -eq $edit
@@ -101,11 +105,19 @@ try {
       # Diagnostics deliberately contain no control captions, typed text, file paths,
       # unknown automation IDs or unrelated window data.
       [void]$script:chooserCandidates.Add(("$tag known=$known label=$linked writable=$writable excluded=$negative"))
-      if($negative -or -not $writable -or (-not $known -and -not $linked)){continue}
+      if($negative -or -not $writable){continue}
+      if(-not $known -and -not $linked){
+        if($allowSingle -and $isEdit -and -not $el.Current.IsOffscreen){$unlabelled.Add($el)}
+        continue
+      }
       if($isEdit){$edits.Add($el)}else{$combos.Add($el)}
     }
     if($edits.Count -eq 1){return $edits[0]}
     if($edits.Count -eq 0 -and $combos.Count -eq 1){return $combos[0]}
+    if($allowSingle -and $edits.Count -eq 0 -and $combos.Count -eq 0 -and $unlabelled.Count -eq 1){
+      [void]$script:chooserCandidates.Add('selected only visible writable non-address edit')
+      return $unlabelled[0]
+    }
     return $null
   }
   while([DateTime]::UtcNow -lt $until -and -not $child.HasExited -and -not $clicked) {
@@ -131,7 +143,9 @@ try {
         if(-not $text.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or $value.Current.IsReadOnly){continue}
         $press=$null
         if(-not $open.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$press)){continue}
-        $value.SetValue([string]$r.filename);$press.Invoke();$clicked=$true;break
+        $value.SetValue([string]$r.filename)
+        if([string]$value.Current.Value -cne [string]$r.filename){throw 'Owned filename field did not accept the entire fixture path.'}
+        $press.Invoke();$clicked=$true;break
       }catch [Windows.Automation.ElementNotAvailableException]{continue}
     }
   }

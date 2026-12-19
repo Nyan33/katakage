@@ -174,6 +174,14 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
             if u.get_window_title().as_str()!="Chosen by native dialog | Katakage" || !u.get_address().contains("Native%20chooser%20sample.html"){
                 return Err("The system dialog returned without opening the exact supplied document.".into());
             }
+            {
+                let app=app.borrow();
+                let view=app.view.as_ref().ok_or("Dialog returned no live document.")?;
+                let expected=selected.canonicalize().map_err(|e|e.to_string())?;
+                if view.page.path!=expected || !app.scene.as_ref().is_some_and(|s| !s.find("Native picker receipt",1).is_empty()) {
+                    return Err("File chooser did not render the exact expected document and its distinct body text.".into());
+                }
+            }
             let frame=snapshot(&u,&out,"native-chosen.png")?;
             let receipt=serde_json::json!({"status":"passed","pid":std::process::id(),"scope":"disposable local HTML","surface":frame});
             fs::write(out.join("native-chooser-receipt.json"),serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
