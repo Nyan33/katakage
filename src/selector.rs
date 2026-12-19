@@ -1,7 +1,10 @@
 //! A deliberately bounded static selector subset. Parent-only chains use a
 //! compact ancestor walk; sibling chains revisit no candidate for a step.
 //! No stylesheet can execute code here.
-use crate::dom::{Document, Id, Kind, Node};
+use crate::{
+    css_rules::Parts,
+    dom::{Document, Id, Kind, Node},
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug)]
@@ -66,10 +69,30 @@ impl Attr {
     }
 }
 #[derive(Clone, Copy, Debug)]
-enum Nth {
-    Odd,
-    Even,
-    Index(usize),
+struct Nth {
+    stride: i32,
+    start: i32,
+}
+impl Nth {
+    fn has(self, position: u32) -> bool {
+        let p = i64::from(position) - i64::from(self.start);
+        let a = i64::from(self.stride);
+        if a == 0 {
+            p == 0
+        } else {
+            p % a == 0 && p / a >= 0
+        }
+    }
+}
+#[derive(Clone, Debug)]
+struct SelectAny {
+    selectors: Vec<Selector>,
+    negate: bool,
+}
+impl SelectAny {
+    fn has(&self, d: &Document, id: Id) -> bool {
+        self.selectors.iter().any(|s| s.matches(d, id)) != self.negate
+    }
 }
 #[derive(Clone, Debug, Default)]
 struct Part {
@@ -77,6 +100,7 @@ struct Part {
     ids: Vec<String>,
     classes: Vec<String>,
     attrs: Vec<Attr>,
+    tests: Vec<SelectAny>,
     root: bool,
     link: bool,
     empty: bool,
@@ -98,6 +122,7 @@ impl Part {
                     .is_some_and(|s| s.split_ascii_whitespace().any(|c| c == class))
             })
             && self.attrs.iter().all(|at| at.allows(n))
+            && self.tests.iter().all(|selector| selector.has(d, id))
             && (!self.link || matches!(n.tag(), "a" | "area" | "link") && n.attr("href").is_some())
             && (!self.empty || n.children.is_empty())
             && (!self.root || n.parent.is_some_and(|p| d.nodes[p].tag() == "#document"));
@@ -115,11 +140,7 @@ impl Part {
             return false;
         }
         if let Some(nth) = self.nth {
-            return match nth {
-                Nth::Odd => position % 2 == 1,
-                Nth::Even => position % 2 == 0,
-                Nth::Index(i) => i == position as usize,
-            };
+            return nth.has(position);
         }
         true
     }
@@ -227,34 +248,93 @@ fn attr(b: &[u8], i: &mut usize) -> Option<Attr> {
         fold,
     })
 }
-fn nth(b: &[u8], i: &mut usize) -> Option<Nth> {
+fn arguments<'a>(b: &'a [u8], i: &mut usize) -> Option<&'a str> {
     if b.get(*i) != Some(&b'(') {
         return None;
     }
     *i += 1;
-    let begin = *i;
-    while b.get(*i).is_some_and(|c| *c != b')') {
+    let start = *i;
+    let mut depth = 1u32;
+    let mut quote = None;
+    while let Some(&c) = b.get(*i) {
+        let j = *i;
         *i += 1;
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == b'\\' {
+                *i += 1;
+            }
+            continue;
+        }
+        match c {
+            b'\'' | b'"' => quote = Some(c),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return std::str::from_utf8(&b[start..j]).ok();
+                }
+            }
+            _ => {}
+        }
     }
-    if b.get(*i) != Some(&b')') {
-        return None;
+    None
+}
+fn nth(b: &[u8], i: &mut usize) -> Option<Nth> {
+    let v = arguments(b, i)?.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "odd" => {
+            return Some(Nth {
+                stride: 2,
+                start: 1,
+            })
+        }
+        "even" => {
+            return Some(Nth {
+                stride: 2,
+                start: 0,
+            })
+        }
+        _ => {}
     }
-    let text = std::str::from_utf8(&b[begin..*i])
-        .ok()?
-        .trim()
-        .to_ascii_lowercase();
-    *i += 1;
-    Some(match text.as_str() {
-        "odd" => Nth::Odd,
-        "even" => Nth::Even,
-        _ => Nth::Index(text.parse().ok()?),
-    })
+    let Some((a, suffix)) = v.split_once('n') else {
+        return Some(Nth {
+            stride: 0,
+            start: v.parse().ok()?,
+        });
+    };
+    let stride: i32 = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => a.parse().ok()?,
+    };
+    let tail = suffix.trim_start();
+    let start = if tail.is_empty() {
+        0
+    } else {
+        let digits = tail.get(1..)?.trim_start();
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let b: i32 = digits.parse().ok()?;
+        match tail.as_bytes()[0] {
+            b'+' => b,
+            b'-' => -b,
+            _ => return None,
+        }
+    };
+    Some(Nth { stride, start })
 }
 impl Selector {
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        if text.len() > 512 {
+        Self::parse_inner(text, 0, &mut 24)
+    }
+    fn parse_inner(text: &str, depth: u8, budget: &mut u8) -> Option<Self> {
+        if text.len() > 512 || depth > 4 || *budget == 0 {
             return None;
         }
+        *budget -= 1;
         let b = text.trim().as_bytes();
         let mut i = 0;
         let mut s = Self {
@@ -293,7 +373,33 @@ impl Selector {
                                 s.rank.0 += 1;
                             }
                             _ => {
-                                match name.to_ascii_lowercase().as_str() {
+                                let name = name.to_ascii_lowercase();
+                                match name.as_str() {
+                                    "is" | "where" | "not" => {
+                                        let a = arguments(b, &mut i)?;
+                                        let mut selectors = Vec::new();
+                                        for (index, member) in Parts::new(a, b',').enumerate() {
+                                            if index >= 16 {
+                                                return None;
+                                            }
+                                            match Self::parse_inner(member, depth + 1, budget) {
+                                                Some(v) => selectors.push(v),
+                                                None if name == "not" => return None,
+                                                None => {}
+                                            }
+                                        }
+                                        let sp = selectors.iter().map(|s| s.rank).max()?;
+                                        if name != "where" {
+                                            s.rank.0 += sp.0;
+                                            s.rank.1 += sp.1;
+                                            s.rank.2 += sp.2;
+                                        }
+                                        p.tests.push(SelectAny {
+                                            selectors,
+                                            negate: name == "not",
+                                        });
+                                        continue;
+                                    }
                                     "root" => p.root = true,
                                     "any-link" | "link" => p.link = true,
                                     "empty" => p.empty = true,
@@ -430,6 +536,50 @@ impl Selector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_logical_selectors_and_an_plus_b() {
+        let d = Document::parse("<main><ul><li class=category>One</li><li class=hidden>Two</li><li>Three</li><li id=four>Four</li><li>Five</li></ul></main>").unwrap();
+        let items: Vec<_> = d
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.tag() == "li")
+            .map(|(i, _)| i)
+            .collect();
+        let picks = |s| {
+            let rule = Selector::parse(s).unwrap();
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, &i)| rule.matches(&d, i))
+                .map(|(n, _)| n + 1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(picks("main li:nth-child(2n + 1):not(.hidden)"), [1, 3, 5]);
+        assert_eq!(picks("li:is(ul > .category, #four)"), [1, 4]);
+        assert_eq!(picks("li:where(.hidden, :unknown)"), [2]);
+        assert_eq!(
+            picks("li:nth-child(-n + 3):not(:is(.hidden, .none))"),
+            [1, 3]
+        );
+        assert_eq!(picks("li:nth-child(3n-2)"), [1, 4]);
+        assert_eq!(
+            Selector::parse("li:where(#four,.hidden)").unwrap().rank,
+            (0, 0, 1)
+        );
+        assert_eq!(
+            Selector::parse("li:is(#four,.hidden)").unwrap().rank,
+            (1, 0, 1)
+        );
+        assert_eq!(
+            Selector::parse("li:not(.hidden, [id])").unwrap().rank,
+            (0, 1, 1)
+        );
+        assert!(Selector::parse("li:not(.hidden,:unknown)").is_none());
+        assert!(Selector::parse("li:nth-child(2 n+2)").is_none());
+        assert!(Selector::parse("li:nth-child(n + +2)").is_none());
+    }
+
     #[test]
     fn sibling_chains_use_only_elements_and_preserve_scope() {
         let d = Document::parse("<main><h2 class=section>One</h2> stray <!-- note --><div><p><a id=record href=read>Read</a></p></div><aside><a id=other>Other</a></aside></main><footer><div><p><a id=separate href=x>Separate</a></p></div></footer>").unwrap();
