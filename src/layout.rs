@@ -229,6 +229,10 @@ impl Scene {
     ) -> Option<crate::TextSelection> {
         text_selection::select(self, anchor, focus)
     }
+    /// One Unicode word segment under painted text. Blank page areas never select a neighbour.
+    pub fn word_at(&self, x: i32, document_y: i32) -> Option<crate::TextSelection> {
+        crate::text_word::at(self, x, document_y)
+    }
     /// All selectable text laid out in this document, including below the fold.
     /// No browser chrome or clipboard interaction occurs here.
     pub fn select_all_text(&self) -> Option<crate::TextSelection> {

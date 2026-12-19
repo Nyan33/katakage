@@ -1275,6 +1275,19 @@ fn wire_with_picker(
                     b.paint(true);
                 }
             }
+            4 => {
+                // TouchArea emits double-click before the corresponding pointer-up.
+                // Consume that release without firing an underlying action.
+                if sc.interactive_at(x, y + scroll).is_some() {
+                    return;
+                }
+                selection.cancel();
+                let next = sc.word_at(x, y + scroll);
+                if selection.contents != next {
+                    selection.contents = next;
+                    b.paint(true);
+                }
+            }
             _ => selection.cancel(),
         }
     });

@@ -111,3 +111,22 @@ fn whole_page_obeys_layout_visibility_and_source_order_without_viewport_clipping
     );
     assert!(sc.select_all_text().is_none());
 }
+
+#[test]
+fn words_follow_visible_ink_across_inline_runs_without_selecting_empty_space() {
+    let doc=Document::parse("<main style='font-family:serif;font-size:20px'><p>graph<em>ite</em> cafe&#x301; שלום can't.</p><p style='margin-top:110px'>last</p></main>").unwrap();
+    let sc = layout::layout_viewport(&doc, 420, 290, Path::new("."), Path::new("index.html"));
+    let grab = |needle: &str| {
+        let found = sc.find(needle, 1);
+        let b = found[0].bounds[0];
+        sc.word_at(b.x + b.w / 2, b.y + b.h / 2).unwrap()
+    };
+    assert_eq!(grab("ite").text, "graphite");
+    assert_eq!(grab("caf").text, "cafe\u{301}");
+    assert_eq!(grab("שלום").text, "שלום");
+    assert_eq!(grab("can").text, "can't");
+    assert_eq!(grab(".").text, ".");
+    assert!(sc.word_at(410, 90).is_none());
+    assert!(sc.word_at(-20, -20).is_none());
+    assert!(grab("ite").bounds.len() >= 2);
+}

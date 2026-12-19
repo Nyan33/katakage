@@ -32,6 +32,15 @@ pub struct TextPoint {
     fragment: usize,
     offset: usize,
 }
+impl TextPoint {
+    pub(crate) fn in_scene(sc: &Scene, fragment: usize, offset: usize) -> Self {
+        Self {
+            epoch: sc.text_epoch,
+            fragment,
+            offset,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextSelection {
     pub text: String,

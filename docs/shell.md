@@ -116,3 +116,5 @@ This prototype does not install a system shortcut, access public websites, run m
 ### Zoom a local reading tab
 
 Use **Menu → Page zoom** or **Ctrl/Cmd +**, **−** and **0** to enlarge, reduce or reset the current document. Available levels are 75, 90, 100, 110, 125, 150, 175 and 200 percent. The document lays itself out again at the new reading width; the tab strip and toolbar keep the same size. Links and accessibility targets follow the document. Zoom applies just to this tab for its lifetime, not other tabs, system scaling or saved website preferences.
+
+Double-click a word in the document to highlight its original text. A split inline style does not break the word; whitespace outside text does not select a neighbouring line. Only an explicit Copy writes the selected text to the clipboard. The engine uses Unicode word boundaries, not a language-specific dictionary.

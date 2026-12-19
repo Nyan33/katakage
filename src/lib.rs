@@ -42,3 +42,5 @@ pub use semantics::Heading;
 pub mod controls;
 
 mod palette_vars;
+
+mod text_word;

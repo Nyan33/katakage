@@ -338,6 +338,7 @@ export component ShellWindow inherits Window {
                         }
                         if e.kind==PointerEventKind.cancel {self.alternate-click=false;root.page-pointer(3,0,0);}
                     }
+                    double-clicked=>{if !self.alternate-click {root.page-pointer(4,self.mouse-x/1px,self.mouse-y/1px);}}
                     moved=>{if self.pressed && !self.alternate-click {root.page-pointer(1,self.mouse-x/1px,self.mouse-y/1px);}}
                     scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
                 Rectangle {

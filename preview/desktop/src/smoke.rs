@@ -949,6 +949,15 @@ pub fn selection(out: &Path) -> Result<(), String> {
         });
     };
     let clip = || TEST_CLIP.with(|c| c.borrow().clone());
+    let (ws, we) = endpoints("morning")?;
+    let wx = (ws.x + we.x) / 2.;
+    click(&u, wx, ws.y);
+    click(&u, wx, ws.y);
+    expect(
+        u.invoke_selection_text().as_str() == "morning" && clip().is_none(),
+        "Double-click on the ordinary page did not select only the word without copying",
+    )?;
+    key(&u, Key::Escape.into());
     let (a, b) = endpoints("Graphite and raspberry")?;
     drag(a, b);
     expect(
