@@ -27,27 +27,7 @@ fn media_branch(mut q: &str, w: i32, h: Option<i32>) -> bool {
         let Some((property, limit)) = check.split_once(':') else {
             return false;
         };
-        let value = limit.trim();
-        let Some(bound) = value
-            .strip_suffix("px")
-            .or_else(|| (value == "0").then_some(value))
-            .and_then(|v| v.parse::<f32>().ok())
-        else {
-            return false;
-        };
-        if !bound.is_finite() || bound < 0.0 {
-            return false;
-        }
-        let width = w as f32;
-        if !match property.trim() {
-            "min-width" => width >= bound,
-            "max-width" => width <= bound,
-            "width" => width == bound,
-            "min-height" => h.is_some_and(|v| v as f32 >= bound),
-            "max-height" => h.is_some_and(|v| v as f32 <= bound),
-            "height" => h.is_some_and(|v| v as f32 == bound),
-            _ => false,
-        } {
+        if !condition(property.trim(), limit.trim(), w, h) {
             return false;
         }
         if rest.trim().is_empty() {
@@ -57,6 +37,61 @@ fn media_branch(mut q: &str, w: i32, h: Option<i32>) -> bool {
             return false;
         };
         q = remainder;
+    }
+}
+fn condition(key: &str, value: &str, w: i32, h: Option<i32>) -> bool {
+    if key == "orientation" {
+        return h.filter(|h| *h > 0 && w > 0).is_some_and(|h| match value {
+            "portrait" => h >= w,
+            "landscape" => w > h,
+            _ => false,
+        });
+    }
+    if matches!(
+        key,
+        "min-aspect-ratio" | "max-aspect-ratio" | "aspect-ratio"
+    ) {
+        let Some(h) = h.filter(|h| *h > 0 && w > 0) else {
+            return false;
+        };
+        let (num, den) = value.split_once('/').unwrap_or((value, "1"));
+        // Accept positive, bounded ratio components only. Compare cross products
+        // in f64 so common ratios match exactly at e.g. 1280 by 720.
+        let positive = |x: &str| {
+            x.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0. && *v <= 1e9)
+        };
+        let (Some(n), Some(d)) = (positive(num), positive(den)) else {
+            return false;
+        };
+        let a = f64::from(w) * d;
+        let b = f64::from(h) * n;
+        return match key {
+            "min-aspect-ratio" => a >= b,
+            "max-aspect-ratio" => a <= b,
+            _ => a == b,
+        };
+    }
+    let Some(bound) = value
+        .strip_suffix("px")
+        .or_else(|| (value == "0").then_some(value))
+        .and_then(|v| v.parse::<f32>().ok())
+    else {
+        return false;
+    };
+    if !bound.is_finite() || bound < 0. {
+        return false;
+    }
+    match key {
+        "min-width" => w as f32 >= bound,
+        "max-width" => w as f32 <= bound,
+        "width" => w as f32 == bound,
+        "min-height" => h.is_some_and(|v| v as f32 >= bound),
+        "max-height" => h.is_some_and(|v| v as f32 <= bound),
+        "height" => h.is_some_and(|v| v as f32 == bound),
+        _ => false,
     }
 }
 fn and(rest: &str) -> Option<&str> {
@@ -224,6 +259,39 @@ mod tests {
         assert!(!media_matches("(width: 200px)", 201, None));
         assert!(!media_matches("screening, (unknown: 200px)", 200, None));
         assert!(!media_matches("not screen", 200, None));
+    }
+
+    #[test]
+    fn viewport_orientation_and_ratio_are_not_inferred_without_height() {
+        assert!(media_matches(
+            "screen and (orientation: landscape) and (aspect-ratio: 16/9)",
+            1280,
+            Some(720)
+        ));
+        assert!(media_matches(
+            "(orientation: portrait) and (min-aspect-ratio: 1)",
+            480,
+            Some(480)
+        ));
+        assert!(media_matches(
+            "(max-aspect-ratio: 1/2), (min-width: 999px)",
+            360,
+            Some(800)
+        ));
+        for condition in [
+            "(max-aspect-ratio: 0/0)",
+            "(aspect-ratio: 2/0)",
+            "(orientation: square)",
+            "(aspect-ratio: -1/2)",
+            "(aspect-ratio: 1 / 2 / 3)",
+        ] {
+            assert!(!media_matches(condition, 480, Some(480)));
+        }
+        assert!(!media_matches(
+            "(orientation: portrait), (min-aspect-ratio: 1)",
+            480,
+            None
+        ));
     }
     #[test]
     fn nested_rules_preserve_following_rules() {

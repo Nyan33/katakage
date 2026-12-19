@@ -92,3 +92,23 @@ fn unchanged_plain_document_does_not_need_reflow_only_for_screen_density() {
         assert!(!sc.has_responsive_images());
     }
 }
+
+#[test]
+fn same_width_new_height_reselects_both_local_art_and_stylesheet() {
+    use katakage::css::Color;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let v = View::open_in(&root, &root.join("viewport-test.html")).unwrap();
+    let state = |h| {
+        let s = v.layout_viewport(480, h);
+        assert!(s.warnings.is_empty());
+        let img = s.ops().iter().find_map(|op| match op {
+            Op::Image(_, im) => Some(im.width),
+            _ => None,
+        });
+        (s.canvas, img)
+    };
+    assert_eq!(state(480), (Some(Color(238, 227, 203)), Some(200)));
+    assert_eq!(state(400), (Some(Color(238, 227, 203)), Some(540)));
+    assert_eq!(state(320), (Some(Color(186, 207, 216)), Some(540)));
+    assert_eq!(state(620), (Some(Color(238, 227, 203)), Some(200)));
+}
