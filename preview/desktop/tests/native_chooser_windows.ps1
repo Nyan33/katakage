@@ -65,10 +65,13 @@ try {
   $clicked=$false
   $seenDialog=$false;$matchedTitle=$false;$sawEdit=$false;$sawOpen=$false
   $script:chooserCandidates=[Collections.Generic.HashSet[string]]::new()
+  $script:fixtureActivated=$false
   function Save-Diagnostic([string]$stage) {
     $proof=@{stage=$stage;request=(Test-Path $requestFile);pending=(Test-Path (Join-Path $dir 'chooser-requested-and-pending.json'));returned=(Test-Path (Join-Path $dir 'chooser-returned-to-application.json'));ownedDialog=$seenDialog;expectedTitle=$matchedTitle;filenameControl=$sawEdit;openControl=$sawOpen;invoked=$clicked;childExited=$child.HasExited;candidateKinds=@($script:chooserCandidates|Sort-Object)}
-    [IO.File]::WriteAllText((Join-Path $dir 'native-chooser-diagnostic.json'),($proof|ConvertTo-Json -Compress))
-    Write-Output ("Chooser: "+($proof|ConvertTo-Json -Compress))
+    $appObservation=Join-Path $dir 'chooser-app-observation.json'
+    if(Test-Path $appObservation){$proof.application=Get-Content $appObservation -Raw|ConvertFrom-Json}
+    [IO.File]::WriteAllText((Join-Path $dir 'native-chooser-diagnostic.json'),($proof|ConvertTo-Json -Compress -Depth 6))
+    Write-Output ("Chooser: "+($proof|ConvertTo-Json -Compress -Depth 6))
   }
   function Test-FileLabel([string]$name) {
     if([string]::IsNullOrWhiteSpace($name)){return $false}
@@ -112,6 +115,16 @@ try {
     $pattern.Select()
     if(-not $pattern.Current.IsSelected){return $false}
     [void]$script:chooserCandidates.Add('selected exact fixture from owned file list')
+    # The item's own default action (Explorer double-click semantics) is better
+    # defined than invoking an arbitrary control with an integer ID. Never
+    # synthesize keyboard input or activate a different item on this path.
+    $activate=$null
+    if($items[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$activate)){
+      $activate.Invoke()
+      $script:fixtureActivated=$true
+      [void]$script:chooserCandidates.Add('activated exact selected file with its own default action')
+    }
+
     return $true
   }
   function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope) {
@@ -178,7 +191,12 @@ try {
         $press=$null
         if(-not $open.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$press)){continue}
         if(Select-FixtureListEntry $dlg $h ([string]$r.filename) $scope){
-          $press.Invoke();$clicked=$true;break
+          if(-not $script:fixtureActivated){
+            # Only the actual visible enabled en-US Open command may confirm.
+            if(-not $open.Current.IsEnabled -or $open.Current.IsOffscreen -or (([string]$open.Current.Name -replace '[&_]', '').Trim() -ine 'Open')){continue}
+            $press.Invoke()
+          }
+          $clicked=$true;break
         }
         # Fallback only to a positively identified standard filename control;
         # never infer its identity from position, focus or count of writable Edits.

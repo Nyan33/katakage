@@ -63,6 +63,9 @@ pub(crate) fn run_rects(r: Rect, text: &str, style: &Style, from: usize, to: usi
     if from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
         return vec![];
     }
+    if from == 0 && to == text.len() {
+        return if r.w > 0 && r.h > 0 { vec![r] } else { vec![] };
+    }
     if !style.typeface().shaped(text) {
         return vec![Rect {
             x: r.x + style.typeface().measure(&text[..from], style.font),
@@ -132,6 +135,18 @@ pub(crate) fn point(sc: &Scene, x: i32, y: i32) -> Option<TextPoint> {
         fragment: index,
         offset,
     })
+}
+pub(crate) fn all(sc: &Scene) -> Option<TextSelection> {
+    let last = sc.text_fragments.len().checked_sub(1)?;
+    let Op::Text { text, .. } = &sc.ops[sc.text_fragments[last].op] else {
+        return None;
+    };
+    let point = |fragment, offset| TextPoint {
+        epoch: sc.text_epoch,
+        fragment,
+        offset,
+    };
+    select(sc, point(0, 0), point(last, text.len()))
 }
 pub(crate) fn select(sc: &Scene, a: TextPoint, b: TextPoint) -> Option<TextSelection> {
     if a.epoch != sc.text_epoch || b.epoch != sc.text_epoch || a == b {

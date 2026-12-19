@@ -140,7 +140,43 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
         "<title>Chosen by native dialog</title><h1>Native picker receipt</h1>",
     )
     .map_err(|e| e.to_string())?;
-    let (u, app) = open_native(&seed, Some(profile), false)?;
+    // Observe the *actual* rfd return without changing it or looking up any
+    // external path. Diagnostics use equality/booleans, never raw filenames.
+    struct Observed {
+        expected: PathBuf,
+        result: Rc<RefCell<Option<serde_json::Value>>>,
+    }
+    impl picker::DocumentPicker for Observed {
+        fn pick(
+            &self,
+            u: &ShellWindow,
+            dir: &Path,
+            k: picker::Kind,
+            done: Box<dyn FnOnce(Option<PathBuf>)>,
+        ) -> Result<(), String> {
+            let expected = self.expected.clone();
+            let result = self.result.clone();
+            let initial_dir = dir.to_owned();
+            picker::SystemPicker.pick(u,dir,k,Box::new(move |item| {
+                let p=item.as_deref();
+                *result.borrow_mut()=Some(serde_json::json!({
+                    "returned_path":p.is_some(),
+                    "absolute":p.is_some_and(Path::is_absolute),
+                    "regular_html_suffix":p.is_some_and(katakage::resource::is_html),
+                    "expected_leaf":p.and_then(Path::file_name)==expected.file_name(),
+                    "initial_folder_spelling":p.and_then(Path::parent)==Some(initial_dir.as_path()),
+                    "fixture_folder_spelling":p.and_then(Path::parent)==expected.parent()
+                }));
+                done(item);
+            }))
+        }
+    }
+    let returned = Rc::new(RefCell::new(None));
+    let watch = Rc::new(Observed {
+        expected: selected.clone(),
+        result: returned.clone(),
+    });
+    let (u, app) = open_native_with_picker(&seed, Some(profile), false, watch)?;
     let owner = u.as_weak();
     let began = Instant::now();
     let done = Rc::new(RefCell::new(None::<Result<(), String>>));
@@ -171,15 +207,32 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
                 fs::write(out.join(format!("chooser-{stage}.json")),serde_json::to_vec(&marker).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
             }
             if pending{return Ok(false);}
-            if u.get_window_title().as_str()!="Chosen by native dialog | Katakage" || !u.get_address().contains("Native%20chooser%20sample.html"){
-                return Err("The system dialog returned without opening the exact supplied document.".into());
-            }
             {
                 let app=app.borrow();
-                let view=app.view.as_ref().ok_or("Dialog returned no live document.")?;
                 let expected=selected.canonicalize().map_err(|e|e.to_string())?;
-                if view.page.path!=expected || !app.scene.as_ref().is_some_and(|s| !s.find("Native picker receipt",1).is_empty()) {
-                    return Err("File chooser did not render the exact expected document and its distinct body text.".into());
+                let model_title=app.browser.active().title=="Chosen by native dialog";
+                let model_address=app.browser.active().address()=="katakage://local/Native%20chooser%20sample.html";
+                let chrome_title=u.get_window_title()=="Chosen by native dialog | Katakage";
+                let chrome_address=u.get_address()=="katakage://local/Native%20chooser%20sample.html";
+                let opened=app.view.as_ref().is_some_and(|v|v.page.path==expected);
+                let body=app.scene.as_ref().is_some_and(|s|!s.find("Native picker receipt",1).is_empty());
+                let category=match app.notice.as_str() {
+                    ""=>"none",
+                    n if n.starts_with("Choose an .html")=>"not-html",
+                    n if n.starts_with("Choose a document inside")=>"outside-folder-spelling",
+                    n if n.starts_with("The selected document is no longer")=>"missing",
+                    n if n.starts_with("The selected document is outside")=>"outside-canonical-folder",
+                    n if n.starts_with("Choose a regular HTML")=>"not-regular",
+                    n if n.starts_with("The active tab changed")=>"stale-ticket",
+                    n if n.starts_with("Could not save")=>"profile-write",
+                    _=>"other"
+                };
+                let diag=serde_json::json!({"callback":*returned.borrow(),"app_notice":category,
+                    "model_title":model_title,"model_address":model_address,"chrome_title":chrome_title,
+                    "chrome_address":chrome_address,"exact_canonical_file":opened,"rendered_body":body});
+                fs::write(out.join("chooser-app-observation.json"),serde_json::to_vec(&diag).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                if !model_title || !model_address || !chrome_title || !chrome_address || !opened || !body {
+                    return Err(format!("The system chooser did not open and render its exact fixture: {diag}"));
                 }
             }
             let frame=snapshot(&u,&out,"native-chosen.png")?;
@@ -244,5 +297,67 @@ pub fn accessibility_driver(out: &Path) -> Result<(), String> {
         .ok_or("Native accessibility test closed prematurely")?;
     r?;
     println!("PASS native accessibility: external client invoked native browser controls; actual shell opened the second tab and settings.");
+    Ok(())
+}
+
+/// Only the accessibility client manipulates the UI. A draft must not navigate;
+/// clicking the proposed fixture must open the precise local file in the same tab.
+pub fn field_driver(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    if ["draft.json", "native-field-receipt.json"]
+        .iter()
+        .any(|name| out.join(name).exists())
+    {
+        return Err("Use a fresh field output directory.".into());
+    }
+    let out = out.to_path_buf();
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let profile = Profile(scratch.path().join("provider-edit-test-profile"));
+    let seed = profile.built_in()?;
+    let expected = seed
+        .parent()
+        .ok_or("Missing fixture root")?
+        .join("study.html")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let (u, app) = open_native(&seed, Some(profile), false)?;
+    let owner = u.as_weak();
+    let began = Instant::now();
+    let first = Rc::new(Cell::new(false));
+    let done = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let state = done.clone();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated,Duration::from_millis(100),move ||{
+        if state.borrow().is_some(){return;}
+        let tick=(||->Result<bool,String>{
+            let u=owner.upgrade().ok_or("Native input owner closed")?;
+            if began.elapsed()>Duration::from_secs(60){return Err("External editor/suggestion test did not complete".into());}
+            let b=app.borrow();
+            if !first.get(){
+                if u.get_address().as_str()!="Café 図書館" {return Ok(false);}
+                if b.complete.source!=1 || !u.get_is_new() || u.get_tabs().row_count()!=1 ||
+                    !b.complete.list.is_empty() {return Err("The provider edit did not stay an unsubmitted local address draft.".into());}
+                let mark=serde_json::json!({"pid":std::process::id(),"draft":true});
+                fs::write(out.join("draft.tmp"),mark.to_string()).and_then(|_|fs::rename(out.join("draft.tmp"),out.join("draft.json"))).map_err(|e|e.to_string())?;
+                first.set(true);return Ok(false);
+            }
+            if u.get_is_new(){return Ok(false);}
+            let v=b.view.as_ref().ok_or("Native completion returned no document.")?;
+            if v.page.path!=expected || u.get_tabs().row_count()!=1 || !b.scene.as_ref().is_some_and(|s|!s.find("Field study",1).is_empty()){
+                return Err("The provider did not open the exact local study in the original tab.".into());
+            }
+            let p=serde_json::json!({"pid":std::process::id(),"status":"passed","draft_non_ascii":true,"single_tab":true,"exact_local_document":true,"rendered_body":true});
+            fs::write(out.join("native-field-receipt.json"),p.to_string()).map_err(|e|e.to_string())?;
+            Ok(true)
+        })();let result=match tick{Ok(false)=>return,Ok(true)=>Ok(()),Err(e)=>Err(e)};
+        *state.borrow_mut()=Some(result);let _=slint::quit_event_loop();
+    });
+    u.run().map_err(|e| e.to_string())?;
+    let result = done
+        .borrow_mut()
+        .take()
+        .ok_or("Native edit test closed prematurely.")?;
+    result?;
+    println!("PASS external provider changed a Unicode address draft, then selected a local result in the original tab.");
     Ok(())
 }

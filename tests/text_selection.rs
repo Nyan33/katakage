@@ -90,3 +90,24 @@ fn japanese_copy_and_highlight_can_target_a_single_shaped_character() {
     assert_eq!(found[0].bounds, selection.bounds);
     assert!(found[0].bounds[0].w < r.w / 2);
 }
+
+#[test]
+fn whole_page_obeys_layout_visibility_and_source_order_without_viewport_clipping() {
+    use katakage::dom::Document;
+    use katakage::layout::layout_viewport;
+    use std::path::Path;
+    let sc=layout_viewport(&Document::parse("<main><h1>朝</h1><p>First<span>Word</span></p><details><summary>More</summary><p>Folded</p></details><div hidden>Not painted</div><div style='display:none'>Not paintable</div><p aria-hidden='true'>Visible ink</p><p style='margin-top:500px' dir=rtl>שלום</p></main>").unwrap(),300,160,Path::new("."),Path::new("index.html"));
+    let selected = sc.select_all_text().unwrap();
+    assert_eq!(selected.text, "朝\nFirstWord\nMore\nVisible ink\nשלום");
+    assert!(selected.bounds.iter().any(|r| r.y > 160));
+    assert!(!selected.bounds.is_empty());
+    assert!(sc.find("Not painted", 1).is_empty());
+    let sc = layout_viewport(
+        &Document::parse("<body><div hidden='hidden'>Unseen</div></body>").unwrap(),
+        300,
+        160,
+        Path::new("."),
+        Path::new("index.html"),
+    );
+    assert!(sc.select_all_text().is_none());
+}

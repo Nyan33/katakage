@@ -148,5 +148,10 @@ pub(crate) fn launch(app: &Rc<RefCell<App>>, picker: &dyn DocumentPicker, kind: 
         a.pending_document = None;
         a.notice = message;
         a.sync_views(false);
+        // A failed platform launch never calls the dismiss callback. The menu
+        // item is already gone, so return focus exactly as for a menu cancel.
+        if from_menu {
+            a.restore_content_focus();
+        }
     }
 }

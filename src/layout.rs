@@ -229,6 +229,11 @@ impl Scene {
     ) -> Option<crate::TextSelection> {
         text_selection::select(self, anchor, focus)
     }
+    /// All selectable text laid out in this document, including below the fold.
+    /// No browser chrome or clipboard interaction occurs here.
+    pub fn select_all_text(&self) -> Option<crate::TextSelection> {
+        text_selection::all(self)
+    }
     /// Links in reading/focus order. Distinct anchors to the same destination
     /// retain distinct entries, wrapping does not create extra tab stops.
     pub fn keyboard_links(&self) -> &[LinkTarget] {

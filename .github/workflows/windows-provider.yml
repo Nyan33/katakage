@@ -1,0 +1,31 @@
+name: Windows native text and choice controls
+on:
+  push:
+    branches: [develop]
+permissions:
+  contents: read
+jobs:
+  native-provider:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: build
+        name: Build the locked desktop fixture driver
+        run: cargo build --manifest-path preview/desktop/Cargo.toml --locked
+      - name: Edit the fixture address and navigate to its own local document
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_field_windows.ps1 -Binary $bin -Out 'out/native-field'
+      - name: Change the checkbox and radio selection in the fixture document
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_choice_provider_windows.ps1 -Binary $bin -Out 'out/native-choice'

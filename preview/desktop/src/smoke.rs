@@ -891,7 +891,7 @@ pub fn selection(out: &Path) -> Result<(), String> {
     let u = ShellWindow::new().map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = tmp.path().join("notes.html");
-    fs::write(&seed,"<title>Notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Notebook</h1><p style='width:120px'><a href='other.html'>Graphite and raspberry</a></p><p>Quiet morning</p><p>日本語</p><p style='margin-top:630px'>Last line</p>").map_err(|e|e.to_string())?;
+    fs::write(&seed,"<title>Notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Notebook</h1><p style='width:120px'><a href='other.html'>Graphite and raspberry</a></p><p>Quiet morning</p><p>日本語</p><div hidden>Hidden metadata</div><p style='margin-top:630px'>Last line</p>").map_err(|e|e.to_string())?;
     fs::write(
         tmp.path().join("other.html"),
         "<title>Other note</title><p>Another file.</p>",
@@ -975,9 +975,31 @@ pub fn selection(out: &Path) -> Result<(), String> {
         u.invoke_selection_text().is_empty(),
         "Escape did not clear document selection",
     )?;
+    let before = clip();
+    chord(&u, Key::Control, "a");
+    let full = "Notebook\nGraphite and raspberry\nQuiet morning\n日本語\nLast line";
+    expect(
+        u.invoke_selection_text().as_str() == full,
+        "Ctrl+A did not select the document in reading order, including below the viewport",
+    )?;
+    expect(
+        clip() == before,
+        "Select All touched the clipboard without copying",
+    )?;
+    chord(&u, Key::Control, "c");
+    expect(
+        clip().as_deref() == Some(full),
+        "Explicit Copy did not copy the full document",
+    )?;
+    key(&u, Key::Escape.into());
     drag(a, b);
     chord(&u, Key::Control, "l");
+    chord(&u, Key::Control, "a");
     key(&u, "x".into());
+    expect(
+        u.get_address().as_str() == "x" && u.invoke_selection_text().as_str() != full,
+        "Address select-all lost the draft or took document focus",
+    )?;
     chord(&u, Key::Control, "c");
     expect(
         clip().as_deref() != Some("Graphite and raspberry"),
@@ -989,7 +1011,7 @@ pub fn selection(out: &Path) -> Result<(), String> {
         app.borrow().browser.active().title == "Other note" && u.invoke_selection_text().is_empty(),
         "simple click/clear across navigation failed",
     )?;
-    println!("PASS document selection: forward wrap, reverse CJK + newline, drag over link vs click, explicit Ctrl+C through memory test clipboard, Escape and address focus; no OS clipboard access.");
+    println!("PASS document selection: forward wrap, reverse CJK + newline, drag over link vs click, Select All across the complete visible document, explicit Ctrl+C through memory test clipboard, Escape and separate address focus; no OS clipboard access.");
     Ok(())
 }
 
@@ -1601,6 +1623,30 @@ pub fn chooser(out: &Path) -> Result<(), String> {
         !first.bounds.is_empty() && delta > 500,
         "HTML font changes were not visible in article pixels",
     )?;
+    // Mirror the production Windows probe (same leaf, HTML and requested
+    // action). The OS adapter remains the only substituted component here.
+    let native_leaf = root.join("Native chooser sample.html");
+    fs::write(
+        &native_leaf,
+        "<title>Chosen by native dialog</title><h1>Native picker receipt</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    u.invoke_action("choose-document".into());
+    finish(Some(native_leaf.clone()))?;
+    scene(&off, &u, &app, out, "06-native-fixture-control.png")?;
+    let b = app.borrow();
+    expect(
+        b.browser.active().address() == "katakage://local/Native%20chooser%20sample.html"
+            && u.get_address() == "katakage://local/Native%20chooser%20sample.html"
+            && u.get_window_title() == "Chosen by native dialog | Katakage"
+            && b.view
+                .as_ref()
+                .is_some_and(|v| Some(&v.page.path) == native_leaf.canonicalize().ok().as_ref())
+            && b.scene
+                .as_ref()
+                .is_some_and(|s| !s.find("Native picker receipt", 1).is_empty()),
+        "native-dialog fixture did not survive the ordinary app callback and layout",
+    )?;
     println!("PASS chooser route: ordinary Ctrl+O, single pending dialog, cancel without navigation, outside root rejected, Japanese/# local filename opened, old tab cannot overwrite new one. Test adapter supplied dialog responses; not an OS chooser validation.");
     Ok(())
 }
@@ -1612,7 +1658,10 @@ pub fn semantics(out: &Path) -> Result<(), String> {
     let u = ShellWindow::new().map_err(|e| e.to_string())?;
     let home = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = home.path().join("index.html");
-    fs::write(&seed,r#"<title>Cabinet notebook</title><h1>Cabinet</h1><p><a aria-label="Read the score" href="study.html">visible text</a></p><p><a aria-hidden="true" href="study.html">Silent control</a></p><div style="height:1400px">Tall shelf</div><h2>Late chapter</h2>"#).map_err(|e|e.to_string())?;
+    fs::write(&seed,r#"<title>Cabinet notebook</title><h1>Cabinet</h1><p><a aria-label="Read the score" href="study.html">visible text</a></p><p><a aria-hidden="true" href="study.html">Silent control</a></p><p><input type="checkbox" id="pin"><label for="pin">Pin bookmark</label></p>
+<p><label><input type="radio" name="size" checked>Compact</label> <label><input type="radio" name="size">Roomy</label></p>
+<p><input type="checkbox" aria-label="Locked flag" disabled checked></p>
+<p><input type="radio" aria-label="Invisible choice" aria-hidden="true"></p><div style="height:1400px">Tall shelf</div><h2>Late chapter</h2>"#).map_err(|e|e.to_string())?;
     fs::write(
         home.path().join("study.html"),
         "<title>Read score</title><h1>Second leaf</h1>",
@@ -1639,8 +1688,55 @@ pub fn semantics(out: &Path) -> Result<(), String> {
             .any(|e| e.name.contains("Silent control") || e.name.contains("Late chapter")),
         "hidden/offscreen name announced on initial viewport",
     )?;
-    let link = first
-        .into_iter()
+    let get = |name: &str| {
+        u.get_page_semantics()
+            .iter()
+            .find(|e| e.name.as_str() == name)
+            .ok_or_else(|| format!("Missing visible semantic: {name}"))
+    };
+    let pin = get("Pin bookmark")?;
+    let locked = get("Locked flag")?;
+    expect(
+        pin.kind == "checkbox"
+            && !pin.checked
+            && pin.actionable
+            && locked.checked
+            && locked.disabled
+            && !locked.actionable
+            && !u.invoke_activate_semantic(locked.generation, locked.id),
+        "checkbox states, labels or disabled gate incorrect",
+    )?;
+    expect(
+        get("Invisible choice").is_err(),
+        "an aria-hidden choice was published",
+    )?;
+    expect(
+        u.invoke_activate_semantic(pin.generation, pin.id)
+            && get("Pin bookmark")?.checked
+            && !u.invoke_activate_semantic(pin.generation, pin.id),
+        "checkbox did not toggle, or stale generation was accepted",
+    )?;
+    let compact = get("Compact")?;
+    let roomy = get("Roomy")?;
+    expect(
+        compact.checked
+            && roomy.kind == "radio"
+            && !roomy.checked
+            && roomy.detail.contains("not selected")
+            && u.invoke_activate_semantic(roomy.generation, roomy.id),
+        "radio initial state or action missing",
+    )?;
+    expect(
+        !get("Compact")?.checked
+            && get("Roomy")?.checked
+            && get("Roomy")?.detail == "Radio option, selected",
+        "radio group did not update both states",
+    )?;
+    let old_choice = get("Pin bookmark")?;
+    scene(&off, &u, &app, out, "01b-provider-check-and-radio.png")?;
+    let link = u
+        .get_page_semantics()
+        .iter()
         .find(|e| e.name == "Read the score" && e.actionable)
         .ok_or("link accessible name did not honor aria-label")?;
     let old = (link.generation, link.id);
@@ -1658,10 +1754,11 @@ pub fn semantics(out: &Path) -> Result<(), String> {
         u.get_page_semantics()
             .iter()
             .any(|e| e.name == "Second leaf")
-            && !u.invoke_activate_semantic(old.0, old.1),
+            && !u.invoke_activate_semantic(old.0, old.1)
+            && !u.invoke_activate_semantic(old_choice.generation, old_choice.id),
         "stale accessibility action crossed document boundary",
     )?;
-    println!("PASS component semantics: named heading and link, hidden or offscreen entries excluded, activation uses the real local path, stale document action rejected. Not a real screen reader test.");
+    println!("PASS component semantics: headings/links, checked checkbox, disabled rejection, mutually exclusive radio options, hidden/offscreen filtering, stale generation and cross-document rejection. Not a physical screen reader or IME test.");
     Ok(())
 }
 
@@ -1785,7 +1882,7 @@ pub fn folders(out: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     type Done = Box<dyn FnOnce(Option<PathBuf>)>;
     #[derive(Default)]
-    struct Picker(RefCell<Option<(picker::Kind, Done)>>);
+    struct Picker(RefCell<Option<(picker::Kind, Done)>>, std::cell::Cell<bool>);
     impl picker::DocumentPicker for Picker {
         fn pick(
             &self,
@@ -1794,6 +1891,9 @@ pub fn folders(out: &Path) -> Result<(), String> {
             k: picker::Kind,
             done: Done,
         ) -> Result<(), String> {
+            if self.1.replace(false) {
+                return Err("Fixture dialog could not start.".into());
+            }
             if self.0.borrow().is_some() {
                 return Err("duplicate chooser".into());
             }
@@ -1846,6 +1946,14 @@ pub fn folders(out: &Path) -> Result<(), String> {
         click(&u, 126., 600. - 10. - h + 47. + row as f32 * 36. + 17.);
         Ok(())
     };
+    adapter.1.set(true);
+    select_folder(None)?;
+    expect(
+        u.get_notice().contains("could not start") && a.borrow().pending_document.is_none(),
+        "platform launch error hidden or dialog left pending",
+    )?;
+    chord(&u, Key::Control, "o");
+    take(picker::Kind::Document)?(None);
     select_folder(Some("01-menu.png"))?;
     take(picker::Kind::Folder)?(None);
     expect(

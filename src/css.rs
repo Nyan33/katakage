@@ -810,6 +810,11 @@ impl Sheet {
             }
             _ => {}
         }
+        // A hidden element is absent from the default visual layout. As in a
+        // browser UA rule, an explicitly authored display value can override it.
+        if n.attr("hidden").is_some() {
+            s.display = Display::None;
+        }
         if let Some(dir) = n.attr("dir") {
             match dir.to_ascii_lowercase().as_str() {
                 "ltr" => s.dir = Direction::Ltr,

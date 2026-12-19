@@ -5,6 +5,7 @@ mod docsem;
 mod findbar;
 mod frame;
 mod model;
+mod native_choice_probe;
 mod native_probe;
 mod newtab;
 mod omnibox;
@@ -576,7 +577,10 @@ impl App {
                         h: e.rect.h,
                         name: e.name.into(),
                         detail: e.detail.into(),
-                        actionable: e.link,
+                        actionable: e.kind != docsem::Kind::Heading && !e.disabled,
+                        kind: e.kind.label().into(),
+                        checked: e.checked,
+                        disabled: e.disabled,
                     })
                 })
                 .collect();
@@ -1008,16 +1012,16 @@ fn wire_with_picker(
         let off = b.browser.active().scroll;
         if !docsem::visible(sc, b.size.0, b.size.1, off)
             .iter()
-            .any(|e| e.id == id as usize && e.link)
+            .any(|e| e.id == id as usize && e.kind != docsem::Kind::Heading && !e.disabled)
         {
             return false;
         }
-        let href = sc
-            .keyboard_links()
-            .iter()
+        let action = sc
+            .keyboard_items()
+            .into_iter()
             .find(|x| x.id == id as usize)
-            .map(|x| x.href.clone());
-        href.is_some_and(|h| b.activate_target(ActionTarget::Link(h)))
+            .map(|x| ActionTarget::from(x.interaction));
+        action.is_some_and(|target| b.activate_target(target))
     });
     let s = a.clone();
     u.on_background_focused(move || s.borrow_mut().background_focus());
@@ -1114,6 +1118,22 @@ fn wire_with_picker(
         }
     });
     let s = a.clone();
+    u.on_select_document_text(move || {
+        let mut b = s.borrow_mut();
+        if !b.panel.is_empty() || b.browser.active().place() == &Place::New {
+            return false;
+        }
+        let Some(next) = b.scene.as_ref().and_then(|scene| scene.select_all_text()) else {
+            return false;
+        };
+        b.selection.cancel();
+        if b.selection.contents.as_ref() != Some(&next) {
+            b.selection.contents = Some(next);
+            b.paint(true);
+        }
+        true
+    });
+    let s = a.clone();
     u.on_selection_text(move || {
         s.borrow()
             .selection
@@ -1156,6 +1176,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-choice-provider")) {
+        return native_choice_probe::run(&PathBuf::from(
+            args.next()
+                .ok_or("--native-choice-provider requires a new output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--folder-smoke")) {
         return smoke::folders(&PathBuf::from(
@@ -1207,6 +1233,12 @@ fn run() -> Result<(), String> {
     if first.as_deref() == Some(std::ffi::OsStr::new("--dpi-smoke")) {
         return smoke::dpi(&PathBuf::from(
             args.next().ok_or("--dpi-smoke needs an output folder")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-field-driver")) {
+        return native_probe::field_driver(&PathBuf::from(
+            args.next()
+                .ok_or("--native-field-driver needs a fresh output folder")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-a11y-driver")) {
@@ -1290,6 +1322,16 @@ fn open_native(
     profile: Option<Profile>,
     explicit: bool,
 ) -> Result<(ShellWindow, Rc<RefCell<App>>), String> {
+    open_native_with_picker(seed, profile, explicit, Rc::new(picker::SystemPicker))
+}
+/// The probe can observe what the real platform dialog returned; ordinary launch
+/// always uses SystemPicker directly. Neither path bypasses the scoped loader.
+fn open_native_with_picker(
+    seed: &Path,
+    profile: Option<Profile>,
+    explicit: bool,
+    picker: Rc<dyn picker::DocumentPicker>,
+) -> Result<(ShellWindow, Rc<RefCell<App>>), String> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -1300,7 +1342,7 @@ fn open_native(
     if let Some(p) = profile {
         a.borrow_mut().bind_profile(p, explicit);
     }
-    wire(&ui, &a);
+    wire_with_picker(&ui, &a, picker);
     a.borrow_mut().sync_views(true);
     newtab::start_clock(&a);
     ui.show().map_err(|e| e.to_string())?;
