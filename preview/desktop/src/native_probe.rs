@@ -4,7 +4,11 @@ use super::*;
 use slint::{platform::Key, LogicalSize, Model, TimerMode};
 use std::{cell::Cell, fs, time::Instant};
 
-fn snapshot(u: &ShellWindow, dir: &Path, name: &str) -> Result<serde_json::Value, String> {
+pub(super) fn snapshot(
+    u: &ShellWindow,
+    dir: &Path,
+    name: &str,
+) -> Result<serde_json::Value, String> {
     let win = u.window();
     if !win.is_visible() {
         return Err("The native window was never visible.".into());
@@ -49,7 +53,7 @@ fn snapshot(u: &ShellWindow, dir: &Path, name: &str) -> Result<serde_json::Value
         serde_json::json!({"file":name,"physical_width":actual.width,"physical_height":actual.height,"scale":win.scale_factor(),"distinct_sample_colors_at_least":colors.len(),"title":u.get_window_title().as_str()}),
     )
 }
-fn near_size(u: &ShellWindow, w: f32, h: f32) -> bool {
+pub(super) fn near_size(u: &ShellWindow, w: f32, h: f32) -> bool {
     let win = u.window();
     let s = win.size();
     let k = win.scale_factor();

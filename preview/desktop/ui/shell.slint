@@ -45,15 +45,17 @@ component Field inherits Rectangle {
     in property <string> hint;
     in property <image> glyph: @image-url("icons/search.svg");
     in property <length> right-gap: 4px;
+    in property <bool> show-glyph: true;
+    private property <length> inset: show-glyph ? 35px : 11px;
     out property <bool> has-focus: edit.has-focus;
     callback submitted(string); callback modified(string); callback shortcuts(KeyEvent) -> EventResult;
     public function activate() { edit.focus(); }
     public function select-text() { edit.focus(); edit.select-all(); }
     background: #171718; border-width: 1px; border-radius: 6px; border-color: edit.has-focus ? #e77b9b : #6d686b;
     forward-focus: edit;
-    Image { x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
-    if edit.text == "" && edit.preedit-text == "" : Text { x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; vertical-alignment: center; text: root.hint; font-size: 13px; color: #b7b2b5; overflow: elide; }
-    edit := TextInput { font-family: ShellFaces.for-content(edit.text + edit.preedit-text); x: 35px; width: max(1px, parent.width - 35px - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
+    Image { visible:root.show-glyph; x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
+    if edit.text == "" && edit.preedit-text == "" : Text { x: root.inset; width: max(1px, parent.width - root.inset - root.right-gap); height: parent.height; vertical-alignment: center; text: root.hint; font-size: 13px; color: #b7b2b5; overflow: elide; }
+    edit := TextInput { font-family: ShellFaces.for-content(edit.text + edit.preedit-text); x: root.inset; width: max(1px, parent.width - root.inset - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
         accessible-role:text-input; accessible-value <=> edit.text; accessible-read-only:false;
         // Edit the draft without submitting or navigating.
         accessible-action-set-value(v) => { edit.text=v; root.modified(v); }
@@ -75,7 +77,10 @@ component TextButton inherits Rectangle {
 export component ShellWindow inherits Window {
     title: root.window-title; preferred-width: 1080px; preferred-height: 720px; min-width: 350px; min-height: 320px;
     background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
-    icon: @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
+    in property <bool> standalone;
+    in property <image> app-icon;
+    icon: root.standalone && root.app-icon.width>0 ? root.app-icon : @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
+    in-out property<string> app-name;
     in property <bool> finding; in property <bool> has-hits;
     in property <string> find-contents; in property <string> find-count;
     callback find-text(string);callback focus-step(bool)->bool;callback follow-focus(bool)->bool;
@@ -146,6 +151,20 @@ export component ShellWindow inherits Window {
     public function focus-address() { address-box.select-text(); }
     public function resume-address() { address-box.activate(); }
     public function shortcut(ev: KeyEvent) -> EventResult {
+        if root.standalone {
+            if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
+                if ev.text=="w" || ev.text=="W" {root.action("app-close");return accept;}
+                if ev.text=="r" || ev.text=="R" {root.action("reload");return accept;}
+                if ev.text=="f" || ev.text=="F" {root.action("find-page");return accept;}
+                return reject;
+            }
+            if ev.text==Key.F5 {root.action("reload");return accept;}
+            if ev.modifiers.alt && ev.text==Key.LeftArrow {root.action("back");return accept;}
+            if ev.modifiers.alt && ev.text==Key.RightArrow {root.action("forward");return accept;}
+            if root.finding && ev.text==Key.Escape {root.action("find-close");return accept;}
+            if root.finding && ev.text==Key.F3 {root.action(ev.modifiers.shift ? "find-prev" : "find-next");return accept;}
+            return reject;
+        }
         if ev.modifiers.shift && ev.text==Key.F10 {root.action("tab-actions-key");return accept;}
         if ev.text == Key.Escape && root.panel != "" {root.action("dismiss"); return accept;}
         if root.finding && ev.text==Key.Escape {root.action("find-close"); return accept;}
@@ -171,6 +190,7 @@ export component ShellWindow inherits Window {
     chrome := FocusScope {
         width: root.width; height: root.height;
         key-pressed(ev) => { root.shortcut(ev) }
+        Rectangle {visible:!root.standalone;width:parent.width;height:parent.height;
         IconButton { x: 11px; y: 12px; glyph: @image-url("icons/workspace.svg"); label: "Switch workspace"; activated => {root.action("workspaces");} }
         Image {x:35px;y:22px;width:12px;height:12px;source:@image-url("icons/down.svg");colorize:#c4bdc1;accessible-role:none;}
         if !root.compact : TextButton { x: 47px; y: 11px; width: root.rail - 63px; label: root.workspace-title; activated => {root.action("workspaces");} }
@@ -212,8 +232,9 @@ export component ShellWindow inherits Window {
         IconButton { x:root.compact ? 12px : root.rail - 42px; y:root.height - 40px; glyph:root.compact ? @image-url("icons/rail.svg") : @image-url("icons/sidebar.svg"); label:"Toggle sidebar"; activated=>{root.action("rail");} }
         Rectangle{x:12px;y:root.height - 150px;width:root.rail - 24px;height:1px;background:#4b4549;}
         if !root.compact : Rectangle{x:12px;y:root.height - 39px;width:root.rail - 24px;height:1px;background:#4b4549;}
-        page-frame := Rectangle { x:root.rail+8px;y:64px;width:max(1px,root.width - self.x - 9px);height:max(1px,root.height - self.y - 9px);border-radius:12px;background:#494548;
-            page-inner := Rectangle { x:1px;y:1px;width:max(1px,parent.width - 2px);height:max(1px,parent.height - 2px);border-radius:11px;clip:true;background:#1f1f22;
+        }
+        page-frame := Rectangle { x:root.standalone ? 0px : root.rail+8px;y:root.standalone ? 0px : 64px;width:root.standalone ? root.width : max(1px,root.width - self.x - 9px);height:root.standalone ? root.height : max(1px,root.height - self.y - 9px);border-radius:root.standalone ? 0px : 12px;background:#494548;
+            page-inner := Rectangle { x:root.standalone ? 0px : 1px;y:self.x;width:max(1px,parent.width - 2*self.x);height:max(1px,parent.height - 2*self.y);border-radius:root.standalone ? 0px : 11px;clip:true;background:#1f1f22;
                 if root.is-new : Image { width:parent.width;height:parent.height; source:root.wallpaper.width>0 ? root.wallpaper : @image-url("../assets/west-wall.jpg"); image-fit:cover; }
                 if root.is-new && root.panel!="settings" && root.scrim.width>0 : Image {x:(parent.width - self.width)/2;y:root.scrim-top*1px;width:root.scrim-width*1px;height:root.scrim-height*1px;source:root.scrim;image-fit:fill;}
                 if root.is-new && root.panel!="settings" && !root.classic : Image {x:(parent.width - self.width)/2;y:parent.height*0.49 - self.height+7px;width:root.clock-width*1px;height:root.clock-height*1px;source:root.clock-image;image-fit:fill;accessible-role:text;accessible-label:root.clock-text;}
@@ -329,7 +350,7 @@ export component ShellWindow inherits Window {
                 }
                 if root.notice != "" : Rectangle { x:8px;y:parent.height - self.height - 8px;width:min(470px,parent.width - 16px);height:48px;border-radius:6px;background:#282629; Text { x:9px;width:parent.width - 40px;height:parent.height;vertical-alignment:center;wrap:word-wrap;font-size:12px;color:#f0eeef;text:root.notice; } IconButton{x:parent.width - 33px;y:8px;glyph:@image-url("icons/close.svg");label:"Dismiss message";activated=>{root.action("clear-notice");}} }
             }
-            for corner[idx] in root.corner-masks : Image { x: mod(idx,2) == 1 ? parent.width - self.width : 0px; y: idx >= 2 ? parent.height - self.height : 0px; width:12px; height:12px; source:corner; image-fit:fill; }
+            for corner[idx] in root.corner-masks : Image { visible:!root.standalone; x: mod(idx,2) == 1 ? parent.width - self.width : 0px; y: idx >= 2 ? parent.height - self.height : 0px; width:12px; height:12px; source:corner; image-fit:fill; }
         }
         completion-box:=Rectangle {
             visible:root.panel=="" && root.completions.length>0 && ((root.completion-source==1 && address-box.has-focus)||(root.completion-source==2 && classic-search.visible && classic-search.has-focus));
@@ -351,16 +372,17 @@ export component ShellWindow inherits Window {
         if root.panel != "" && root.panel != "settings" : Rectangle { width:parent.width;height:parent.height; TouchArea {clicked=>{root.action("dismiss");}}
             panel-box := Rectangle { x:root.panel=="tab-actions" ? min(root.rail - 8px,root.width - self.width - 8px) : 9px;
                 y:root.panel=="tab-actions" ? max(8px,min(root.tab-menu-y*1px,root.height - self.height - 10px)) : max(8px,root.height - self.height - 10px);
-                width:root.panel=="tab-actions" ? min(216px,root.width - 18px) : min(310px,root.width - 18px);height:min(root.height - 18px, 66px + root.menu-items.length*36px + (root.panel-note!="" ? 55px : 0px) + (root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" ? 41px : 0px) + (root.panel=="about" ? 92px : 0px));border-radius:9px;border-width:1px;border-color:#555054;background:#272628;
+                width:root.panel=="tab-actions" ? min(216px,root.width - 18px) : min(310px,root.width - 18px);height:min(root.height - 18px, 66px + root.menu-items.length*36px + (root.panel-note!="" ? 55px : 0px) + (root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" || root.panel=="install-app" ? 41px : 0px) + (root.panel=="about" ? 92px : 0px));border-radius:9px;border-width:1px;border-color:#555054;background:#272628;
                 TouchArea {}
                 Text {x:13px;y:10px;width:parent.width - 55px;height:30px; text:root.panel-title;font-size:15px;font-weight:600; color:#f0eeef;vertical-alignment:center;}
                 IconButton{x:parent.width - 39px;y:8px;glyph:@image-url("icons/close.svg");label:"Close menu";activated=>{root.action("dismiss");}}
+                if root.panel=="install-app" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"App name";show-glyph:false; value<=>root.app-name; init=>{self.select-text();} submitted(q)=>{root.action("confirm-app");} shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="find-tabs" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"Find tabs";value:root.query; init=>{self.activate();} modified(q)=>{root.filter-tabs(q);}shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="workspaces" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"New workspace name";submitted(q)=>{root.action("add-workspace:"+q);}shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="containers" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"New container name";submitted(q)=>{root.action("add-container:"+q);}shortcuts(ev)=>{root.shortcut(ev)} }
-                if root.panel-note!="" : Text { x:13px;y:root.panel=="containers" ? 83px : 45px;width:parent.width - 27px;height:53px; text:root.panel-note;vertical-alignment:center;color:#c8c4c6;wrap:word-wrap; font-size:13px; }
+                if root.panel-note!="" : Text { x:13px;y:root.panel=="containers" || root.panel=="install-app" ? 83px : 45px;width:parent.width - 27px;height:53px; text:root.panel-note;vertical-alignment:center;color:#c8c4c6;wrap:word-wrap; font-size:13px; }
                 if root.panel=="about" : AboutSlint { x:14px;y:99px;width:parent.width - 28px;height:71px; }
-                Flickable { x:6px;y:47px+(root.panel-note!="" ? 54px : 0px)+(root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" ? 38px : 0px);width:parent.width - 12px;height:max(1px,parent.height - self.y - 7px);viewport-width:self.width;viewport-height:max(self.height, root.menu-items.length*36px);
+                Flickable { x:6px;y:47px+(root.panel-note!="" ? 54px : 0px)+(root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" || root.panel=="install-app" ? 38px : 0px);width:parent.width - 12px;height:max(1px,parent.height - self.y - 7px);viewport-width:self.width;viewport-height:max(self.height, root.menu-items.length*36px);
                     for row[k] in root.menu-items : TextButton {x:0px;y:k*36px;width:parent.width;height:34px;label:row.title;chosen:row.chosen;activated=>{root.action(row.action);} }
                 }
             }

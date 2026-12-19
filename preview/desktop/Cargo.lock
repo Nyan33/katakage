@@ -2111,6 +2111,7 @@ dependencies = [
  "image",
  "katakage",
  "libc",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

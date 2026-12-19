@@ -124,6 +124,17 @@ fn initial_containers() -> Vec<Container> {
 fn name_ok(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= 40 && !s.chars().any(|c| c.is_control())
 }
+/// Registration is local to one explicitly chosen root. An isolated app gets a
+/// distinct container ID, but this preview has no HTTP sessions or account cookies.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub id: Id,
+    pub name: String,
+    pub launch: Place,
+    /// None means an isolated app-local space, not a browser container ID.
+    /// No account, storage or session transfer exists in the fixture runtime.
+    pub shared_container: Option<Id>,
+}
 #[derive(Debug)]
 struct Closed {
     tab: Tab,
@@ -138,6 +149,7 @@ pub struct Browser {
     pub tabs: Vec<Tab>,
     pub workspace: Id,
     pub bookmarks: Vec<(String, Place)>,
+    pub apps: Vec<InstalledApp>,
     root: PathBuf,
     chooser_spellings: Vec<PathBuf>,
     entry: PathBuf,
@@ -199,6 +211,7 @@ impl Browser {
             closed: Default::default(),
             workspace: 0,
             bookmarks: vec![],
+            apps: vec![],
             next: 1,
         };
         b.new_tab(0)?;
@@ -579,6 +592,8 @@ pub struct SavedSession {
     tabs: Vec<Tab>,
     active_workspace: Id,
     bookmarks: Vec<(String, Place)>,
+    #[serde(default)]
+    apps: Vec<InstalledApp>,
 }
 impl SavedSession {
     pub fn scope(&self) -> &Path {
@@ -599,6 +614,86 @@ fn valid_place(p: &Place) -> bool {
     })
 }
 impl Browser {
+    pub fn install_local_app(&mut self, name: &str, dedicated: bool) -> Result<Id, String> {
+        let name = name.trim();
+        let launch = self.active().place().clone();
+        if !name_ok(name) || launch.path().is_none() || !valid_place(&launch) {
+            return Err("Open a local page and give the app a name (1–40 characters).".into());
+        }
+        // Never install a stale or missing page. The loader rechecks root scope.
+        self.load(&launch)?
+            .ok_or("This local page is unavailable.")?;
+        let shared_container = (!dedicated).then_some(self.active().container);
+        if let Some(app) = self.apps.iter().find(|a| {
+            a.name == name && a.launch == launch && a.shared_container == shared_container
+        }) {
+            return Ok(app.id);
+        }
+        if self.apps.len() >= 48 {
+            return Err("Remove a local app before adding another.".into());
+        }
+        let id = (1..=49)
+            .find(|id| self.apps.iter().all(|a| a.id != *id))
+            .ok_or("No available app ID.")?;
+        self.apps.push(InstalledApp {
+            id,
+            name: name.into(),
+            launch,
+            shared_container,
+        });
+        Ok(id)
+    }
+    pub fn launch_local_app(&self, id: Id) -> Result<(InstalledApp, Browser, View), String> {
+        let registration = self
+            .apps
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or("Unknown local app.")?
+            .clone();
+        if self.root.canonicalize().ok().as_deref() != Some(&self.root) {
+            return Err("Reopen the original local folder.".into());
+        }
+        // No new authority: copy the parent's already chosen scope, never derive a root
+        // from a profile claim, a manifest field, a typed address, or a link.
+        let mut b = Self::blank(
+            self.root.clone(),
+            self.entry.clone(),
+            self.chooser_spellings.clone(),
+        )?;
+        let container = if let Some(id) = registration.shared_container {
+            self.containers
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or("The app container no longer exists.")?
+                .clone()
+        } else {
+            Container {
+                id: 0,
+                name: "App-only".into(),
+            }
+        };
+        let cid = container.id;
+        b.containers = vec![container];
+        b.active_mut().container = cid;
+        let view = b
+            .open_place(registration.launch.clone())?
+            .ok_or("The app page no longer exists.")?;
+        let tab = b.active_mut();
+        tab.trail = vec![registration.launch.clone()];
+        tab.offsets = vec![None];
+        tab.cursor = 0;
+        Ok((registration, b, view))
+    }
+    pub fn remove_local_app(&mut self, id: Id) -> Result<(), String> {
+        let i = self
+            .apps
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("Unknown local app.")?;
+        // Never delete source documents, container identities or tabs on uninstall.
+        self.apps.remove(i);
+        Ok(())
+    }
     pub fn snapshot(&self) -> SavedSession {
         SavedSession {
             root: self.root.clone(),
@@ -607,6 +702,7 @@ impl Browser {
             tabs: self.tabs.clone(),
             active_workspace: self.workspace,
             bookmarks: self.bookmarks.clone(),
+            apps: self.apps.clone(),
         }
     }
     pub fn restore(&mut self, mut s: SavedSession) -> Result<(), String> {
@@ -677,6 +773,21 @@ impl Browser {
         {
             return Err("Invalid bookmark.".into());
         }
+        let mut app_ids = BTreeSet::new();
+        if s.apps.len() > 48
+            || s.apps.iter().any(|a| {
+                a.id == 0
+                    || a.id > 1_000_000_000
+                    || !app_ids.insert(a.id)
+                    || !name_ok(&a.name)
+                    || a.launch.path().is_none()
+                    || !valid_place(&a.launch)
+                    || a.shared_container.is_some_and(|id| !contexts.contains(&id))
+            })
+        {
+            return Err("Invalid installed local app.".into());
+        }
+        self.apps = s.apps;
         self.containers = s.containers;
         self.closed.clear();
         self.workspaces = s.workspaces;
@@ -701,6 +812,65 @@ mod tests {
     fn b() -> Browser {
         Browser::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/index.html"))
             .unwrap()
+    }
+    #[test]
+    fn app_registration_validates_local_document_and_separates_identity() {
+        let mut b = b();
+        assert!(b.install_local_app("Missing", true).is_err());
+        let index = Place::Document("index.html".into());
+        b.open_place(index.clone()).unwrap();
+        let initial_tab = b.active().id;
+        assert!(b.install_local_app("", false).is_err());
+        assert!(b.install_local_app("too\nlong", false).is_err());
+        let shared = b.install_local_app(" Reading ", false).unwrap();
+        let isolated = b.install_local_app("Reading", true).unwrap();
+        assert_ne!(shared, isolated);
+        assert_eq!(b.install_local_app("Reading", true).unwrap(), isolated);
+        assert_eq!(b.apps[0].shared_container, Some(0));
+        assert_eq!(b.apps[1].shared_container, None);
+        assert_eq!(b.apps[0].name, "Reading");
+        assert_eq!(b.active().id, initial_tab);
+        assert_eq!(b.containers.len(), 2);
+        let (shared_app, shared_browser, _) = b.launch_local_app(shared).unwrap();
+        assert_eq!(shared_app.shared_container, Some(0));
+        assert_eq!(shared_browser.containers[0].name, "Default");
+        let (isolated_app, mut child, _) = b.launch_local_app(isolated).unwrap();
+        assert_eq!(isolated_app.shared_container, None);
+        assert_eq!(child.containers[0].name, "App-only");
+        assert!(!child.active().can_back());
+        assert_eq!(child.document_root(), b.document_root());
+        assert_eq!(child.tabs.len(), 1);
+        assert!(child.apps.is_empty());
+        assert!(child.go("https://example.test", true).is_err());
+        assert_eq!(b.active().id, initial_tab);
+        let snap = b.snapshot();
+        let mut other =
+            Browser::from_selected_folder(&b.root.parent().unwrap().canonicalize().unwrap())
+                .unwrap();
+        assert!(other.restore(snap.clone()).is_err());
+        assert!(other.apps.is_empty());
+        b.remove_local_app(shared).unwrap();
+        assert!(b.remove_local_app(shared).is_err());
+        assert!(b.load(&index).unwrap().is_some());
+        b.restore(snap.clone()).unwrap();
+        assert_eq!(b.apps, snap.apps);
+        for bad in [
+            Place::New,
+            Place::Document("../index.html".into()),
+            Place::Document("image.png".into()),
+        ] {
+            let mut damaged = snap.clone();
+            damaged.apps[0].launch = bad;
+            assert!(b.restore(damaged).is_err());
+            assert_eq!(b.apps, snap.apps);
+        }
+        let mut damaged = snap.clone();
+        damaged.apps[1].id = damaged.apps[0].id;
+        assert!(b.restore(damaged).is_err());
+        let mut damaged = snap.clone();
+        damaged.apps[0].shared_container = Some(99999);
+        assert!(b.restore(damaged).is_err());
+        assert_eq!(b.apps, snap.apps);
     }
     #[test]
     fn pinning_orders_visible_tabs_without_moving_contexts_or_changing_selection() {

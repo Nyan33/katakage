@@ -48,6 +48,68 @@ pub fn make(title: &str, address: &str) -> Badge {
         ink: color(ink),
     }
 }
+/// Render the existing browser monogram for a native app window without a
+/// declared local favicon. It never requests an icon service or reads the host fonts.
+pub fn native_icon(title: &str, address: &str) -> slint::Image {
+    use ab_glyph::{point, Font, FontRef};
+    use slint::{Rgba8Pixel, SharedPixelBuffer};
+    let mark = make(title, address);
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(64, 64);
+    let pixels = buffer.make_mut_bytes();
+    let paper = [mark.paper.red(), mark.paper.green(), mark.paper.blue()];
+    let ink = [mark.ink.red(), mark.ink.green(), mark.ink.blue()];
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let dx = (12.0 - (x.min(63 - x) as f32 + 0.5)).max(0.0);
+            let dy = (12.0 - (y.min(63 - y) as f32 + 0.5)).max(0.0);
+            let alpha = (12.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+            let i = (y * 64 + x) * 4;
+            pixels[i..i + 3].copy_from_slice(&paper);
+            pixels[i + 3] = (alpha * 255.).round() as u8;
+        }
+    }
+    let mut ch = mark.letter.chars().next().unwrap_or('K');
+    let fonts = [
+        include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/katakage-local-japanese.otf").as_slice(),
+    ];
+    let font = fonts
+        .into_iter()
+        .filter_map(|f| FontRef::try_from_slice(f).ok())
+        .find(|f| f.glyph_id(ch).0 != 0)
+        .unwrap_or_else(|| {
+            ch = 'K';
+            FontRef::try_from_slice(fonts[0]).expect("bundled Inter")
+        });
+    // Position using true ink bounds, not glyph advance, so narrow / italic letters center.
+    let g = font
+        .glyph_id(ch)
+        .with_scale_and_position(42., point(0., 0.));
+    if let Some(outline) = font.outline_glyph(g.clone()) {
+        let bounds = outline.px_bounds();
+        let mut glyph = g;
+        glyph.position = point(
+            (64. - bounds.width()) / 2. - bounds.min.x,
+            (64. - bounds.height()) / 2. - bounds.min.y,
+        );
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let bb = outline.px_bounds();
+            outline.draw(|x, y, a| {
+                let x = bb.min.x as i32 + x as i32;
+                let y = bb.min.y as i32 + y as i32;
+                if (0..64).contains(&x) && (0..64).contains(&y) {
+                    let i = (y as usize * 64 + x as usize) * 4;
+                    for c in 0..3 {
+                        pixels[i + c] = (paper[c] as f32
+                            + (ink[c] as f32 - paper[c] as f32) * a.clamp(0., 1.))
+                        .round() as u8;
+                    }
+                }
+            });
+        }
+    }
+    slint::Image::from_rgba8(buffer)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

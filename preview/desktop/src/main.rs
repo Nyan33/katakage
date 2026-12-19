@@ -5,6 +5,8 @@ mod docsem;
 mod findbar;
 mod frame;
 mod model;
+#[cfg(feature = "qa-local-apps")]
+mod native_apps_probe;
 mod native_choice_probe;
 mod native_probe;
 mod newtab;
@@ -14,6 +16,7 @@ mod picker;
 mod profile;
 mod selection;
 mod smoke;
+mod standalone;
 mod wallpaper;
 use katakage::{layout::Scene, paint::Surface, view::View};
 use model::{Browser, Place, SavedSession};
@@ -55,6 +58,9 @@ struct App {
     ui: slint::Weak<ShellWindow>,
     browser: Browser,
     view: Option<View>,
+    standalone_name: Option<String>,
+    app_dedicated: bool,
+    opened_apps: Vec<(model::Id, ShellWindow)>,
     view_owner: model::Id,
     pending_document: Option<picker::Ticket>,
     picker_serial: u64,
@@ -106,7 +112,18 @@ impl App {
         if open_initial {
             view = browser.open_place(Place::Document(seed.file_name().unwrap().into()))?;
         }
+        Self::from_browser(ui, seed, browser, view)
+    }
+    fn from_browser(
+        ui: &ShellWindow,
+        seed: PathBuf,
+        browser: Browser,
+        view: Option<View>,
+    ) -> Result<Self, String> {
         let mut me = Self {
+            standalone_name: None,
+            app_dedicated: true,
+            opened_apps: vec![],
             ui: ui.as_weak(),
             view_owner: browser.active().id,
             pending_document: None,
@@ -247,6 +264,7 @@ impl App {
                     format!("Could not preserve your previous folder. Nothing was changed: {e}")
                 })?;
         }
+        self.close_apps();
         // Swap only after validation and an optional durable save have succeeded.
         self.seed = fresh.document_root().join("index.html");
         self.builtin_catalog = self
@@ -412,7 +430,13 @@ impl App {
         }
         self.refresh_corner_dpi();
         let t = self.browser.active();
-        u.set_window_title(format!("{} | Katakage", t.title).into());
+        u.set_window_title(
+            self.standalone_name
+                .as_ref()
+                .map(|name| name.clone())
+                .unwrap_or_else(|| format!("{} | Katakage", t.title))
+                .into(),
+        );
         u.set_workspace_title(self.browser.workspace().name.clone().into());
         u.set_container_title(
             self.browser
@@ -517,7 +541,19 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
- "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}items}),
+ "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if cfg!(feature="qa-local-apps"){items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}items}),
+ "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a trusted local page to install it as an app."}else{""},{
+    let mut list=Vec::new();
+    if self.view.is_some(){list.push(menu("install-app","Install this page as an app…",false));}
+    list.extend(self.browser.apps.iter().map(|a|menu(&format!("app-info:{}",a.id),&a.name,false)));list}),
+ "install-app"=>("Install local app","Local pages only. No account data is shared.",vec![
+    menu("app-identity:isolated","Separate app space",self.app_dedicated),menu("app-identity:shared","Current container",!self.app_dedicated),
+    menu("confirm-app","Install app",false)]),
+ p if p.starts_with("app-info:")=>{
+    let app=p[9..].parse::<model::Id>().ok().and_then(|id|self.browser.apps.iter().find(|a|a.id==id));
+    if let Some(a)=app{(a.name.as_str(),if a.shared_container.is_some(){"Uses this browser container. Local files only."}else{"Separate local app space."},vec![
+       menu(&format!("launch-app:{}",a.id),"Open app",false),menu(&format!("remove-app:{}",a.id),"Remove app",false)])}else{("App not found","",vec![])}
+ },
  "tab-actions"=>{
     let target=self.browser.tabs.iter().find(|t|Some(t.id)==self.tab_context && t.workspace==self.browser.workspace);
     if let Some(t)=target {(t.title.as_str(),"",vec![menu(&format!("pin:{}",t.id),if t.pinned{"Unpin tab"}else{"Pin tab"},false),menu(&format!("close-tab:{}",t.id),"Close tab",false)])} else {("Tab","",vec![])}
@@ -642,6 +678,9 @@ impl App {
         }
     }
     fn background_link(&mut self, href: &str) -> bool {
+        if self.standalone_name.is_some() {
+            return false;
+        }
         if let Err(message) = self.browser.link_in_background(href) {
             self.notice = message;
             self.sync_views(false);
@@ -754,6 +793,16 @@ impl App {
                     u.invoke_focus_address();
                 }
                 return Ok(());
+            }
+            "apps" | "install-app" | "confirm-app" | "app-close" => {
+                return self.app_command(act);
+            }
+            _ if act.starts_with("app-identity:")
+                || act.starts_with("app-info:")
+                || act.starts_with("launch-app:")
+                || act.starts_with("remove-app:") =>
+            {
+                return self.app_command(act);
             }
             "find-page" => {
                 if self.view.is_some() {
@@ -959,6 +1008,22 @@ fn wire_with_picker(
     });
     let s = a.clone();
     u.on_action(move |cmd| {
+        if s.borrow().standalone_name.is_some()
+            && !matches!(
+                cmd.as_str(),
+                "reload"
+                    | "back"
+                    | "forward"
+                    | "find-page"
+                    | "find-next"
+                    | "find-prev"
+                    | "find-close"
+                    | "app-close"
+                    | "clear-notice"
+            )
+        {
+            return;
+        }
         if cmd.as_str() == "choose-document" {
             picker::launch(&s, document_picker.as_ref(), picker::Kind::Document);
         } else if cmd.as_str() == "choose-folder" {
@@ -1183,6 +1248,13 @@ fn run() -> Result<(), String> {
                 .ok_or("--native-choice-provider requires a new output directory")?,
         ));
     }
+    #[cfg(feature = "qa-local-apps")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--apps-smoke")) {
+        return smoke::local_apps(&PathBuf::from(
+            args.next()
+                .ok_or("--apps-smoke needs an output directory")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--folder-smoke")) {
         return smoke::folders(&PathBuf::from(
             args.next()
@@ -1251,6 +1323,13 @@ fn run() -> Result<(), String> {
         return native_probe::chooser_driver(&PathBuf::from(
             args.next()
                 .ok_or("--native-chooser-driver needs a fresh output folder")?,
+        ));
+    }
+    #[cfg(feature = "qa-local-apps")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-apps-smoke")) {
+        return native_apps_probe::run(&PathBuf::from(
+            args.next()
+                .ok_or("--native-apps-smoke needs a new output directory")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-smoke")) {
@@ -1361,7 +1440,9 @@ fn open_native_with_picker(
     let weak = Rc::downgrade(&a);
     ui.window().on_close_requested(move || {
         if let Some(a) = weak.upgrade() {
-            a.borrow_mut().save();
+            let mut app = a.borrow_mut();
+            app.close_apps();
+            app.save();
         }
         slint::CloseRequestResponse::HideWindow
     });

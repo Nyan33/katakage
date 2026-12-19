@@ -1521,6 +1521,27 @@ pub fn chooser(out: &Path) -> Result<(), String> {
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
     app.borrow_mut().sync_views(true);
     scene(&off, &u, &app, out, "01-initial.png")?;
+    #[cfg(not(feature = "qa-local-apps"))]
+    {
+        click(&u, 26., 546.);
+        let items = u.get_menu_items();
+        expect(
+            u.get_panel() == "menu"
+                && !(0..items.row_count())
+                    .filter_map(|i| items.row_data(i))
+                    .any(|r| r.action == "apps"),
+            "local apps leaked into ordinary menu",
+        )?;
+        u.invoke_action("apps".into());
+        expect(
+            u.get_panel() != "apps"
+                && app.borrow().browser.apps.is_empty()
+                && app.borrow().opened_apps.is_empty(),
+            "ordinary build allowed the hidden registration",
+        )?;
+        u.invoke_action("dismiss".into());
+        u.invoke_focus_page();
+    }
     let original = app.borrow().browser.active().id;
     chord(&u, Key::Control, "o");
     chord(&u, Key::Control, "o");
@@ -2070,5 +2091,225 @@ pub fn folders(out: &Path) -> Result<(), String> {
         "the two scopes were not saved independently",
     )?;
     println!("PASS explicit folder chooser: actual menu click; cancel and non-folder safe; fresh scoped tabs, address focus and no old bookmarks, suggestions, paint or accessibility tree; same-named documents isolated, stale callbacks ignored, original bookmarks retained upon explicit return. Injected dialog, not a native OS picker test.");
+    Ok(())
+}
+
+#[cfg(feature = "qa-local-apps")]
+pub(super) fn click_app_menu(u: &ShellWindow, act: &str) -> Result<(), String> {
+    let logical_height = u.window().size().height as f32 / u.window().scale_factor();
+    let m = u.get_menu_items();
+    let k = (0..m.row_count())
+        .find(|&i| m.row_data(i).is_some_and(|r| r.action.as_str() == act))
+        .ok_or_else(|| format!("Missing {act} under {}", u.get_panel()))?;
+    let note = !u.get_panel_note().is_empty();
+    let field = u.get_panel() == "install-app";
+    let h = (66.
+        + 36. * m.row_count() as f32
+        + if note { 55. } else { 0. }
+        + if field { 41. } else { 0. })
+    .min(logical_height - 18.);
+    let y = logical_height - 10. - h
+        + 47.
+        + if note { 54. } else { 0. }
+        + if field { 38. } else { 0. }
+        + k as f32 * 36.
+        + 17.;
+    click(u, 110., y);
+    Ok(())
+}
+
+/// A second generated ShellWindow gets its own software adapter. A same-window
+/// mock cannot prove app identity, page links, focus or independent lifetime.
+#[cfg(feature = "qa-local-apps")]
+pub fn local_apps(out: &Path) -> Result<(), String> {
+    struct Multi(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
+    impl Platform for Multi {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+            self.0.borrow_mut().push(w.clone());
+            Ok(w)
+        }
+    }
+    let wins = Rc::new(RefCell::new(Vec::new()));
+    slint::platform::set_platform(Box::new(Multi(wins.clone()))).map_err(|e| e.to_string())?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = tmp.path().join("old/notes.html");
+    let next = tmp.path().join("new/notes.html");
+    for p in [&seed, &next] {
+        fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    }
+    fs::write(
+        &seed,
+        "<title>Field guide</title><meta name='application-name' content='Pocket guide'><h1>Reading room</h1><a href='chapter.html'>Go to chapter</a>",
+    )
+    .and_then(|_| {
+        fs::write(
+            seed.with_file_name("chapter.html"),
+            "<title>Second chapter</title><h1>Second local chapter</h1>",
+        )
+    })
+    .and_then(|_| fs::write(&next, "<title>Other folder</title><h1>Wrong scope</h1>"))
+    .map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let a = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    let prof = tmp.path().join("profile");
+    a.borrow_mut().bind_profile(Profile(prof.clone()), true);
+    wire(&u, &a);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    a.borrow_mut().sync_views(true);
+    let select = |act: &str| click_app_menu(&u, act);
+    let open_list = || -> Result<(), String> {
+        click(&u, 26., 546.);
+        expect(u.get_panel() == "menu", "app test ellipsis")?;
+        select("apps")
+    };
+    open_list()?;
+    select("install-app")?;
+    expect(
+        u.get_panel() == "install-app" && u.get_app_name() == "Pocket guide",
+        "app install name",
+    )?;
+    scene(&wins.borrow()[0].clone(), &u, &a, out, "01-install.png")?;
+    // Edit the actual field, not AppState.
+    for ch in "Reader".chars() {
+        key(&u, ch.to_string().into());
+    }
+    expect(
+        u.get_app_name() == "Reader",
+        "name input didn't accept keyboard focus",
+    )?;
+    select("app-identity:isolated")?;
+    select("confirm-app")?;
+    expect(
+        u.get_panel() == "app-info:1" && a.borrow().browser.apps.len() == 1,
+        "app registration was not saved",
+    )?;
+    select("launch-app:1")?;
+    expect(
+        a.borrow().opened_apps.len() == 1 && wins.borrow().len() == 2,
+        "no independent window",
+    )?;
+    let child = a.borrow().opened_apps[0].1.clone_strong();
+    child.window().set_size(LogicalSize::new(660., 420.));
+    child
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    child.invoke_focus_page();
+    let tick = || {
+        std::thread::sleep(Duration::from_millis(24));
+        slint::platform::update_timers_and_animations();
+    };
+    for _ in 0..5 {
+        let _ = child.get_viewport_width();
+        tick();
+    }
+    expect(
+        child.get_standalone()
+            && child.get_window_title() == "Reader"
+            && child.get_app_icon().size().width == 64
+            && child.get_address().ends_with("notes.html")
+            && child.get_viewport_width() >= 659.
+            && child.get_page_image().size().width >= 659,
+        &format!(
+            "child standalone={} title={:?} address={:?} viewport={} image={:?}",
+            child.get_standalone(),
+            child.get_window_title(),
+            child.get_address(),
+            child.get_viewport_width(),
+            child.get_page_image().size()
+        ),
+    )?;
+    chord(&child, Key::Control, "l");
+    chord(&child, Key::Control, "t");
+    expect(
+        !child.get_address_focused() && !child.get_is_new(),
+        "browser keyboard shortcut escaped app",
+    )?;
+    let before = child.get_page_image();
+    let id = child.get_page_semantics();
+    let row = (0..id.row_count())
+        .filter_map(|i| id.row_data(i))
+        .find(|r| r.name.contains("Go to chapter") && r.actionable)
+        .ok_or("no visible chapter link in child")?;
+    click(&child, row.left as f32 + 2., row.top as f32 + 2.);
+    tick();
+    expect(
+        child.get_address().ends_with("chapter.html")
+            && child.get_back_enabled()
+            && child.get_page_image() != before
+            && u.get_address().ends_with("notes.html"),
+        "child navigation leaked into parent or did not render",
+    )?;
+    child.invoke_action("back".into());
+    let off = wins.borrow()[1].clone();
+    let sz = child.window().size();
+    let mut px = vec![Rgb8Pixel::default(); (sz.width * sz.height) as usize];
+    child.window().request_redraw();
+    tick();
+    expect(
+        off.draw_if_needed(|r| {
+            r.render(&mut px, sz.width as usize);
+        }),
+        "empty child raster",
+    )?;
+    let rgb: Vec<u8> = px.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    image::save_buffer(
+        out.join("02-app-window.png"),
+        &rgb,
+        sz.width,
+        sz.height,
+        image::ColorType::Rgb8,
+    )
+    .map_err(|e| e.to_string())?;
+    a.borrow_mut().choose_root(next.parent().unwrap())?;
+    expect(
+        !child.window().is_visible()
+            && a.borrow().opened_apps.is_empty()
+            && a.borrow().browser.apps.is_empty(),
+        "root switch retained app registration or child window",
+    )?;
+    a.borrow_mut().choose_root(seed.parent().unwrap())?;
+    expect(
+        a.borrow().browser.apps.len() == 1,
+        "original folder didn't restore installed app",
+    )?;
+    let saved = Profile(prof.clone())
+        .read()?
+        .ok_or("missing saved apps profile")?;
+    let mut clean = Browser::new(&seed)?;
+    clean.restore(
+        saved
+            .sessions
+            .into_iter()
+            .find(|s| s.scope() == clean.document_root())
+            .ok_or("missing original scope")?,
+    )?;
+    expect(
+        clean.apps.len() == 1 && clean.launch_local_app(1)?.0.name == "Reader",
+        "cold restore didn't preserve installation",
+    )?;
+    open_list()?;
+    select("app-info:1")?;
+    let bad = tmp.path().join("file-as-dir");
+    fs::write(&bad, b"do not touch").map_err(|e| e.to_string())?;
+    a.borrow_mut().profile = Some(Profile(bad.clone()));
+    select("remove-app:1")?;
+    expect(
+        a.borrow().browser.apps.len() == 1
+            && u.get_notice().contains("not changed")
+            && fs::read(&bad).map_err(|e| e.to_string())? == b"do not touch",
+        "failed persistence discarded or damaged app",
+    )?;
+    a.borrow_mut().profile = Some(Profile(prof));
+    select("remove-app:1")?;
+    expect(
+        a.borrow().browser.apps.is_empty() && seed.is_file(),
+        "uninstall deleted the page or failed",
+    )?;
+    println!("PASS (software window backend): ellipsis → Local apps → editable name → separate local space → distinct app window and rendered live link, browser state untouched, folder change closes child, scoped profile restore, failed-save rollback, safe removal. No public networking/PWA/OS shortcut is implemented.");
     Ok(())
 }

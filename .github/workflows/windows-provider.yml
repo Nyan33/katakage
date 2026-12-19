@@ -7,7 +7,7 @@ permissions:
 jobs:
   native-provider:
     runs-on: windows-2022
-    timeout-minutes: 18
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -29,3 +29,11 @@ jobs:
         run: |
           $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
           & ./preview/desktop/tests/native_choice_provider_windows.ps1 -Binary $bin -Out 'out/native-choice'
+      - name: Build the separate local-app acceptance binary only
+        id: apps_build
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        run: cargo build --manifest-path preview/desktop/Cargo.toml --locked --features qa-local-apps
+      - name: Verify the two independent Windows fixture windows and close only the child
+        if: ${{ always() && steps.apps_build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python preview/desktop/tests/native_surface.py preview/desktop/target/debug/katakage-desktop.exe out/known-app-surfaces --local-apps
