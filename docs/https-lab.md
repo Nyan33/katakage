@@ -57,7 +57,9 @@ chain and server-name checks still apply.
 - Static HTML, external CSS, PNG/JPEG and restricted SVG only. Standard
   identity or a single gzip content coding is accepted, with independent
   on-wire and decoded byte budgets enforced before parsing. Asset refs are
-  resolved at the checked final page URL. No script, frames, meta refresh,
+  resolved at the checked final page URL or the first approved same-origin
+  base from the document head. A foreign base grants no authority; neither
+  a base nor a fragment rewrites the response address. No script, frames, meta refresh,
   CSS imports, downloaded fonts, web storage, service workers or extensions.
 - Links from a web article cannot route to a selected fixture folder or to
   internal browser commands. Only browser chrome actions keep their normal
@@ -86,8 +88,10 @@ chain and server-name checks still apply.
   cancels its CPU layout cooperatively, discarding partial scenes.
 - Remote content remains in bounded session memory, and only the active
   container can reuse its cached articles. Back/Forward can reuse up to
-  eight cached articles across the lab session without parsing their HTML again; an older evicted document
-  can be typed again. No remote URL or title is written to a local profile,
+  eight cached articles across the lab session without parsing their HTML
+  again. The cache's estimated total charge is also limited (HTML, node
+  metadata, resources and reusable CSS programs); it is not an RSS claim.
+  An older evicted document can be typed again. No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab. The transport also retains
   separate TLS/HTTP client instances per active identity container (at most
   six), with an expiring idle connection per origin. Moving a tab between

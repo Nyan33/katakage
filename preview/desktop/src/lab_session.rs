@@ -287,9 +287,19 @@ impl App {
             return true;
         };
         let origin = worker.origin;
-        let result = origin
-            .typed(current)
-            .and_then(|base| origin.follow(&base, reference));
+        let result = origin.typed(current).and_then(|url| {
+            // Fragment-only destinations stay in the document the reader can
+            // see; a base URL never changes the verified address or history.
+            let base = if reference.trim_matches(' ').starts_with('#') {
+                url
+            } else {
+                self.browser
+                    .web_link_base(current)
+                    .and_then(|b| origin.typed(b).ok())
+                    .unwrap_or(url)
+            };
+            origin.follow(&base, reference)
+        });
         if let Ok(target) = &result {
             if model::web_document_key(current) == model::web_document_key(target.as_str())
                 && self.browser.has_web_document(target.as_str())

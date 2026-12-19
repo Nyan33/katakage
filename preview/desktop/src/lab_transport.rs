@@ -109,6 +109,14 @@ impl Origin {
         }
         self.approve(Url::parse(raw).map_err(|_| Error::InvalidUrl)?)
     }
+    fn document_base(self, actual: &Url, declared: Option<&str>) -> Url {
+        let mut chosen = declared
+            .and_then(|r| self.follow(actual, r).ok())
+            .unwrap_or_else(|| actual.clone());
+        chosen.set_fragment(None);
+        chosen
+    }
+
     pub(super) fn follow(self, base: &Url, reference: &str) -> Result<Url, Error> {
         self.approve(base.clone())?;
         let reference = reference.trim_matches(' ');
@@ -206,9 +214,18 @@ pub(super) struct Transport {
 }
 pub(super) struct Article {
     pub(super) url: Url,
+    pub(super) link_base: Url,
     pub(super) markup: WebMarkup,
     pub(super) resources: Arc<StaticResources>,
     pub(super) missing_assets: usize,
+}
+
+impl Article {
+    pub(super) fn cache_charge(&self) -> usize {
+        self.markup
+            .cache_charge()
+            .saturating_add(self.resources.cache_charge())
+    }
 }
 
 impl fmt::Debug for Article {
@@ -288,10 +305,11 @@ impl Packet {
     pub(super) fn mount(self, origin: Origin) -> Result<Article, Error> {
         let url = origin.approve(self.url)?;
         let markup = WebMarkup::parse(&self.source).map_err(|_| Error::Format)?;
+        let link_base = origin.document_base(&url, markup.first_base_reference());
         let mut inventory: HashSet<_> = markup.asset_references().into_iter().collect();
         let mut resources = StaticResources::default();
         for (reference, payload) in self.assets {
-            if origin.follow(&url, &reference).is_err()
+            if origin.follow(&link_base, &reference).is_err()
                 || !inventory.remove(&(payload.kind(), reference.clone()))
             {
                 return Err(Error::WorkerUnavailable);
@@ -306,6 +324,7 @@ impl Packet {
         }
         Ok(Article {
             url,
+            link_base,
             markup,
             resources: Arc::new(resources),
             missing_assets: inventory.len(),
@@ -460,6 +479,9 @@ impl Transport {
         let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await.map_err(fail)?)
             .map_err(|_| fail(Error::Format))?;
         let markup = WebMarkup::parse(&source).map_err(|_| fail(Error::Format))?;
+        let base = self
+            .origin
+            .document_base(&url, markup.first_base_reference());
         let list = markup.asset_references();
         drop(markup);
         let mut assets = Vec::new();
@@ -471,7 +493,7 @@ impl Transport {
                 Err(Error::Superseded) => return Err(fail(Error::Superseded)),
                 _ => break,
             }
-            let Ok(mut target) = self.origin.follow(&url, &raw) else {
+            let Ok(mut target) = self.origin.follow(&base, &raw) else {
                 continue;
             };
             target.set_fragment(None);

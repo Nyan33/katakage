@@ -23,6 +23,32 @@ pub enum Place {
 pub(super) fn web_document_key(s: &str) -> &str {
     s.split_once('#').map_or(s, |(url, _)| url)
 }
+#[cfg(feature = "https-lab")]
+fn bounded_web_cache_prefix(charges: impl IntoIterator<Item = usize>) -> usize {
+    const CACHE_CHARGE_LIMIT: usize = 24 * 1024 * 1024;
+    let mut running = 0usize;
+    let mut keep = 0;
+    for charge in charges.into_iter().take(8) {
+        running = running.saturating_add(charge);
+        if keep > 0 && running > CACHE_CHARGE_LIMIT {
+            break;
+        }
+        keep += 1;
+    }
+    keep
+}
+
+#[cfg(all(test, feature = "https-lab"))]
+#[test]
+fn web_cache_is_bounded_by_count_and_estimated_weight() {
+    let mb = 1024 * 1024;
+    assert_eq!(bounded_web_cache_prefix([8 * mb, 8 * mb, 8 * mb, mb]), 3);
+    assert_eq!(bounded_web_cache_prefix([mb; 30]), 8);
+    assert_eq!(bounded_web_cache_prefix([2 * mb, 3 * mb]), 2);
+    assert_eq!(bounded_web_cache_prefix([]), 0);
+    // The current article is retained alone even if it occupies the budget.
+    assert_eq!(bounded_web_cache_prefix([usize::MAX, 10]), 1);
+}
 fn encode_component(s: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
@@ -572,6 +598,15 @@ impl Browser {
         })
     }
     #[cfg(feature = "https-lab")]
+    pub(crate) fn web_link_base(&self, address: &str) -> Option<&str> {
+        let key = web_document_key(address);
+        let scope = self.active().container;
+        self.web_documents
+            .iter()
+            .find(|(identity, saved, _)| *identity == scope && saved == key)
+            .map(|(_, _, article)| article.link_base.as_str())
+    }
+    #[cfg(feature = "https-lab")]
     pub(crate) fn has_web_document(&self, address: &str) -> bool {
         let key = web_document_key(address);
         self.web_documents
@@ -592,7 +627,9 @@ impl Browser {
             .retain(|(id, saved, _)| *id != container || *saved != key);
         self.web_documents
             .push_front((container, key, Arc::new(article)));
-        self.web_documents.truncate(8);
+        let keep =
+            bounded_web_cache_prefix(self.web_documents.iter().map(|(_, _, a)| a.cache_charge()));
+        self.web_documents.truncate(keep);
         self.commit_place(Place::Web(address), Some(&view));
         view
     }

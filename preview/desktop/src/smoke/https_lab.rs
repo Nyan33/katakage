@@ -925,7 +925,7 @@ impl Flow {
                 )?;
                 enter(u, &format!("{}/complex-line", self.origin))?;
             }
-            _ => {
+            38 => {
                 error_visible(
                     u,
                     &format!("{}/complex-line", self.origin),
@@ -945,7 +945,38 @@ impl Flow {
                     &format!("{}/compressed-reading", self.origin),
                     "Compressed reading note",
                 )?;
-                println!("PASS address, history, isolation, cancellation, gzip representation limits and first-party display-limit page.");
+                enter(u, &format!("{}/base/entry", self.origin))?;
+            }
+            39 => {
+                let base_entry = format!("{}/base/entry", self.origin);
+                page(u, app, &base_entry, "Owned base reading")?;
+                frame("07-approved-document-base.png")?;
+                pixels(&out.join("07-approved-document-base.png"))?;
+                click_label(u, app, "Read inline reference")?;
+                expect(
+                    !app.borrow().https_pending(),
+                    "fragment must not use a document base to navigate off its actual document",
+                )?;
+                page(
+                    u,
+                    app,
+                    &format!("{base_entry}#reference-section"),
+                    "Reference details",
+                )?;
+                click_label(u, app, "Read selected article")?;
+            }
+            40 => {
+                page(u, app, &second, "Inland contour lines")?;
+                native_back(u, false);
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/base/entry#reference-section", self.origin),
+                    "Reference details",
+                )?;
+                println!("PASS approved same-origin base, retained response address and fragment, along with isolation, error views and cancellation.");
                 return Ok(true);
             }
         }

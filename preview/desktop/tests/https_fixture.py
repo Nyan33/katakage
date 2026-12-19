@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line"}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/articles/palette.css", "/articles/map.png"}
 
 
 def png():
@@ -209,6 +209,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/css", CSS, compressed=True)
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
+            case "/base/entry":
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p>")
+            case "/articles/palette.css":
+                self.send(200, "text/css", CSS)
+            case "/articles/map.png":
+                self.send(200, "image/png", png())
             case "/complex-line":
                 self.send(200, "text/html", b"<title>Static long-line test</title><p>" + b"R" * 34_000 + b"</p>")
             case "/responsive":
@@ -281,7 +287,7 @@ def main():
             raise RuntimeError(f"Unexpected controlled traffic {sorted(reqs)}")
         rows = list(fixture.events)
         second_hits = [e["time_ns"] for e in rows if e["path"] == "/articles/second.html"]
-        if len(second_hits) != 3 or not (second_hits[1] < fixture.slow_done_ns < second_hits[2]):
+        if len(second_hits) != 4 or not (second_hits[1] < fixture.slow_done_ns < second_hits[2]):
             raise RuntimeError("The replacement tab waited behind the cancelled HTTP response")
         if foreign.connections or foreign.events:
             raise RuntimeError("Cross-origin address, redirect or asset reached the other server")
@@ -356,6 +362,7 @@ def main():
             "verified_response_timeout": True,
             "decoded_gzip_html_and_css_and_enforced_representation_limit": True,
             "render_budget_returns_error_not_partial_page": True,
+            "same_origin_document_base_keeps_actual_response_address": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")
     print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")

@@ -36,6 +36,25 @@ impl WebMarkup {
     pub fn source_bytes(&self) -> usize {
         self.bytes
     }
+    /// Byte-like cache accounting, not an operating-system memory measurement.
+    pub fn cache_charge(&self) -> usize {
+        self.bytes
+            .saturating_add(self.document.nodes.len().saturating_mul(128))
+    }
+
+    /// First declared document base with an href, if present in the head.
+    /// This grants no authority. The navigation/transport owner decides if
+    /// that reference is allowed and keeps the response URL authoritative.
+    pub fn first_base_reference(&self) -> Option<&str> {
+        let doc = &self.document;
+        let head = doc.nodes.iter().find(|n| {
+            n.tag() == "head" && n.parent.is_some_and(|p| doc.nodes[p].tag() == "html")
+        })?;
+        head.children.iter().find_map(|&id| {
+            let item = &doc.nodes[id];
+            (item.tag() == "base").then(|| item.attr("href")).flatten()
+        })
+    }
 
     /// Syntaxes directly consumed by the renderer. These references grant no
     /// authority: the caller must approve each URL before making any request.
@@ -76,7 +95,7 @@ impl WebMarkup {
                         }
                     }
                     // Same bounded list semantics as the renderer. Author URLs in
-                    // other attributes, CSS @import or <base> are not consulted.
+                    // other attributes or CSS @import are not consulted.
                     if let Some(set) = n.attr("srcset").filter(|s| s.len() <= 8192) {
                         for part in set.split(',').take(32) {
                             if let Some(src) = part.split_ascii_whitespace().next() {
@@ -106,6 +125,10 @@ pub struct StaticResources {
     shared_style_bytes: usize,
 }
 impl StaticResources {
+    pub fn cache_charge(&self) -> usize {
+        self.bytes
+            .saturating_add(self.shared_style_bytes.saturating_mul(8))
+    }
     fn room(&self, len: usize) -> bool {
         self.styles.len() + self.images.len() < 48
             && len <= (4 * 1024 * 1024usize).saturating_sub(self.bytes)
@@ -194,6 +217,20 @@ mod tests {
             !Arc::ptr_eq(&p, &q),
             "over-budget program must not be retained by shared storage"
         );
+    }
+
+    #[test]
+    fn base_inventory_is_the_first_declared_href_in_head_only() {
+        let html = "<base target=_blank><base href='../content/'><base href='/second/'><p>Owned reading</p>";
+        assert_eq!(
+            WebMarkup::parse(html).unwrap().first_base_reference(),
+            Some("../content/")
+        );
+        let html = "<head><title>Owned reading</title></head><body><p>Note</p><base href='/elsewhere/'></body>";
+        assert!(WebMarkup::parse(html)
+            .unwrap()
+            .first_base_reference()
+            .is_none());
     }
 
     #[test]
