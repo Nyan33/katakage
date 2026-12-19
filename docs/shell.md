@@ -125,3 +125,11 @@ Double-click a word in the document to highlight its original text. A split inli
 When the document has focus, Home/End (or Ctrl+Home/End) goes to the first/last part of that page. In the address or Find field, those keys continue to edit the text instead. Hold Shift to leave selection commands to the text control.
 
 Tab enters each named radio group once. It lands on the selected enabled option. For a group with no visible selection, Tab enters on its first enabled option and Shift+Tab on its last. Use arrow keys to select another option; Tab then moves on to the next control or link. Disabled and hidden options are skipped.
+
+### Tic-tac-toe
+
+Enter **katakage://tictactoe** in the address bar. You play X; Katakage plays O using an optimal move search. Click a square or use the arrow keys and **Enter** or **Space**. **New game** clears the current board. Each tab keeps its own round while open, including when you use Back and Forward. Moves are not written to your profile, and the game cannot be installed or bookmarked as a local page.
+
+The game also opens if you type an ordinary public HTTP or HTTPS address into the browser's address bar while your operating system definitively reports that the machine is offline. The **Opened offline** note describes how the game tab was entered. Katakage does not try the address, send a probe, or save the failed address. An unsupported site, captive portal, ambiguous network, local file error, search field or local document link is not an offline trigger. The direct game address works regardless of connectivity. This remains a local-document preview, not a public-site browser.
+
+Run `--game-smoke OUT` to exercise the generated browser under a software window. `--offline-game-smoke OUT [--require-offline]` uses the real passive OS signal, refuses to fabricate an offline result, and does not request the entered URL.

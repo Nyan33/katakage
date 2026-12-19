@@ -11,6 +11,7 @@ mod native_choice_probe;
 mod native_folder_probe;
 mod native_probe;
 mod newtab;
+mod offline_game;
 mod omnibox;
 mod pagefocus;
 mod picker;
@@ -19,6 +20,7 @@ mod reading_zoom;
 mod selection;
 mod smoke;
 mod standalone;
+mod tictactoe_view;
 mod wallpaper;
 use katakage::{layout::Scene, paint::Surface, view::View};
 use model::{Browser, Place, SavedSession};
@@ -35,7 +37,7 @@ use std::{
 // desktop builds opt-in until their own native window checks can run.
 const LOCAL_APPS_AVAILABLE: bool = cfg!(any(target_os = "windows", feature = "qa-local-apps"));
 
-slint::slint! { export { ShellWindow, ShellFaces, DocumentSemantic, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow } from "ui/shell.slint"; }
+slint::slint! { export { ShellWindow, ShellFaces, DocumentSemantic, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow, GameSquare } from "ui/shell.slint"; }
 fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(slint::VecModel::from(items)))
 }
@@ -67,6 +69,8 @@ struct App {
     view: Option<View>,
     standalone_name: Option<String>,
     app_dedicated: bool,
+    games: std::collections::BTreeMap<model::Id, katakage::tictactoe::Game>,
+    offline_games: std::collections::BTreeSet<model::Id>,
     opened_apps: Vec<(model::Id, ShellWindow)>,
     view_owner: model::Id,
     pending_document: Option<picker::Ticket>,
@@ -134,6 +138,8 @@ impl App {
         let mut me = Self {
             standalone_name: None,
             app_dedicated: true,
+            games: Default::default(),
+            offline_games: Default::default(),
             opened_apps: vec![],
             ui: ui.as_weak(),
             view_owner: browser.active().id,
@@ -290,6 +296,8 @@ impl App {
             == Some(fresh.document_root());
         self.explicit_folder = !self.builtin_catalog;
         self.browser = fresh;
+        self.games.clear();
+        self.offline_games.clear();
         self.zoom = Default::default();
         self.other_sessions = previous;
         self.settings = settings;
@@ -448,6 +456,7 @@ impl App {
             u.invoke_clear_classic_input();
         }
         self.refresh_corner_dpi();
+        self.sync_game(&u);
         let t = self.browser.active();
         u.set_window_title(
             self.standalone_name
@@ -469,7 +478,7 @@ impl App {
         );
         self.sync_find();
         u.set_is_new(t.place() == &Place::New);
-        u.set_missing_file(t.place() != &Place::New && self.view.is_none());
+        u.set_missing_file(t.place().path().is_some() && self.view.is_none());
         u.set_collapsed(self.compact);
         u.set_classic(self.classic);
         u.set_bookmarked(self.browser.marked());
@@ -534,6 +543,8 @@ impl App {
         if let Some(u) = self.ui.upgrade() {
             if self.find.opened {
                 u.invoke_focus_find();
+            } else if self.game_active() {
+                u.invoke_focus_game();
             } else if self.view.is_none() {
                 u.invoke_resume_address();
             } else {
@@ -881,6 +892,9 @@ impl App {
         }
     }
     fn nav(&mut self, raw: &str, link: bool) {
+        if raw.trim() == model::TIC_TAC_TOE && self.standalone_name.is_some() {
+            return;
+        }
         let result = self.browser.go(raw, link);
         match result {
             Ok(v) => {
@@ -919,6 +933,8 @@ impl App {
                 let id = act[10..].parse().map_err(|_| "Unknown tab")?;
                 let was_active = self.browser.active().id == id;
                 self.browser.close(id)?;
+                self.games.remove(&id);
+                self.offline_games.remove(&id);
                 self.document_states.retain(|(tab, _, _)| *tab != id);
                 self.tab_context = None;
                 self.panel.clear();
@@ -1021,7 +1037,10 @@ impl App {
                 focus = self.browser.active().place() == &Place::New;
             }
             "close" => {
-                self.browser.close(self.browser.active().id)?;
+                let id = self.browser.active().id;
+                self.browser.close(id)?;
+                self.games.remove(&id);
+                self.offline_games.remove(&id);
                 self.mount_selected(None);
                 sync_addr = true;
                 focus = self.browser.active().place() == &Place::New;
@@ -1200,6 +1219,15 @@ fn wire_with_picker(
     u.on_save_axis(move || s.borrow_mut().save());
     let s = a.clone();
     u.on_open_address(move |v| s.borrow_mut().nav(v.as_str(), false));
+    let game = a.clone();
+    u.on_game_play(move |i| game.borrow_mut().play_game(i));
+    let game = a.clone();
+    u.on_game_reset(move || {
+        let mut a = game.borrow_mut();
+        if let Some(u) = a.ui.upgrade() {
+            a.restart_game(&u);
+        }
+    });
     let s = a.clone();
     u.on_edit_location(move |q, source| s.borrow_mut().edit_location(q.as_str(), source));
     let s = a.clone();
@@ -1449,6 +1477,16 @@ fn run() -> Result<(), String> {
                 .ok_or("--scroll-smoke needs an output directory")?,
         ));
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--offline-game-smoke")) {
+        let out = PathBuf::from(args.next().ok_or("--offline-game-smoke OUT [--require-offline]")?);
+        let require = args.next().as_deref() == Some(std::ffi::OsStr::new("--require-offline"));
+        return smoke::offline_game_check::run(&out, require);
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--game-smoke")) {
+        return smoke::tictactoe(&PathBuf::from(
+            args.next().ok_or("--game-smoke needs an output directory")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--folder-smoke")) {
         return smoke::folders(&PathBuf::from(
             args.next()
@@ -1621,6 +1659,8 @@ fn open_native_with_picker(
     ui.show().map_err(|e| e.to_string())?;
     if a.borrow().browser.active().place() == &Place::New {
         ui.invoke_focus_address();
+    } else if a.borrow().game_active() {
+        ui.invoke_focus_game();
     }
     let saved_photo = {
         let b = a.borrow();

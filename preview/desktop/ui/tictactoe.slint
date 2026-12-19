@@ -1,0 +1,116 @@
+export struct GameSquare { label:string, mark:string, playable:bool, winning:bool, last-reply:bool }
+
+export component GameBoard inherits Rectangle {
+    in property <[GameSquare]> squares;
+    in property <string> status;
+    in property <bool> finished;
+    in property <bool> interactive;
+    in property <bool> opened-offline;
+    callback played(int);
+    callback restarted;
+    callback shortcut(KeyEvent) -> EventResult;
+
+    private property <bool> small: root.height < 330px;
+    private property <length> offline-room: root.opened-offline ? 17px : 0px;
+    private property <length> side: max(75px, min(288px, min(root.width - 26px, root.height - (root.small ? 117px : 133px) - root.offline-room)));
+    private property <length> gap: root.small ? 5px : 7px;
+    private property <length> caption-width: min(max(root.side, 208px), root.width - 14px);
+    private property <length> top: max(8px, (root.height - root.side - (root.small ? 97px : 116px) - root.offline-room)/2);
+    private property <int> cursor: 4;
+    out property <length> board-x: board.x;
+    out property <length> board-y: board.y;
+    out property <length> cell-step: (side + gap)/3;
+    out property <length> restart-x: restart.x + restart.width/2;
+    out property <length> restart-y: restart.y + restart.height/2;
+    public function activate() { if (root.interactive) { keys.focus(); } }
+    background:#211e22;
+
+    Text {
+        x:(parent.width - root.caption-width)/2; y:root.top;
+        width:root.caption-width; height:root.small ? 27px : 34px;
+        text:"Tic-tac-toe"; font-size:root.small ? 21px : 27px; font-weight:700;
+        horizontal-alignment:center; vertical-alignment:center; color:#f7edf2;
+        accessible-role:text; accessible-label:"Tic-tac-toe";
+    }
+    Text {
+        x:(parent.width - root.caption-width)/2; y:root.top+(root.small ? 28px : 36px);
+        width:root.caption-width; height:22px;
+        text:root.status; font-size:13px;
+        horizontal-alignment:center; vertical-alignment:center; color:root.finished ? #f5a8bf : #d1c5ce;
+        accessible-role:text; accessible-label:root.status;
+    }
+
+    if root.opened-offline : Text {
+        x:(parent.width - root.caption-width)/2; y:root.top+(root.small ? 48px : 56px);
+        width:root.caption-width; height:18px;
+        text:"Opened offline"; font-size:11px;
+        horizontal-alignment:center; vertical-alignment:center; color:#b5a7b2;
+        accessible-role:text; accessible-label:"Opened offline";
+    }
+
+    board := Rectangle {
+        x:(parent.width - self.width)/2; y:root.top+(root.small ? 56px : 64px) + root.offline-room;
+        width:root.side; height:root.side;
+        background:transparent;
+        accessible-role:groupbox; accessible-label:"Tic-tac-toe board";
+        accessible-description:"Use the arrow keys to select a square and Enter or Space to play.";
+        for square[i] in root.squares : Rectangle {
+            x:mod(i,3)*root.cell-step;
+            y:(i<3 ? 0 : i<6 ? 1 : 2)*root.cell-step;
+            width:root.cell-step - root.gap; height:self.width;
+            border-radius:root.small ? 6px : 9px;
+            border-width: keys.has-focus && root.cursor==i ? 2px : 1px;
+            border-color: keys.has-focus && root.cursor==i ? #f5a8bf : square.winning ? #be7894 : square.last-reply ? #87717f : #53454e;
+            background: square.winning ? #5b3547 : hit.has-hover && square.playable ? #433540 : #302a31;
+            accessible-role:button; accessible-label:square.label;
+            accessible-enabled:root.interactive && square.playable;
+            accessible-action-default=>{if root.interactive && square.playable {root.cursor=i;root.played(i);}}
+            Image {
+                x:(parent.width - self.width)/2; y:self.x;
+                width:min(48px,parent.width * 0.53); height:self.width;
+                source:square.mark=="X" ? @image-url("icons/game-x.svg") : @image-url("icons/game-o.svg");
+                visible:square.mark!="";
+                colorize:square.mark=="X" ? #f5a6bf : #e9dfe8;
+                accessible-role:none;
+            }
+            hit := TouchArea {
+                enabled:root.interactive; mouse-cursor:square.playable ? pointer : default;
+                clicked=>{root.cursor=i;keys.focus();if square.playable {root.played(i);}}
+            }
+        }
+        keys := FocusScope {
+            enabled:root.interactive; focus-on-click:false;
+            key-pressed(ev)=>{
+                if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt && !ev.modifiers.shift {
+                    if ev.text==Key.LeftArrow { if mod(root.cursor,3)>0 {root.cursor -=1;}return accept; }
+                    if ev.text==Key.RightArrow { if mod(root.cursor,3)<2 {root.cursor +=1;}return accept; }
+                    if ev.text==Key.UpArrow { if root.cursor>=3 {root.cursor -=3;}return accept; }
+                    if ev.text==Key.DownArrow { if root.cursor<=5 {root.cursor +=3;}return accept; }
+                    if ev.text==Key.Return || ev.text==" " {root.played(root.cursor);return accept;}
+                }
+                return root.shortcut(ev);
+            }
+        }
+    }
+
+    restart := Rectangle {
+        x:(parent.width - self.width)/2; y:board.y+board.height+(root.small ? 8px : 15px);
+        width:110px; height:root.small ? 30px : 35px; border-radius:6px; border-width:reset-keys.has-focus ? 2px : 1px;
+        border-color:reset-keys.has-focus ? #f5a8bf : #69515e;
+        background:reset-hit.has-hover ? #503441 : #382c35;
+        accessible-role:button; accessible-label:"New game"; accessible-enabled:root.interactive;
+        accessible-action-default=>{if root.interactive {root.cursor=4; root.restarted();}}
+        Text {width:parent.width;height:parent.height;text:"New game";color:#f7edf2;font-size:13px;
+              horizontal-alignment:center;vertical-alignment:center;accessible-role:none;}
+        reset-hit:=TouchArea{x:0px;y:0px;width:parent.width;height:parent.height;enabled:root.interactive; mouse-cursor:pointer; clicked=>{root.cursor=4;root.restarted();}}
+        reset-keys:=FocusScope{
+            enabled:root.interactive; focus-on-click:false;
+            key-pressed(ev)=>{
+                if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt && (ev.text==Key.Return || ev.text==" ") {
+                    root.cursor=4;root.restarted();return accept;
+                }
+                return root.shortcut(ev);
+            }
+        }
+    }
+}

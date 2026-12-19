@@ -3,6 +3,8 @@ import "../assets/fonts/Inter-Regular.ttf";
 import "../assets/fonts/Inter-Bold.ttf";
 import { AboutSlint } from "std-widgets.slint";
 import { SettingsCard, FaceTile } from "settings.slint";
+import { GameBoard, GameSquare } from "tictactoe.slint";
+export { GameSquare } from "tictactoe.slint";
 export { FaceTile } from "settings.slint";
 export global ShellFaces {
     pure callback for-content(string) -> string;
@@ -99,6 +101,19 @@ export component ShellWindow inherits Window {
     in property <bool> tab-group-gap;in property <float> tab-menu-y;callback tab-context(int,float);
     in property <bool> collapsed: true;
     in property <bool> is-new: true; in property <bool> missing-file; in property <bool> back-enabled; in property <bool> forward-enabled;
+    in property <bool> game-visible;
+    in property <bool> game-opened-offline;
+    in property <[GameSquare]> game-squares;
+    in property <string> game-status;
+    in property <bool> game-finished;
+    out property <float> game-left: page-frame.x/1px + page-inner.x/1px + game.board-x/1px;
+    out property <float> game-top: page-frame.y/1px + page-inner.y/1px + game.board-y/1px;
+    out property <float> game-step: game.cell-step/1px;
+    out property <float> game-restart-x: page-frame.x/1px + page-inner.x/1px + game.restart-x/1px;
+    out property <float> game-restart-y: page-frame.y/1px + page-inner.y/1px + game.restart-y/1px;
+    callback game-play(int);
+    callback game-reset;
+    public function focus-game() { game.activate(); }
     in property <bool> bookmarked;
     in property <bool> classic;
     in property <string> clock-text; in property <string> greeting;
@@ -177,12 +192,12 @@ export component ShellWindow inherits Window {
         if root.finding && ev.text==Key.Escape {root.action("find-close"); return accept;}
         if root.finding && ev.text==Key.F3 {root.action(ev.modifiers.shift ? "find-prev" : "find-next");return accept;}
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
-            if !root.is-new && !root.missing-file {
+            if !root.is-new && !root.missing-file && !root.game-visible {
                 if ev.text=="+" || ev.text=="=" {root.action("zoom-in");return accept;}
                 if ev.text=="-" {root.action("zoom-out");return accept;}
                 if ev.text=="0" {root.action("zoom-reset");return accept;}
             }
-            if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file {root.action("find-page");}return accept;}
+            if ev.text == "f" || ev.text == "F" {if !root.is-new && !root.missing-file && !root.game-visible {root.action("find-page");}return accept;}
             if ev.text == Key.Tab {root.action(ev.modifiers.shift ? "previous-tab" : "next-tab");return accept;}
             if ev.text == "t" || ev.text == "T" {root.action(ev.modifiers.shift ? "reopen" : "new"); return accept; }
             if ev.text == "o" || ev.text == "O" {root.action("choose-document");return accept;}
@@ -217,7 +232,7 @@ export component ShellWindow inherits Window {
             IconButton{x:0px;y:0px;width:48px;height:32px;glyph:@image-url("icons/case.svg");icon-offset:-7px;label:"Open in a container: "+root.container-title;activated=>{root.action("containers");}}
             Image{x:31px;y:12px;width:9px;height:9px;source:@image-url("icons/down.svg");colorize:#c4bdc2;}
         }
-        IconButton { x: address-box.x+address-box.width+8px; y:12px; glyph: @image-url("icons/bookmark.svg"); icon-offset: -2px; label: "Bookmark this page"; selected: root.bookmarked; available: !root.is-new; activated => {root.action("bookmark");} }
+        IconButton { x: address-box.x+address-box.width+8px; y:12px; glyph: @image-url("icons/bookmark.svg"); icon-offset: -2px; label: "Bookmark this page"; selected: root.bookmarked; available: !root.is-new && !root.game-visible; activated => {root.action("bookmark");} }
         tab-scroll := Flickable { x: 0px; y: 62px; width: root.rail; height: max(1px,root.height - self.y - 162px); viewport-width: self.width; viewport-height: max(self.height,root.tabs.length*40px + (root.tab-group-gap ? 8px : 0px) + 47px);
             for item[i] in root.tabs : Rectangle { x: root.compact ? 10px : 8px; y: i*40px+(item.below-divider ? 8px : 0px); width: root.compact ? 36px : root.rail - 16px; height:36px; border-radius:6px; background: item.active ? #342b30 : (tab-hit.has-hover ? #302f30 : transparent);
                 accessible-role: button; accessible-label: item.title; accessible-action-default => {root.select-tab(item.id);}
@@ -269,9 +284,9 @@ export component ShellWindow inherits Window {
                 if root.is-new && root.classic && root.panel!="settings" : Rectangle{x:parent.width - 47px;y:parent.height - 47px;width:35px;height:35px;border-radius:7px;border-color:#5a535b;border-width:1px;background:#29262b;
                     IconButton{x:1px;y:1px;glyph:@image-url("icons/settings.svg");label:"New tab settings";activated=>{root.action("settings");}}
                 }
-                if !root.is-new && !root.missing-file && root.page-surface-ready : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; accessible-role:none; }
+                if !root.is-new && !root.missing-file && !root.game-visible && root.page-surface-ready : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; accessible-role:none; }
                 // Provider-only geometry. It paints nothing and never intercepts pointer input.
-                if !root.is-new && !root.missing-file && root.panel=="" : Rectangle { width:parent.width;height:parent.height;background:transparent;
+                if !root.is-new && !root.missing-file && !root.game-visible && root.panel=="" : Rectangle { width:parent.width;height:parent.height;background:transparent;
                     for item in root.page-semantics: Rectangle { x:item.left*1px;y:item.top*1px;width:item.w*1px;height:item.h*1px;background:transparent;
                         if item.kind=="link": Rectangle {width:parent.width;height:parent.height;background:transparent;
                             accessible-role:button;accessible-label:item.name;accessible-description:item.detail;
@@ -295,7 +310,7 @@ export component ShellWindow inherits Window {
                 }
                 // Native clipboard bridge, deliberately never focused, displayed or bound to the document text.
                 clip-proxy:=TextInput { visible:false; width:0px;height:0px; read-only:true; }
-                doc-input := FocusScope {enabled: !root.is-new && !root.missing-file;
+                doc-input := FocusScope {enabled: !root.is-new && !root.missing-file && !root.game-visible;
                   key-pressed(ev)=>{
                     if !ev.modifiers.alt && !ev.modifiers.shift && root.panel=="" && !root.finding && (ev.text==Key.Home || ev.text==Key.End) {root.document-edge(ev.text==Key.End);return accept;}
                     if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && !ev.modifiers.shift && (ev.text=="a" || ev.text=="A") && root.panel=="" && root.select-document-text() {return accept;}
@@ -321,7 +336,7 @@ export component ShellWindow inherits Window {
                     return root.shortcut(ev);
                   }
                 }
-                if !root.is-new && !root.missing-file : TouchArea {
+                if !root.is-new && !root.missing-file && !root.game-visible : TouchArea {
                     private property <bool> alternate-click;
                     pointer-event(e)=>{
                         if e.button==PointerEventButton.middle && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up) {
@@ -346,7 +361,7 @@ export component ShellWindow inherits Window {
                     moved=>{if self.pressed && !self.alternate-click {root.page-pointer(1,self.mouse-x/1px,self.mouse-y/1px);}}
                     scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
                 Rectangle {
-                    visible:root.finding && !root.is-new && !root.missing-file;
+                    visible:root.finding && !root.is-new && !root.missing-file && !root.game-visible;
                     width:min(parent.width - 16px,400px);height:43px;x:parent.width - self.width - 8px;y:8px;
                     border-radius:7px;border-width:1px;border-color:#5c545a;background:#29262a;
                     TouchArea {}
@@ -359,6 +374,18 @@ export component ShellWindow inherits Window {
                     IconButton{x:parent.width - 95px;y:6px;glyph:@image-url("icons/back.svg");label:"Previous match";available:root.has-hits;activated=>{root.action("find-prev");}}
                     IconButton{x:parent.width - 65px;y:6px;glyph:@image-url("icons/next.svg");label:"Next match";available:root.has-hits;activated=>{root.action("find-next");}}
                     IconButton{x:parent.width - 35px;y:6px;glyph:@image-url("icons/close.svg");label:"Close find";activated=>{root.action("find-close");}}
+                }
+                game := GameBoard {
+                    width:parent.width; height:parent.height;
+                    visible:root.game-visible;
+                    interactive:root.game-visible && root.panel=="";
+                    squares:root.game-squares;
+                    status:root.game-status;
+                    finished:root.game-finished;
+                    opened-offline:root.game-opened-offline;
+                    played(i)=>{root.game-play(i);}
+                    restarted()=>{root.game-reset();}
+                    shortcut(ev)=>{root.shortcut(ev)}
                 }
                 if root.missing-file : Rectangle {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:min(parent.width - 30px,400px);height:140px;background:#1f1f22;
                     Text{x:0px;y:0px;width:parent.width;height:36px;color:#f2ecf0;font-size:21px;text:"Local file unavailable";horizontal-alignment:center;}

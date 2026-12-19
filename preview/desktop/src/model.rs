@@ -6,11 +6,13 @@ use std::{collections::BTreeSet, path::Component};
 
 pub const NEW: &str = "katakage:newtab";
 pub const LOCAL: &str = "katakage://local/";
+pub const TIC_TAC_TOE: &str = "katakage://tictactoe";
 pub const MAX_TABS: usize = 96;
 pub type Id = u64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Place {
     New,
+    TicTacToe,
     Document(PathBuf),
     Fragment(PathBuf, String),
 }
@@ -33,7 +35,7 @@ impl Place {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Document(p) | Self::Fragment(p, _) => Some(p.as_path()),
-            Self::New => None,
+            Self::New | Self::TicTacToe => None,
         }
     }
     pub fn fragment(&self) -> Option<&str> {
@@ -43,6 +45,7 @@ impl Place {
         }
     }
     pub fn address(&self) -> String {
+        if self == &Self::TicTacToe { return TIC_TAC_TOE.into(); }
         let Some(p) = self.path() else {
             return String::new();
         };
@@ -465,8 +468,12 @@ impl Browser {
     }
     fn resolve(&self, raw: &str, link: bool) -> Result<Place, String> {
         let s = raw.trim();
-        if !link && s == NEW {
-            return Ok(Place::New);
+        if !link {
+            match s {
+                NEW => return Ok(Place::New),
+                TIC_TAC_TOE => return Ok(Place::TicTacToe),
+                _ => {}
+            }
         }
         if s.is_empty() || s.len() > 2048 {
             return Err("Enter a local document name.".into());
@@ -536,7 +543,10 @@ impl Browser {
     fn update(t: &mut Tab, v: Option<&View>) {
         t.title = v
             .map(|v| v.page.title.chars().take(256).collect())
-            .unwrap_or_else(|| "New tab".into());
+            .unwrap_or_else(|| match t.place() {
+                Place::TicTacToe => "Tic-tac-toe".into(),
+                _ => "New tab".into(),
+            });
         t.scroll = t.stored_scroll().unwrap_or(0);
     }
     pub fn travel(&mut self, direction: i32) -> Result<Option<View>, String> {
@@ -559,7 +569,7 @@ impl Browser {
     }
     pub fn bookmark(&mut self) {
         let p = self.active().place().clone();
-        if p == Place::New {
+        if p.path().is_none() {
             return;
         }
         if let Some(i) = self.bookmarks.iter().position(|(_, b)| *b == p) {
@@ -809,6 +819,35 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_native_game_route_saves_history_not_files_or_apps() {
+        let mut browser = b();
+        assert_eq!(browser.active().place(), &Place::New);
+        assert!(browser.go(TIC_TAC_TOE, true).is_err());
+        assert!(browser.go("katakage://tictactoe/history", false).is_err());
+        assert!(browser.go("https://example.invalid", false).is_err());
+        assert!(!browser.active().can_back());
+        assert!(browser.go(TIC_TAC_TOE, false).unwrap().is_none());
+        assert_eq!(browser.active().title, "Tic-tac-toe");
+        assert_eq!(browser.active().address(), TIC_TAC_TOE);
+        assert!(!browser.active().can_forward());
+        assert!(browser.active().place().path().is_none());
+        browser.bookmark();
+        assert!(browser.bookmarks.is_empty());
+        assert!(browser.install_local_app("Invalid app", false).is_err());
+        let serialized = serde_json::to_string(&browser.snapshot()).unwrap();
+        let mut restored = b();
+        restored.restore(serde_json::from_str(&serialized).unwrap()).unwrap();
+        assert_eq!(restored.active().address(), TIC_TAC_TOE);
+        assert!(restored.travel(-1).unwrap().is_none());
+        assert_eq!(restored.active().place(), &Place::New);
+        assert!(restored.travel(1).unwrap().is_none());
+        assert_eq!(restored.active().place(), &Place::TicTacToe);
+        assert!(restored.go(NEW, false).unwrap().is_none());
+        assert!(!restored.active().can_forward());
+    }
+
     fn b() -> Browser {
         Browser::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/index.html"))
             .unwrap()

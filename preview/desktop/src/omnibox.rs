@@ -89,7 +89,11 @@ impl App {
         self.reset_completions();
         let text = choice.as_deref().unwrap_or(raw);
         if !text.trim().is_empty() {
-            self.nav(text, false)
+            if source == 1 && choice.is_none() {
+                self.submit_address_bar(text);
+            } else {
+                self.nav(text, false);
+            }
         }
     }
 }

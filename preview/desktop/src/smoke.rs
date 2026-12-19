@@ -9,6 +9,7 @@ use slint::{
     LogicalPosition, LogicalSize, Model, PhysicalSize, SharedString,
 };
 use std::fs;
+pub(crate) mod offline_game_check;
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 thread_local! { static TEST_CLIP:RefCell<Option<String>>=const{RefCell::new(None)}; }
 impl Platform for Offscreen {
@@ -2870,4 +2871,193 @@ pub fn reading_zoom(out: &Path) -> Result<(), String> {
     )?;
     println!("PASS page zoom: actual Ctrl/Meta shortcuts, responsive reflow with unchanged toolbar, real link clicked through the scaled target, independent tab zoom, reset and both limits.");
     Ok(())
+}
+
+/// Use the actual address field, focus/keyboard, and clickable native components.
+pub(super) fn tictactoe(out: &Path) -> Result<(), String> {
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = dir.path().join("notes.html");
+    fs::write(&seed, "<title>Local notes</title><p>Fixture route, not the game.</p>")
+        .map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let a = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &a);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    a.borrow_mut().sync_views(true);
+    let enter = |address: &str| {
+        chord(&u, Key::Control, "l");
+        for ch in address.chars() {
+            key(&u, ch.to_string().into());
+        }
+        key(&u, Key::Return.into());
+    };
+    let cell = |i| -> GameSquare { u.get_game_squares().row_data(i).expect("one row for each of the nine cells") };
+    let marks = || -> Vec<String> { (0..9).map(|i| cell(i).mark.to_string()).collect() };
+    let press = |i: usize| {
+        let step = u.get_game_step();
+        click(&u,
+            u.get_game_left() + step * ((i % 3) as f32 + 0.45),
+            u.get_game_top() + step * ((i / 3) as f32 + 0.45));
+    };
+    enter(model::TIC_TAC_TOE);
+    expect(u.get_game_visible() && !u.get_missing_file() && !u.get_is_new()
+        && !u.get_address_focused() && u.get_window_title() == "Tic-tac-toe | Katakage"
+        && u.get_address() == model::TIC_TAC_TOE
+        && u.get_game_status() == "Your turn (X)" && marks().iter().all(String::is_empty),
+        "typing the internal address did not open a fresh game")?;
+    expect(a.borrow().view.is_none() && a.borrow().browser.active().place().path().is_none()
+        && u.get_page_semantics().row_count()==0 && cell(2).label == "Row 1, column 3: empty",
+        "game leaked a file or document accessibility surface")?;
+    let first = a.borrow().browser.active().id;
+    scene(&off, &u, &a, out, "01-ready.png")?;
+    key(&u, Key::RightArrow.into());
+    key(&u, Key::Return.into());
+    let first_board = marks();
+    expect(cell(5).mark == "X" && !cell(5).playable && first_board.iter().filter(|v| *v == "O").count() == 1
+        && cell(5).label == "Row 2, column 3: your X",
+        "keyboard did not select a cell or bot did not reply")?;
+    press(5);
+    expect(marks()==first_board, "a filled cell changed after clicking again")?;
+    chord(&u, Key::Alt, SharedString::from(Key::LeftArrow).as_str());
+    expect(!u.get_game_visible() && u.get_window_title()=="Local notes | Katakage",
+        "Alt+Left did not restore the former local page")?;
+    chord(&u, Key::Alt, SharedString::from(Key::RightArrow).as_str());
+    expect(u.get_game_visible() && marks()==first_board, "forward did not restore the same game")?;
+
+    chord(&u, Key::Control, "t");
+    enter(model::TIC_TAC_TOE);
+    expect(a.borrow().browser.active().id!=first && marks().iter().all(String::is_empty),
+        "a new tab inherited another tab's game")?;
+    press(0);
+    expect(cell(0).mark=="X" && marks().iter().filter(|v| *v=="O").count()==1,
+        "pointer did not select the desired square")?;
+    chord(&u, Key::Control, SharedString::from(Key::Tab).as_str());
+    expect(a.borrow().browser.active().id==first && marks()==first_board,
+        "cycling tabs failed to restore the prior board")?;
+
+    for _ in 0..5 {
+        if let Some(i) = (0..9).find(|&i| cell(i).playable) { press(i); }
+    }
+    expect(u.get_game_finished() && matches!(u.get_game_status().as_str(), "Katakage wins" | "Draw")
+        && (0..9).all(|i| !cell(i).playable), "finished board still accepts input")?;
+    if u.get_game_status() == "Katakage wins" {
+        expect((0..9).filter(|&i| cell(i).winning).count()==3, "winning squares not marked")?;
+    }
+    scene(&off, &u, &a, out, "02-result.png")?;
+    let (rx, ry) = (u.get_game_restart_x(), u.get_game_restart_y());
+    click(&u, rx, ry);
+    expect(!u.get_game_finished() && marks().iter().all(String::is_empty),
+        &format!("New game click at {rx},{ry} did not reset a finished board: status={} panel={} board={:?}",
+            u.get_game_status(), u.get_panel(), marks()))?;
+    key(&u, Key::Return.into());
+    expect(cell(4).mark == "X", "restart did not return keyboard focus to the middle square")?;
+
+    u.window().set_size(LogicalSize::new(350., 320.));
+    let frame_end_x = u.get_page_origin_x() + u.get_viewport_width();
+    let frame_end_y = u.get_page_origin_y() + u.get_viewport_height();
+    expect(u.get_game_left() >= u.get_page_origin_x()
+        && u.get_game_top() >= u.get_page_origin_y()
+        && u.get_game_left() + 3. * u.get_game_step() <= frame_end_x
+        && u.get_game_restart_y() + 15. <= frame_end_y + 0.5
+        && u.get_game_step() >= 35., "minimum-size board or New game button clips")?;
+    click(&u, u.get_game_restart_x(), u.get_game_restart_y());
+    press(8);
+    expect(cell(8).mark=="X", "minimum-size bottom-right square is not clickable")?;
+    scene(&off, &u, &a, out, "03-compact.png")?;
+
+    u.window().dispatch_event(WindowEvent::ScaleFactorChanged {scale_factor:1.25});
+    u.window().set_size(LogicalSize::new(390., 460.));
+    scene(&off, &u, &a, out, "04-compact-125.png")?;
+    key(&u, Key::Tab.into());
+    key(&u, " ".into());
+    expect(marks().iter().all(String::is_empty),
+        "Tab and Space did not activate New game")?;
+    press(8);
+    let same_number = a.borrow().browser.active().id;
+    let other = dir.path().join("second-folder");
+    fs::create_dir(&other).map_err(|e| e.to_string())?;
+    {
+        let mut a = a.borrow_mut();
+        // Prepopulate the UI marker solely to test scope disposal. This does
+        // not simulate, override or claim any operating-system observation.
+        a.offline_games.insert(same_number);
+        a.choose_root(&other)?;
+    }
+    enter(model::TIC_TAC_TOE);
+    expect(a.borrow().browser.active().id == same_number
+        && marks().iter().all(String::is_empty) && !u.get_game_opened_offline(),
+        "a freshly selected folder inherited the game or offline indicator from a reused tab ID")?;
+    press(0);
+    chord(&u, Key::Control, "w");
+    expect(!u.get_game_visible() && a.borrow().games.is_empty()
+        && a.borrow().offline_games.is_empty(),
+        "closing the final game tab retained transient state")?;
+    println!("PASS native tic-tac-toe route with actual address, keyboard, click, tab history, independent rounds, restart and scope cleanup. Software backend; no OS connection evidence.");
+    Ok(())
+}
+
+/// Exercise the generated screen-reader nodes and live default actions.
+#[cfg(test)]
+#[test]
+fn game_squares_are_live_accessible_buttons() {
+    use i_slint_core::accessibility::{
+        accessible_descendents, AccessibilityAction, AccessibleStringProperty as Attr,
+    };
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use i_slint_core::window::WindowInner;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path().join("notes.html");
+    fs::write(&seed, "<title>Notes</title>").unwrap();
+    let u = ShellWindow::new().unwrap();
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true).unwrap()));
+    wire(&u, &app);
+    u.show().unwrap();
+    u.window().set_size(LogicalSize::new(350., 320.));
+    app.borrow_mut().open_tictactoe();
+    scene(&off, &u, &app, tmp.path(), "accessible-board.png").unwrap();
+    let nodes = || {
+        let mut pending = vec![ItemRc::new(WindowInner::from_pub(u.window()).component(), 0)];
+        let mut named = Vec::new();
+        while let Some(node) = pending.pop() {
+            if !node.is_visible() { continue; }
+            pending.extend(accessible_descendents(&node));
+            if let Some(label) = node.accessible_string_property(Attr::Label) {
+                named.push((label.to_string(), node));
+            }
+        }
+        named
+    };
+    let initial = nodes();
+    let squares = initial.iter().filter(|(label, _)| label.starts_with("Row ")).collect::<Vec<_>>();
+    assert_eq!(squares.len(), 9);
+    for (_, node) in squares {
+        assert_eq!(node.accessible_role(), AccessibleRole::Button);
+        assert_eq!(node.accessible_string_property(Attr::Enabled).unwrap(), "true");
+        let bounds = node.geometry();
+        assert!(bounds.size.width > 30. && bounds.size.height > 30.);
+    }
+    assert!(initial.iter().any(|(l, n)| l=="Tic-tac-toe board" && n.accessible_role()==AccessibleRole::Groupbox));
+    assert!(initial.iter().any(|(l, n)| l=="Your turn (X)" && n.accessible_role()==AccessibleRole::Text));
+    let first = &initial.iter().find(|(l, _)| l=="Row 1, column 1: empty").unwrap().1;
+    first.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(u.get_game_squares().row_data(0).unwrap().mark, "X");
+    let played = nodes();
+    let claimed = &played.iter().find(|(l, _)| l=="Row 1, column 1: your X").unwrap().1;
+    assert_eq!(claimed.accessible_string_property(Attr::Enabled).unwrap(), "false");
+    let occupied = (0..9).filter(|&i| !u.get_game_squares().row_data(i).unwrap().mark.is_empty()).count();
+    claimed.accessible_action(&AccessibilityAction::Default);
+    assert_eq!((0..9).filter(|&i| !u.get_game_squares().row_data(i).unwrap().mark.is_empty()).count(), occupied);
+    let restart = &played.iter().find(|(l, n)| l=="New game" && n.accessible_role()==AccessibleRole::Button).unwrap().1;
+    restart.accessible_action(&AccessibilityAction::Default);
+    assert!((0..9).all(|i| u.get_game_squares().row_data(i).unwrap().mark.is_empty()));
+    app.borrow_mut().nav(model::NEW, false);
+    assert!(nodes().iter().all(|(l, _)| !l.starts_with("Row ") && l!="New game"));
 }
