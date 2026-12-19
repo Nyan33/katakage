@@ -132,6 +132,45 @@ fn an_owned_static_article_keeps_references_layout_and_selector_order() {
 }
 
 #[test]
+fn separately_parsed_imported_media_and_precedence_hold_at_real_viewport_widths() {
+    use katakage::web_document::CssPiece;
+    let markup = WebMarkup::parse("<link rel=stylesheet href=root.css><p class=proof>Media proof</p><p class=root>Parent controls color</p>").unwrap();
+    let mut assets = StaticResources::default();
+    assert!(assets.add_style_group(
+        "root.css".into(),
+        vec![
+            CssPiece {
+                source: ".proof{color:#163c90}.root{color:#e32323}".into(),
+                media: Some("(min-width:500px)".into())
+            },
+            CssPiece {
+                source: "body{color:#262228}.root{color:#125f21}".into(),
+                media: None
+            },
+        ]
+    ));
+    let v = View::web(&markup, "Media", Arc::new(assets));
+    for (width, color) in [
+        (380, katakage::css::Color(38, 34, 40)),
+        (700, katakage::css::Color(22, 60, 144)),
+    ] {
+        let scene = v.layout(width);
+        let style = |label| {
+            scene
+                .ops()
+                .iter()
+                .find_map(|op| match op {
+                    Op::Text { text, style, .. } if text == label => Some(style.color),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(style("Media"), color);
+        assert_eq!(style("Parent"), katakage::css::Color(18, 95, 33));
+    }
+}
+
+#[test]
 fn article_infobox_spans_rows_without_overlapping_text_or_footer() {
     let source = r##"<style>
       table { width:95%; border-spacing: 5px }

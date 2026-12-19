@@ -59,8 +59,14 @@ chain and server-name checks still apply.
   on-wire and decoded byte budgets enforced before parsing. Asset refs are
   resolved at the checked final page URL or the first approved same-origin
   base from the document head. A foreign base grants no authority; neither
-  a base nor a fragment rewrites the response address. No script, frames, meta refresh,
-  CSS imports, downloaded fonts, web storage, service workers or extensions.
+  a base nor a fragment rewrites the response address. A linked stylesheet
+  can import up to eight immediate sheets using leading `@import`
+  statements. The final approved stylesheet URL after redirects is the
+  base for each import. The browser independently checks their exact
+  declared membership and origin before rendering. Imported rules keep
+  their own supported media queries and precede the linked sheet's local
+  declarations. Nested/inline imports, script, frames, meta refresh,
+  downloaded fonts, web storage, service workers and extensions are absent.
 - Links from a web article cannot route to a selected fixture folder or to
   internal browser commands. Only browser chrome actions keep their normal
   local authority. Remote documents and assets have no local path; the

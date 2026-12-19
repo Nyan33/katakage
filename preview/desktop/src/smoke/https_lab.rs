@@ -1030,6 +1030,10 @@ impl Flow {
                     let next = at("Next district")?;
                     expect(district.x < june.x && may.x == june.x && may.y < june.y && next.x < june.x && next.y > june.y,
                         "Verified article drew a rowspan over a neighboring row or beyond its group")?;
+                    for (word, rgb) in [("Document", (85, 174, 135)), ("Root", (158, 134, 162))] {
+                        expect(scene.ops().iter().any(|op| matches!(op, katakage::layout::Op::Text {text,style,..} if text == word && style.color == katakage::css::Color(rgb.0,rgb.1,rgb.2))),
+                            "Imported CSS color or parent declaration priority is missing in the actual page")?;
+                    }
                 }
                 frame("07-approved-document-base.png")?;
                 pixels(&out.join("07-approved-document-base.png"))?;
@@ -1420,6 +1424,11 @@ pub(crate) fn run(
             slint::TimerMode::Repeated,
             Duration::from_millis(90),
             move || {
+                // The native quit event can be queued behind a final timer
+                // dispatch. Do not execute or overwrite the settled receipt again.
+                if result2.borrow().is_some() {
+                    return;
+                }
                 let Some(u) = weak.upgrade() else { return };
                 if !requested_size.replace(true) {
                     u.window().set_size(LogicalSize::new(900., 620.));

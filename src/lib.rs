@@ -50,3 +50,4 @@ mod responsive_image;
 pub mod tictactoe;
 
 pub mod web_document;
+mod web_style_import;

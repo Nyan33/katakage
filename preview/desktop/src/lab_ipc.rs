@@ -1,14 +1,14 @@
 //! Bounded, private pipe format between the lab UI and its transport-only child.
 //! No path, profile, cookie, renderer command, or operating-system handle crosses it.
 use super::lab_transport::{
-    CertIssue, Error, Failure, Origin, Packet, Partition, Payload, HTML_LIMIT, IMAGE_LIMIT,
-    MAX_URL, RESOURCE_LIMIT, RETAINED_ASSET_LIMIT, STYLE_LIMIT,
+    CertIssue, CssBundle, Error, Failure, Origin, Packet, Partition, Payload, HTML_LIMIT,
+    IMAGE_LIMIT, MAX_URL, RESOURCE_LIMIT, RETAINED_ASSET_LIMIT, STYLE_LIMIT, STYLE_WIRE_LIMIT,
 };
-use katakage::web_document::ImageMedia;
+use katakage::web_document::{ImageMedia, MAX_STYLE_IMPORTS};
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH3";
+const MAGIC: [u8; 4] = *b"KTH4";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -186,15 +186,32 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
             }
             out.push(p.assets.len() as u8);
             for (reference, payload) in p.assets {
-                let (kind, data) = match &payload {
-                    Payload::Css(s) => (0, s.as_bytes()),
-                    Payload::Picture(ImageMedia::Png, b) => (1, b.as_ref()),
-                    Payload::Picture(ImageMedia::Jpeg, b) => (2, b.as_ref()),
-                    Payload::Picture(ImageMedia::Svg, b) => (3, b.as_ref()),
-                };
-                out.push(kind);
-                bytes(&mut out, reference.as_bytes());
-                bytes(&mut out, data);
+                match payload {
+                    Payload::Css(s) => {
+                        if s.imports.len() > MAX_STYLE_IMPORTS || s.charge() > STYLE_WIRE_LIMIT {
+                            return Err(invalid());
+                        }
+                        out.push(0);
+                        bytes(&mut out, reference.as_bytes());
+                        out.extend_from_slice(&(s.charge() as u32).to_be_bytes());
+                        bytes(&mut out, s.final_url.as_str().as_bytes());
+                        bytes(&mut out, s.main.as_bytes());
+                        out.push(s.imports.len() as u8);
+                        for (url, source) in &s.imports {
+                            bytes(&mut out, url.as_str().as_bytes());
+                            bytes(&mut out, source.as_bytes());
+                        }
+                    }
+                    Payload::Picture(media, data) => {
+                        out.push(match media {
+                            ImageMedia::Png => 1,
+                            ImageMedia::Jpeg => 2,
+                            ImageMedia::Svg => 3,
+                        });
+                        bytes(&mut out, reference.as_bytes());
+                        bytes(&mut out, &data);
+                    }
+                }
             }
         }
         Err(f) => {
@@ -253,11 +270,37 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
             for _ in 0..count {
                 let kind = r.u8()?;
                 let key = r.text(MAX_URL)?.to_owned();
-                let cap = remaining.min(if kind == 0 { STYLE_LIMIT } else { IMAGE_LIMIT });
+                let cap = remaining.min(if kind == 0 {
+                    STYLE_WIRE_LIMIT
+                } else {
+                    IMAGE_LIMIT
+                });
                 let b = r.bytes(cap)?;
                 remaining -= b.len();
                 let data = match kind {
-                    0 => Payload::Css(std::str::from_utf8(b).map_err(|_| invalid())?.into()),
+                    0 => {
+                        let mut css = Fields(b);
+                        let final_url = css.url(origin)?;
+                        let main = css.text(STYLE_LIMIT)?.into();
+                        let count = usize::from(css.u8()?);
+                        if count > MAX_STYLE_IMPORTS {
+                            return Err(invalid());
+                        }
+                        let mut room = STYLE_LIMIT - std::sync::Arc::<str>::as_ref(&main).len();
+                        let mut imports = Vec::with_capacity(count);
+                        for _ in 0..count {
+                            let url = css.url(origin)?;
+                            let text = css.text(room)?;
+                            room -= text.len();
+                            imports.push((url, text.into()));
+                        }
+                        css.end()?;
+                        Payload::Css(std::sync::Arc::new(CssBundle {
+                            final_url,
+                            main,
+                            imports,
+                        }))
+                    }
                     1 => Payload::Picture(ImageMedia::Png, b.into()),
                     2 => Payload::Picture(ImageMedia::Jpeg, b.into()),
                     3 => Payload::Picture(ImageMedia::Svg, b.into()),
@@ -334,7 +377,17 @@ mod tests {
             Ok(Packet {
                 url: loc,
                 source: "<title>Field Reading</title><link rel=stylesheet href=page.css>".into(),
-                assets: vec![("page.css".into(), Payload::Css("body{color:#eef}".into()))],
+                assets: vec![(
+                    "page.css".into(),
+                    Payload::Css(std::sync::Arc::new(CssBundle {
+                        final_url: origin.typed("https://localhost:8450/page.css").unwrap(),
+                        main: "@import 'colors.css';body{color:#eef}".into(),
+                        imports: vec![(
+                            origin.typed("https://localhost:8450/colors.css").unwrap(),
+                            "p{color:#d39}".into(),
+                        )],
+                    })),
+                )],
                 no_store: true,
             }),
         )

@@ -199,6 +199,9 @@ pub(crate) struct Program {
 }
 impl Program {
     pub(crate) fn compile(source: &str) -> Self {
+        Self::compile_under(source, None)
+    }
+    fn compile_under(source: &str, media: Option<&str>) -> Self {
         let cleaned = strip_comments(source);
         let mut rules = vec![];
         let mut declarations = BTreeMap::new();
@@ -249,10 +252,43 @@ impl Program {
                 }
             }
         }
-        add(&cleaned, Arc::from([]), 0, &mut rules, &mut declarations);
+        let context: Arc<[_]> = if let Some(q) = media {
+            Arc::from([Arc::from(q)])
+        } else {
+            Arc::from([])
+        };
+        add(&cleaned, context, 0, &mut rules, &mut declarations);
         Self {
             bytes: source.len(),
             rules,
+        }
+    }
+    pub(crate) fn compile_cascade(parts: &[crate::web_document::CssPiece]) -> Self {
+        let Some((root, imported)) = parts.split_last() else {
+            return Self::compile("");
+        };
+        // Raw imported CSS stays a separate syntax tree. A media condition
+        // belongs to rule metadata, never to a text wrapper it can alter.
+        let mut main = Self::compile_under(&root.source, root.media.as_deref());
+        let mut start = Vec::new();
+        let limit = 4096usize.saturating_sub(main.rules.len());
+        let total = parts.iter().map(|p| p.source.len()).sum();
+        for other in imported {
+            let room = limit.saturating_sub(start.len());
+            if room == 0 {
+                break;
+            }
+            start.extend(
+                Self::compile_under(&other.source, other.media.as_deref())
+                    .rules
+                    .into_iter()
+                    .take(room),
+            );
+        }
+        start.append(&mut main.rules);
+        Self {
+            bytes: total,
+            rules: start,
         }
     }
     pub(crate) fn bytes(&self) -> usize {

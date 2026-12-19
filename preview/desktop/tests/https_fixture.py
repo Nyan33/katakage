@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -220,9 +220,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
             case "/base/entry":
-                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table>")
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p>")
             case "/articles/palette.css":
-                self.send(200, "text/css", CSS)
+                self.send(302, "text/plain", b"", location="/styles/window/article.css")
+            case "/styles/window/article.css":
+                imports = (
+                    "@import url('../plate/theme.css') screen and (min-width:500px);"
+                    "@import '../plate/theme.css' screen and (min-width:500px);"
+                    f"@import '{foreign}/ignored-stylesheet.css';"
+                    "@import 'file:///synthetic-styles.css';"
+                    "@import './article.css';"
+                ).encode("ascii")
+                self.send(200, "text/css", imports + CSS + b".main-wins{color:#9e86a2}")
+            case "/styles/plate/theme.css":
+                self.send(200, "text/css", b"@import 'unsupported-nested.css'; .import-proof{color:#55ae87} .main-wins{color:#dc373b}")
             case "/articles/map.png":
                 self.send(200, "image/png", png())
             case "/evicted-tab":
@@ -368,6 +379,9 @@ def main():
         for route, total in (("/no-store", 2), ("/revalidate-style", 2), ("/assets/may-change.css", 2), ("/cached-landmark", 3), ("/cached-atlas", 1)):
             if sum(e["path"] == route for e in rows) != total:
                 raise RuntimeError(f"Incorrect transient and warm history reuse for {route}")
+        for route in ("/articles/palette.css", "/styles/window/article.css", "/styles/plate/theme.css"):
+            if sum(e["path"] == route for e in rows) != 1:
+                raise RuntimeError(f"CSS must resolve once from the stylesheet's final approved location: {route}")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
@@ -417,6 +431,7 @@ def main():
             "history_error_retry_preserves_original_forward_timeline": True,
             "restored_tab_clears_previous_frame_and_semantics": True,
             "verified_article_table_reserves_spanning_row_and_column": True,
+            "direct_css_import_uses_final_approved_stylesheet_location": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),

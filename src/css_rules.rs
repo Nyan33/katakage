@@ -126,6 +126,21 @@ impl<'a> Iterator for Rules<'a> {
         }
     }
 }
+/// Leading semicolon statements only; stop at the first CSS block or EOF.
+pub(crate) struct LeadingStatements<'a>(pub(crate) &'a str);
+impl<'a> Iterator for LeadingStatements<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        let s = std::mem::take(&mut self.0).trim_start();
+        let (i, end) = boundary(s, b";{", false)?;
+        if end != b';' {
+            return None;
+        }
+        self.0 = &s[i + 1..];
+        Some(s[..i].trim())
+    }
+}
+
 pub(crate) struct Parts<'a> {
     rest: Option<&'a str>,
     sep: u8,

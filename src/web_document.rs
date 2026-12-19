@@ -1,5 +1,6 @@
 //! Received data for the static web renderer. All bytes arrive in memory.
 //! This module cannot open a socket, local file, or last-used fixture root.
+pub use crate::web_style_import::{leading_stylesheet_imports, StyleImport, MAX_STYLE_IMPORTS};
 use crate::{css::Program, dom::Document};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -95,8 +96,9 @@ impl WebMarkup {
                             add(Kind::Image, src);
                         }
                     }
-                    // Same bounded list semantics as the renderer. Author URLs in
-                    // other attributes or CSS @import are not consulted.
+                    // Same bounded candidate list as the renderer. This HTML
+                    // inventory does not grant authority to arbitrary attributes
+                    // or to any resource declared by the contents of CSS.
                     if let Some(set) = n.attr("srcset").filter(|s| s.len() <= 8192) {
                         for part in set.split(',').take(32) {
                             if let Some(src) = part.split_ascii_whitespace().next() {
@@ -113,8 +115,14 @@ impl WebMarkup {
 }
 
 const SHARED_STYLE_SOURCE_BUDGET: usize = 262_144;
+/// A separately parsed piece of CSS in one received linked stylesheet.
+pub struct CssPiece {
+    pub source: Arc<str>,
+    pub media: Option<String>,
+}
 struct ReceivedStyle {
-    source: Arc<str>,
+    parts: Vec<CssPiece>,
+    bytes: usize,
     compiled: Option<OnceLock<Arc<Program>>>,
 }
 
@@ -135,21 +143,37 @@ impl StaticResources {
             && len <= (4 * 1024 * 1024usize).saturating_sub(self.bytes)
     }
     pub fn add_style(&mut self, reference: String, data: Arc<str>) -> bool {
+        self.add_style_group(
+            reference,
+            vec![CssPiece {
+                source: data,
+                media: None,
+            }],
+        )
+    }
+    pub fn add_style_group(&mut self, reference: String, parts: Vec<CssPiece>) -> bool {
+        let bytes = parts
+            .iter()
+            .fold(0usize, |n, p| n.saturating_add(p.source.len()));
         if reference.len() <= 2048
-            && data.len() <= 262144
-            && self.room(data.len())
+            && (1..=MAX_STYLE_IMPORTS + 1).contains(&parts.len())
+            && parts
+                .iter()
+                .all(|p| p.media.as_ref().is_none_or(|m| m.len() <= 256))
+            && bytes <= 262144
+            && self.room(bytes)
             && !self.styles.contains_key(&reference)
         {
-            self.bytes += data.len();
-            let share =
-                data.len() <= SHARED_STYLE_SOURCE_BUDGET.saturating_sub(self.shared_style_bytes);
+            self.bytes += bytes;
+            let share = bytes <= SHARED_STYLE_SOURCE_BUDGET.saturating_sub(self.shared_style_bytes);
             if share {
-                self.shared_style_bytes += data.len();
+                self.shared_style_bytes += bytes;
             }
             self.styles.insert(
                 reference,
                 ReceivedStyle {
-                    source: data,
+                    parts,
+                    bytes,
                     compiled: share.then(OnceLock::new),
                 },
             );
@@ -176,10 +200,10 @@ impl StaticResources {
     /// against its own viewport. No global, container-crossing, or disk cache.
     pub(crate) fn style_program(&self, href: &str, limit: usize) -> Option<Arc<Program>> {
         let style = self.styles.get(href.trim())?;
-        if style.source.len() > limit {
+        if style.bytes > limit {
             return None;
         }
-        let compile = || Arc::new(Program::compile(&style.source));
+        let compile = || Arc::new(Program::compile_cascade(&style.parts));
         Some(match &style.compiled {
             Some(memo) => memo.get_or_init(compile).clone(),
             None => compile(),

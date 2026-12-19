@@ -1,6 +1,8 @@
 //! Opt-in controlled HTTPS transport. Not enabled in the ordinary browser.
 //! Origin validation precedes every request; network-controlled data stays in memory.
-use katakage::web_document::{ImageMedia, Kind, StaticResources, WebMarkup};
+use katakage::web_document::{
+    leading_stylesheet_imports, CssPiece, ImageMedia, Kind, StaticResources, WebMarkup,
+};
 use reqwest::{
     header::{
         HeaderMap, ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, LOCATION,
@@ -24,6 +26,8 @@ const HOST: &str = "localhost";
 pub(super) const MAX_URL: usize = 2048;
 pub(super) const HTML_LIMIT: usize = 2_000_000;
 pub(super) const STYLE_LIMIT: usize = 262_144;
+pub(super) const STYLE_WIRE_LIMIT: usize =
+    STYLE_LIMIT + (katakage::web_document::MAX_STYLE_IMPORTS + 1) * (MAX_URL + 8) + 1;
 pub(super) const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 pub(super) const RETAINED_ASSET_LIMIT: usize = 4 * 1024 * 1024;
 pub(super) const RESOURCE_LIMIT: usize = 48;
@@ -279,15 +283,98 @@ impl<'a> Budget<'a> {
             .min(Duration::from_secs(4)))
     }
 }
+/// A linked sheet's final verified response URL and its directly imported
+/// responses. The private pipe sends the inventory, not flattened rules.
+pub(super) struct CssBundle {
+    pub(super) final_url: Url,
+    pub(super) main: Arc<str>,
+    pub(super) imports: Vec<(Url, Arc<str>)>,
+}
+impl CssBundle {
+    pub(super) fn charge(&self) -> usize {
+        self.main.len()
+            + self.final_url.as_str().len()
+            + 9
+            + self
+                .imports
+                .iter()
+                .map(|(url, data)| url.as_str().len() + data.len() + 8)
+                .sum::<usize>()
+    }
+
+    fn from_received(
+        &self,
+        origin: Origin,
+        root_request: &Url,
+    ) -> Result<(Vec<CssPiece>, usize), Error> {
+        let final_url = origin.approve(self.final_url.clone())?;
+        let root_key = network_address(root_request.clone());
+        let final_key = network_address(final_url.clone());
+        let requested: Vec<_> = leading_stylesheet_imports(&self.main)
+            .into_iter()
+            .map(|i| {
+                let at = origin
+                    .follow(&final_url, &i.reference)
+                    .ok()
+                    .map(network_address)
+                    .filter(|url| *url != root_key && *url != final_key);
+                (at, i.media)
+            })
+            .collect();
+
+        let mut available = HashMap::new();
+        for (addr, source) in &self.imports {
+            if addr.fragment().is_some()
+                || origin.approve(addr.clone()).is_err()
+                || !requested
+                    .iter()
+                    .any(|(wanted, _)| wanted.as_ref() == Some(addr))
+                || available.insert(addr, source).is_some()
+            {
+                return Err(Error::WorkerUnavailable);
+            }
+        }
+        let mut room = STYLE_LIMIT
+            .checked_sub(self.main.len())
+            .ok_or(Error::TooLarge)?;
+        let mut skipped = 0;
+        let mut parts = Vec::new();
+        for (addr, media) in requested {
+            if let Some(data) = addr
+                .as_ref()
+                .and_then(|v| available.get(v))
+                .filter(|data| data.len() <= room)
+            {
+                room -= data.len();
+                parts.push(CssPiece {
+                    source: (*data).clone(),
+                    media,
+                });
+            } else {
+                skipped += 1;
+            }
+        }
+        parts.push(CssPiece {
+            source: self.main.clone(),
+            media: None,
+        });
+        Ok((parts, skipped))
+    }
+}
+fn network_address(mut at: Url) -> Url {
+    at.set_fragment(None);
+    at
+}
+
 #[derive(Clone)]
 pub(super) enum Payload {
-    Css(Arc<str>),
+    Css(Arc<CssBundle>),
     Picture(ImageMedia, Arc<[u8]>),
 }
 impl Payload {
     pub(super) fn len(&self) -> usize {
         match self {
-            Self::Css(s) => s.len(),
+            Self::Css(bundle) => bundle.charge(),
             Self::Picture(_, b) => b.len(),
         }
     }
@@ -314,14 +401,20 @@ impl Packet {
         let link_base = origin.document_base(&url, markup.first_base_reference());
         let mut inventory: HashSet<_> = markup.asset_references().into_iter().collect();
         let mut resources = StaticResources::default();
+        let mut skipped_imports = 0;
         for (reference, payload) in self.assets {
-            if origin.follow(&link_base, &reference).is_err()
-                || !inventory.remove(&(payload.kind(), reference.clone()))
-            {
+            let approved = origin
+                .follow(&link_base, &reference)
+                .map_err(|_| Error::WorkerUnavailable)?;
+            if !inventory.remove(&(payload.kind(), reference.clone())) {
                 return Err(Error::WorkerUnavailable);
             }
             let accepted = match payload {
-                Payload::Css(data) => resources.add_style(reference, data),
+                Payload::Css(data) => {
+                    let (parts, skipped) = data.from_received(origin, &approved)?;
+                    skipped_imports += skipped;
+                    resources.add_style_group(reference, parts)
+                }
                 Payload::Picture(media, data) => resources.add_image(reference, media, data),
             };
             if !accepted {
@@ -333,7 +426,7 @@ impl Packet {
             link_base,
             markup,
             resources: Arc::new(resources),
-            missing_assets: inventory.len(),
+            missing_assets: inventory.len() + skipped_imports,
             no_store: self.no_store,
         })
     }
@@ -534,6 +627,65 @@ impl Transport {
             no_store,
         })
     }
+    async fn stylesheet(
+        &self,
+        start: Url,
+        budget: &mut Budget<'_>,
+    ) -> Result<(CssBundle, bool), Error> {
+        let root_request = network_address(start.clone());
+        let (final_url, response) = self
+            .get(start, "text/css", budget)
+            .await
+            .map_err(|f| f.reason)?;
+        if media(&response).as_deref() != Some("text/css") {
+            return Err(Error::Format);
+        }
+        let mut transient = restrict_retention(response.headers());
+        let main = String::from_utf8(body(response, STYLE_LIMIT, budget).await?)
+            .map_err(|_| Error::Format)?;
+        let mut room = STYLE_LIMIT - main.len();
+        let final_key = network_address(final_url.clone());
+        let mut seen: HashSet<_> = [root_request, final_key.clone()].into();
+        let mut imports = Vec::new();
+        for import in leading_stylesheet_imports(&main) {
+            if room == 0 || budget.check().is_err() {
+                break;
+            }
+            let Ok(raw) = self.origin.follow(&final_url, &import.reference) else {
+                continue;
+            };
+            let at = network_address(raw);
+            if !seen.insert(at.clone()) {
+                continue;
+            }
+            let Ok((final_at, rest)) = self.get(at.clone(), "text/css", budget).await else {
+                continue;
+            };
+            if network_address(final_at) == final_key || media(&rest).as_deref() != Some("text/css")
+            {
+                continue;
+            }
+            let private = restrict_retention(rest.headers());
+            let Ok(data) = body(rest, room, budget).await else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(data) else {
+                continue;
+            };
+            transient |= private;
+            room -= text.len();
+            imports.push((at, text.into()));
+        }
+        Ok((
+            CssBundle {
+                final_url,
+                main: main.into(),
+                imports,
+            },
+            transient,
+        ))
+    }
+
     async fn asset(
         &self,
         kind: Kind,
@@ -542,17 +694,8 @@ impl Transport {
     ) -> Result<(Payload, bool), Error> {
         match kind {
             Kind::Stylesheet => {
-                let (_, response) = self
-                    .get(target, "text/css", budget)
-                    .await
-                    .map_err(|f| f.reason)?;
-                if media(&response).as_deref() != Some("text/css") {
-                    return Err(Error::Format);
-                }
-                let transient = restrict_retention(response.headers());
-                let s = String::from_utf8(body(response, STYLE_LIMIT, budget).await?)
-                    .map_err(|_| Error::Format)?;
-                Ok((Payload::Css(s.into()), transient))
+                let (bundle, transient) = self.stylesheet(target, budget).await?;
+                Ok((Payload::Css(Arc::new(bundle)), transient))
             }
             Kind::Image => {
                 let (_, response) = self
@@ -680,6 +823,38 @@ fn inflate_gzip(encoded: &[u8], cap: usize, budget: &mut Budget<'_>) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn received_import_inventory_requires_an_explicit_approved_parent_reference() {
+        let origin = Origin::new(8449).unwrap();
+        let base = origin
+            .typed("https://localhost:8449/old/article.css")
+            .unwrap();
+        let final_url = origin
+            .typed("https://localhost:8449/styles/article.css")
+            .unwrap();
+        let admitted = origin
+            .typed("https://localhost:8449/styles/palette.css")
+            .unwrap();
+        let unrelated = origin
+            .typed("https://localhost:8449/old/palette.css")
+            .unwrap();
+        let mut bundle = CssBundle {
+            final_url,
+            main: "@import './palette.css'; .heading{color:#abc}".into(),
+            imports: vec![(admitted, ".heading{color:#123}".into())],
+        };
+        let (renderable, skipped) = bundle.from_received(origin, &base).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(renderable.len(), 2);
+        bundle
+            .imports
+            .push((unrelated, ".heading{color:#f00}".into()));
+        assert!(matches!(
+            bundle.from_received(origin, &base),
+            Err(Error::WorkerUnavailable)
+        ));
+    }
+
     #[test]
     fn cache_directives_respect_case_duplicates_and_quoted_commas() {
         let mut h = HeaderMap::new();
