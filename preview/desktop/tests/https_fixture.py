@@ -229,6 +229,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/css", b"html{background:#193653;color:#f0eaef}", directives=("no-cache",))
             case archive if archive.startswith("/history/") and archive in EXPECTED:
                 number = int(archive.rsplit("/", 1)[1])
+                if number == 1 and sum(e["path"] == archive for e in self.server.events) == 2:
+                    return self.send(404, "text/html", b"<title>No archive for this request</title>")
                 body = f"<title>Archive {number}</title><h1>Archive page {number}</h1>"
                 if number == 0:
                     body += "".join(f"<p>Archive description line {i}. This is a repeatable scrollbar test.</p>" for i in range(65))
@@ -338,8 +340,8 @@ def main():
         if len(timed_out.events) != 2 or not all(e["path"] == "/start" for e in timed_out.events):
             raise RuntimeError("The live request and one Retry must both time out at the owned TLS server")
         archive_counts = [sum(e["path"] == f"/history/{i}" for e in rows) for i in range(9)]
-        if archive_counts != [2,2,1,1,1,1,1,1,1]:
-            raise RuntimeError(f"History did not refetch only the two evicted entries: {archive_counts}")
+        if archive_counts != [2,3,1,1,1,1,1,1,1]:
+            raise RuntimeError(f"History did not refetch only the two evicted entries and retry the failed response: {archive_counts}")
         if sum(e["path"] == "/evicted-tab" for e in rows) != 2:
             raise RuntimeError("Selecting the evicted tab did not request its own old page exactly once")
         for route, total in (("/no-store", 2), ("/revalidate-style", 2), ("/assets/may-change.css", 2), ("/cached-landmark", 2)):
@@ -390,6 +392,7 @@ def main():
             "render_budget_returns_error_not_partial_page": True,
             "same_origin_document_base_keeps_actual_response_address": True,
             "evicted_back_and_forward_refetch_correct_entries_with_scroll": True,
+            "history_error_retry_preserves_original_forward_timeline": True,
             "restored_tab_clears_previous_frame_and_semantics": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),

@@ -161,6 +161,7 @@ impl Drop for Pending {
 pub(super) struct Lab {
     pending: Option<Pending>, // A new address invalidates any queued/in-flight result.
     error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
+    error_history: Option<model::WebHistory>,
     mounted_prepared: u32,
     geometry_retries: u32,
     network_epoch: u64,
@@ -485,7 +486,7 @@ impl App {
             Err(ref f) if f.reason == Error::Superseded => {}
             Err(Failure { reason, at }) => {
                 if let Some(page) = ErrorPage::from_failure(reason, at, original) {
-                    self.show_https_error(page, draft_edited);
+                    self.show_https_error_with_history(page, draft_edited, history);
                 } else {
                     self.notice = reason.to_string();
                     self.sync_views(!draft_edited);
@@ -493,7 +494,17 @@ impl App {
             }
         }
     }
+    #[cfg(test)]
     pub(super) fn show_https_error(&mut self, page: ErrorPage, draft_edited: bool) {
+        self.show_https_error_with_history(page, draft_edited, None);
+    }
+    fn show_https_error_with_history(
+        &mut self,
+        page: ErrorPage,
+        draft_edited: bool,
+        history: Option<model::WebHistory>,
+    ) {
+        self.lab.error_history = history;
         self.lab.error_page = Some(page);
         self.panel.clear();
         self.find = Default::default();
@@ -505,6 +516,7 @@ impl App {
     }
     pub(super) fn clear_https_error(&mut self) {
         self.lab.error_page = None;
+        self.lab.error_history = None;
     }
     pub(super) fn https_error_address(&self) -> Option<&str> {
         self.lab.error_page.as_ref().map(ErrorPage::address)
@@ -568,7 +580,8 @@ impl App {
                         .as_ref()
                         .ok_or(Error::DeniedOrigin)
                         .and_then(|worker| worker.origin.typed(address.as_str()));
-                    self.start_https(result);
+                    let history = self.lab.error_history.clone();
+                    self.start_https_in_history(result, history);
                 }
             }
             _ => {}

@@ -93,7 +93,8 @@ chain and server-name checks still apply.
   metadata, resources and reusable CSS programs); it is not an RSS claim.
   Back or Forward to an evicted entry reloads its approved address without
   inserting another entry; the previously saved offset is restored if the
-  final location is the same. Selecting an evicted tab reloads its own page;
+  final location is the same. If this request fails, Retry targets the original
+  history step, not a new navigation. Selecting an evicted tab reloads its own page;
   the previous tab's frame and accessibility tree are cleared before it loads.
   If an accepted document or retained resource declares `Cache-Control:
   no-store`, it is retained only for live rendering of the active tab and

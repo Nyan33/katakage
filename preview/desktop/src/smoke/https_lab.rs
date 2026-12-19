@@ -280,6 +280,7 @@ fn open_workbench(u: &ShellWindow) -> Result<(), String> {
 struct Flow {
     phase: u8,
     began: Instant,
+    phase_began: Instant,
     hold: Instant,
     origin: String,
     scenario: Scenario,
@@ -289,12 +290,14 @@ struct Flow {
     resize_sent: bool,
     history_number: usize,
     history_scroll: i32,
+    history_retried: bool,
 }
 impl Flow {
     fn new(port: u16, scenario: Scenario) -> Self {
         Self {
             phase: 0,
             began: Instant::now(),
+            phase_began: Instant::now(),
             hold: Instant::now(),
             origin: format!("https://localhost:{port}"),
             scenario,
@@ -304,6 +307,7 @@ impl Flow {
             resize_sent: false,
             history_number: 0,
             history_scroll: 0,
+            history_retried: false,
         }
     }
     fn tick(
@@ -314,11 +318,16 @@ impl Flow {
         out: &Path,
         mut frame: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
-        if self.began.elapsed() > Duration::from_secs(30) {
+        // The entire native X11 run also includes software snapshots and
+        // dozens of distinct user actions. Bound a stuck phase independently.
+        if self.began.elapsed() > Duration::from_secs(55)
+            || self.phase_began.elapsed() > Duration::from_secs(14)
+        {
             let b = app.borrow();
             return Err(format!(
-                "HTTPS UI phase {} timed out: size {:?}, scale {}, visible {}, pending {}, notice {:?}.",
-                self.phase, u.window().size(), u.window().scale_factor(), u.window().is_visible(),
+                "HTTPS UI phase {} timed out (phase {:?}, total {:?}): size {:?}, scale {}, visible {}, pending {}, notice {:?}.",
+                self.phase, self.phase_began.elapsed(), self.began.elapsed(),
+                u.window().size(), u.window().scale_factor(), u.window().is_visible(),
                 b.https_pending(), b.notice
             ));
         }
@@ -1060,6 +1069,22 @@ impl Flow {
                 )?;
             }
             46 => {
+                if !self.history_retried {
+                    let missing = format!("{}/history/1", self.origin);
+                    error_visible(u, &missing, "HTTPS CONNECTION VERIFIED", true)?;
+                    expect(
+                        app.borrow().browser.active().address()
+                            == format!("{}/history/0", self.origin),
+                        "A failed attempt to restore Forward changed the committed history",
+                    )?;
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                    expect(
+                        app.borrow().https_pending(),
+                        "History Retry did not initiate one fresh authorized request",
+                    )?;
+                    self.history_retried = true;
+                    return Ok(false);
+                }
                 page(
                     u,
                     app,
@@ -1221,6 +1246,7 @@ impl Flow {
             }
         }
         self.phase += 1;
+        self.phase_began = Instant::now();
         Ok(false)
     }
 }
