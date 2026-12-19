@@ -166,7 +166,7 @@ impl Worker {
                                 super::lab_render_process::project_article(
                                     origin,
                                     packet.clone(),
-                                    at,
+                                    at.clone(),
                                     view,
                                     scroll,
                                     &canceled,
