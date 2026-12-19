@@ -48,6 +48,8 @@ pub enum Op {
         style: Style,
     },
     Image(Rect, Rc<Image>),
+    /// A decorative vector, never a text run or a selectable character.
+    Checkmark(Rect, Color, u8),
 }
 /// One keyboard-focusable anchor, regardless of how many lines or words it spans.
 #[derive(Clone, Debug)]
@@ -108,6 +110,7 @@ pub struct Scene {
     pub(crate) ops: Vec<Op>,
     pub(crate) bands: Option<PaintBands>,
     pub(crate) text_fragments: Vec<Fragment>,
+    has_responsive_images: bool,
     pub(crate) image_fragments: Vec<(usize, usize, Rect)>,
     pub(crate) headings: Vec<crate::Heading>,
     pub(crate) choices: Vec<ChoiceControl>,
@@ -122,6 +125,10 @@ pub struct Scene {
     pub warnings: Vec<String>,
 }
 impl Scene {
+    /// Whether a device-density change can request different local image bytes.
+    pub fn has_responsive_images(&self) -> bool {
+        self.has_responsive_images
+    }
     pub fn choices(&self) -> &[ChoiceControl] {
         &self.choices
     }
@@ -283,7 +290,7 @@ enum Item {
     // words skipped by the bounded cache or larger than its per-word limit.
     Word(String, Style, Id, i32),
     Image(Rc<Image>, i32, i32, Id),
-    Choice(ChoiceControl, i32, Style),
+    Choice(ChoiceControl, i32),
 }
 #[derive(Default)]
 struct Measurements(std::cell::RefCell<MeasuredWidths>);
@@ -436,7 +443,7 @@ impl<'m> Flow<'m> {
                     sc.image_fragments.push((sc.ops.len(), owner, r));
                     (Op::Image(r, im), r)
                 }
-                Item::Choice(mut control, size, style) => {
+                Item::Choice(mut control, size) => {
                     let r = Rect {
                         x,
                         y: self.y + self.ascent - size,
@@ -487,29 +494,7 @@ impl<'m> Flow<'m> {
                                 r,
                             )
                         } else {
-                            let mut check = style.clone();
-                            check.font = size;
-                            check.font_family = crate::font::Family::SansSerif;
-                            check.font_weight = 400;
-                            check.color = Color(255, 255, 255);
-                            check.ink_alpha = alpha;
-                            let baseline = r.y + size - 2;
-                            let w = self.metrics.get(check.typeface(), "✓", check.font);
-                            let mark = Rect {
-                                x: r.x + (size - w) / 2,
-                                y: r.y,
-                                w,
-                                h: size,
-                            };
-                            (
-                                Op::Text {
-                                    rect: mark,
-                                    baseline,
-                                    text: "✓".into(),
-                                    style: check,
-                                },
-                                r,
-                            )
+                            (Op::Checkmark(r, Color(255, 255, 255), alpha), r)
                         }
                     }
                 }
@@ -555,7 +540,7 @@ impl<'m> Flow<'m> {
                     *w
                 }
 
-                Item::Choice(_, size, _) => {
+                Item::Choice(_, size) => {
                     combining.push('\u{fffc}');
                     *size
                 }
@@ -586,7 +571,7 @@ impl<'m> Flow<'m> {
                 )
             }
             Item::Image(_, w, h, _) => (*w, *h, 0, 4),
-            Item::Choice(_, size, _) => (*size, *size, 0, 4),
+            Item::Choice(_, size) => (*size, *size, 0, 4),
         };
         let join = if self.hard_break {
             Join::Line
@@ -787,6 +772,7 @@ struct Builder<'a> {
     open: &'a HashMap<Id, bool>,
     choices: &'a controls::Book,
     viewport_height: Option<i32>,
+    density: f32,
     overflow_bottom: i32,
 }
 impl Builder<'_> {
@@ -865,17 +851,30 @@ impl Builder<'_> {
                 label: None,
             };
             let size = s.font.clamp(13, 23).min(f.width).max(1);
-            f.add(Item::Choice(info, size, s), None, &mut self.sc);
+            f.add(Item::Choice(info, size), None, &mut self.sc);
             return;
         }
         if n.tag() == "img" {
-            let src = n.attr("src").unwrap_or("");
+            self.sc.has_responsive_images |= n.attr("srcset").is_some()
+                || n.parent.is_some_and(|p| self.d.nodes[p].tag() == "picture");
+            let selected = crate::responsive_image::for_image(
+                self.d,
+                id,
+                self.sc.width,
+                self.viewport_height,
+                self.density,
+            );
+            let src = selected.path;
             let im = self.assets.image(src);
             if let Some(im) = im {
                 let desired = n
                     .attr("width")
                     .and_then(|a| a.parse().ok())
-                    .unwrap_or(im.width as i32);
+                    .unwrap_or_else(|| {
+                        (im.width as f32 / selected.density)
+                            .round()
+                            .clamp(1., 2048.) as i32
+                    });
                 let want = s.box_model.image_width(f.width, s.font, desired);
                 let raw_h = n
                     .attr("height")
@@ -1434,6 +1433,7 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
         d,
         width,
         None,
+        1.,
         &assets,
         0,
         &HashMap::new(),
@@ -1442,11 +1442,23 @@ pub fn layout(d: &Document, width: i32, root: &Path, page: &Path) -> Scene {
 }
 /// Layout with the CSS viewport height known, independent of physical DPI.
 pub fn layout_viewport(d: &Document, width: i32, height: i32, root: &Path, page: &Path) -> Scene {
+    layout_viewport_at_scale(d, width, height, 1., root, page)
+}
+/// Independent physical image density, measured against this CSS viewport.
+pub fn layout_viewport_at_scale(
+    d: &Document,
+    width: i32,
+    height: i32,
+    density: f32,
+    root: &Path,
+    page: &Path,
+) -> Scene {
     let assets = standalone_assets(root, page);
     layout_cached(
         d,
         width,
         Some(height),
+        density,
         &assets,
         0,
         &HashMap::new(),
@@ -1464,6 +1476,7 @@ pub(crate) fn layout_cached(
     d: &Document,
     width: i32,
     height: Option<i32>,
+    density: f32,
     assets: &Assets,
     page: u64,
     open: &HashMap<Id, bool>,
@@ -1482,6 +1495,7 @@ pub(crate) fn layout_cached(
             ops: vec![],
             bands: None,
             text_fragments: vec![],
+            has_responsive_images: false,
             image_fragments: vec![],
             headings: vec![],
             choices: vec![],
@@ -1500,6 +1514,7 @@ pub(crate) fn layout_cached(
         open,
         choices,
         viewport_height: height,
+        density,
         overflow_bottom: 0,
     };
     let metrics = Measurements::default();

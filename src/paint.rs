@@ -214,6 +214,7 @@ impl Surface {
                     *stroke_alpha,
                 );
             }
+            Op::Checkmark(r, ink, alpha) => self.checkmark(scale.rect(*r, off), *ink, *alpha),
             Op::Image(r, img) => {
                 let r = scale.rect(*r, off);
                 for y in r.y.max(start as i32)..(r.y + r.h).min(end as i32) {
@@ -360,6 +361,41 @@ impl Surface {
                     for (k, c) in color.into_iter().enumerate() {
                         self.bytes[i + k] = blend(c, self.bytes[i + k], alpha);
                     }
+                }
+            }
+        }
+    }
+    /// Paint the union of two round-ended strokes in local device pixels.
+    /// Coverage is computed once at the elbow (no double-darkening), before the
+    /// control's disabled opacity is applied. Clipping is shared with scroll bands.
+    fn checkmark(&mut self, r: Rect, ink: Color, alpha: u8) {
+        let d = r.w.min(r.h) as f32;
+        if d < 1. || alpha == 0 {
+            return;
+        }
+        let offset = ((r.w as f32 - d) * 0.5, (r.h as f32 - d) * 0.5);
+        let point = |x: f32, y: f32| (offset.0 + x * d, offset.1 + y * d);
+        let a = point(0.225, 0.515);
+        let b = point(0.425, 0.705);
+        let c = point(0.785, 0.310);
+        let radius = (d * 0.058).max(0.58);
+        let distance = |x: f32, y: f32, p: (f32, f32), q: (f32, f32)| {
+            let (vx, vy) = (q.0 - p.0, q.1 - p.1);
+            let u = (((x - p.0) * vx + (y - p.1) * vy) / (vx * vx + vy * vy)).clamp(0., 1.);
+            ((x - p.0 - u * vx).powi(2) + (y - p.1 - u * vy).powi(2)).sqrt()
+        };
+        for y in r.y.max(self.clip_y0)..r.y.saturating_add(r.h).min(self.clip_y1) {
+            for x in r.x.max(0)..r.x.saturating_add(r.w).min(self.width as i32) {
+                let (px, py) = ((x - r.x) as f32 + 0.5, (y - r.y) as f32 + 0.5);
+                let dist = distance(px, py, a, b).min(distance(px, py, b, c));
+                let cover = ((radius + 0.5 - dist).clamp(0., 1.) * 255.).round() as u32;
+                if cover == 0 {
+                    continue;
+                }
+                let op = opacity(cover, alpha);
+                let at = (y as usize * self.width + x as usize) * 3;
+                for (i, c) in [ink.0, ink.1, ink.2].into_iter().enumerate() {
+                    self.bytes[at + i] = blend(c, self.bytes[at + i], op);
                 }
             }
         }

@@ -64,9 +64,9 @@ with tempfile.TemporaryDirectory(prefix="katakage-workbench-") as name:
     gn, gm2 = render("gallery.html", 390)
     wgrid, ngrid = rows(gm1), rows(gm2)
     assert gw[:2] == (830, 620) and gn[:2] == (390, 620)
-    assert set(wgrid) == set(ngrid) == {"index.html", "workbench/typography.html", "workbench/cards.html", "workbench/records.html"}
+    assert set(wgrid) == set(ngrid) == {"index.html", "workbench/typography.html", "workbench/cards.html", "workbench/records.html", "workbench/picture.html"}
     assert abs(wgrid["index.html"] - wgrid["workbench/typography.html"]) < 90
-    assert ngrid["index.html"] < ngrid["workbench/typography.html"] < ngrid["workbench/records.html"] < ngrid["workbench/cards.html"]
+    assert ngrid["index.html"] < ngrid["workbench/typography.html"] < ngrid["workbench/records.html"] < ngrid["workbench/cards.html"] < ngrid["workbench/picture.html"]
     table, tm = render("records.html", 700)
     found, fm = render("records.html", 700, "sandsTone")
     assert table[:2] == found[:2]

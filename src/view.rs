@@ -141,16 +141,21 @@ impl View {
         &self.current
     }
     pub fn layout(&self, width: i32) -> Scene {
-        self.layout_size(width, None)
+        self.layout_size(width, None, 1.)
     }
     pub fn layout_viewport(&self, width: i32, height: i32) -> Scene {
-        self.layout_size(width, Some(height))
+        self.layout_size(width, Some(height), 1.)
     }
-    fn layout_size(&self, width: i32, height: Option<i32>) -> Scene {
+    /// Choose local image candidates at this density; CSS viewport coordinates stay logical.
+    pub fn layout_viewport_at_scale(&self, width: i32, height: i32, density: f32) -> Scene {
+        self.layout_size(width, Some(height), density)
+    }
+    fn layout_size(&self, width: i32, height: Option<i32>, density: f32) -> Scene {
         layout_cached(
             &self.page.document,
             width,
             height,
+            density,
             &self.page.assets,
             self.page.instance,
             &self.page.disclosures,

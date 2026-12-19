@@ -807,12 +807,23 @@ pub fn dpi(out: &Path) -> Result<(), String> {
     let u = ShellWindow::new().map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = tmp.path().join("notes.html");
-    fs::write(&seed,"<title>Quiet notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Quiet notebook</h1><p>A study in graphite and ink.</p><p><a href='other.html'>Use this link</a></p>").map_err(|e|e.to_string())?;
+    fs::write(&seed,"<title>Quiet notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Quiet notebook</h1><p>A study in graphite and ink.</p><p><a href='other.html'>Use this link</a></p><p><img width='30' src='normal.ppm' srcset='dense.ppm 2x' alt='Ink swatch'></p>").map_err(|e|e.to_string())?;
     fs::write(
         tmp.path().join("other.html"),
         "<title>Other note</title><h1>Other note</h1>",
     )
     .map_err(|e| e.to_string())?;
+    for (name, width, ink) in [
+        ("normal.ppm", 2, "200 40 60 "),
+        ("dense.ppm", 4, "20 130 90 "),
+    ] {
+        let height = width / 2;
+        fs::write(
+            tmp.path().join(name),
+            format!("P3\n{width} {height}\n255\n{}", ink.repeat(width * height)),
+        )
+        .map_err(|e| e.to_string())?;
+    }
     let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
     wire(&u, &app);
     u.show().map_err(|e| e.to_string())?;
@@ -831,6 +842,35 @@ pub fn dpi(out: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
         slint::platform::update_timers_and_animations();
         scene(&off, &u, &app, out, &format!("document-{tag}.png"))?;
+        let painted = {
+            let a = app.borrow();
+            let sc = a.scene.as_ref().ok_or("No article after changing DPI")?;
+            let (r, img) = sc
+                .ops()
+                .iter()
+                .find_map(|op| match op {
+                    katakage::layout::Op::Image(r, img) => Some((r, img)),
+                    _ => None,
+                })
+                .ok_or("Missing source image after changing DPI")?;
+            let (expected, ink) = if scale == 1. {
+                (2, [200u8, 40, 60])
+            } else {
+                (4, [20u8, 130, 90])
+            };
+            let px = ((r.x + 3) as f32 * scale).floor() as usize;
+            let py = ((r.y + 3 - a.browser.active().scroll) as f32 * scale).floor() as usize;
+            let rgb = u
+                .get_page_image()
+                .to_rgb8()
+                .ok_or("No displayed image for source check")?;
+            let at = (py * rgb.width() as usize + px) * 3;
+            img.width == expected
+                && r.w == 30
+                && r.h == 15
+                && rgb.as_bytes().get(at..at + 3) == Some(ink.as_slice())
+        };
+        expect(painted,"DPI change did not reselect and actually paint the local image while preserving its CSS size")?;
         let (w, h) = app.borrow().size;
         let sz = u.get_page_image().size();
         expect(

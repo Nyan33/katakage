@@ -635,11 +635,16 @@ impl App {
         if !same_target {
             self.clean_frame = None;
         }
-        if self.scene.is_none() || self.size != (w, h) {
+        let image_reflow = self.paint_scale != scale
+            && self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.has_responsive_images());
+        if self.scene.is_none() || self.size != (w, h) || image_reflow {
             self.selection = Default::default(); // A width reflow creates a new text-position epoch.
             self.semantic_generation = self.semantic_generation.wrapping_add(1);
             self.semantic_viewport = None;
-            self.scene = Some(v.layout_viewport(w, h));
+            self.scene = Some(v.layout_viewport_at_scale(w, h, scale));
             self.find.layout_changed(self.scene.as_ref());
             self.sync_find();
         }
