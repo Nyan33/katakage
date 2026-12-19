@@ -71,9 +71,14 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --folder-smoke out/folder
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --choice-smoke out/choices
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --semantic-smoke out/semantics
-      - name: Check system connectivity and typed game navigation
+      - name: Exercise local game controls and passive navigation on the host OS
+        if: runner.os != 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          preview/desktop/target/debug/katakage-desktop --game-smoke out/game-controls
+          preview/desktop/target/debug/katakage-desktop --offline-game-smoke out/game-current-connectivity
+      - name: Check game marks and resize in a private Linux X display
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        run: preview/desktop/target/debug/katakage-desktop --offline-game-smoke out/game-current-connectivity
+        run: xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" preview/desktop/target/debug/katakage-desktop --native-game-window-smoke out/game-x11
       - name: Check whether an unprivileged private network namespace is available
         id: private_network
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
@@ -147,3 +152,6 @@ jobs:
       - if: runner.os == 'macOS'
         name: Open and verify own macOS compositor surface
         run: python3 preview/desktop/tests/native_surface.py preview/desktop/target/debug/katakage-desktop out/native
+      - name: Check game marks and resize on the macOS window
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: preview/desktop/target/debug/katakage-desktop --native-game-window-smoke out/game-macos

@@ -9,11 +9,14 @@ fn wins(bits: u16) -> bool {
         || bits & 0b001010100 == 0b001010100
 }
 fn oracle(x: u16, o: u16, human: bool, cache: &mut HashMap<(u16, u16), i8>) -> i8 {
+    // Position values distinguish faster wins and delayed forced losses.
+    // Derive distance from the independent occupied bit mask, not game state.
+    let played = (x | o).count_ones() as i8;
     if wins(x) {
-        return -1;
+        return -20 + played;
     }
     if wins(o) {
-        return 1;
+        return 20 - played;
     }
     if (x | o) == 0x1ff {
         return 0;
@@ -22,7 +25,7 @@ fn oracle(x: u16, o: u16, human: bool, cache: &mut HashMap<(u16, u16), i8>) -> i
         return v;
     }
     let moves = (0..9).map(|i| 1 << i).filter(|b| (x | o) & b == 0);
-    let mut best = if human { 2 } else { -2 };
+    let mut best = if human { i8::MAX } else { i8::MIN };
     for b in moves {
         if human {
             best = best.min(oracle(x | b, o, false, cache))
@@ -86,5 +89,5 @@ fn shipped_bot_chooses_an_optimal_move_on_every_reachable_nonterminal_o_position
     visit(0, 0, true, &mut seen, &mut table, &mut checked);
     assert_eq!(seen.len(), 5478);
     assert_eq!(checked, 2097);
-    println!("Independently confirmed all 8 replay preferences on {checked} nonterminal O-to-move boards among {} legal positions",seen.len());
+    println!("Independently confirmed outcome and optimal win/loss distance for all 8 replay preferences on {checked} nonterminal O-to-move boards among {} legal positions",seen.len());
 }

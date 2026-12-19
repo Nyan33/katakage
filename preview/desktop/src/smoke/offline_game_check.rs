@@ -82,3 +82,48 @@ pub(crate) fn run(out: &Path, require_offline: bool) -> Result<(), String> {
     println!("PASS operating system observation: {initial:?}; {}. Direct typed game works. No profile from outside this fixture, internet probe or network change.",if initial==Connectivity::Offline{"actual offline address-bar fallback verified"}else{"negative branch verified; actual offline fallback NOT verified by this run"});
     Ok(())
 }
+
+/// Feature-policy coverage only, not evidence of physical network state. The
+/// public binary has no force-offline flag or environment override.
+#[cfg(test)]
+#[test]
+fn simulated_positive_policy_opens_only_the_internal_page_and_forgets_the_site() {
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("notes.html");
+    fs::write(&seed, "<title>Local notes</title><p>Keep this page</p>").unwrap();
+    let u = ShellWindow::new().unwrap();
+    let a = Rc::new(RefCell::new(App::new(&u, &seed, true).unwrap()));
+    wire(&u, &a);
+    u.show().unwrap();
+    u.window().set_size(LogicalSize::new(800.0, 600.0));
+    a.borrow_mut().sync_views(true);
+    let home = a.borrow().browser.active().address();
+    for invalid in ["missing-local.html", "https://localhost/"] {
+        a.borrow_mut().apply_typed_address(invalid, || {
+            panic!("local inputs must not ask about connectivity")
+        });
+        assert!(!u.get_game_visible());
+        assert_eq!(a.borrow().browser.active().address(), home);
+    }
+    let external = "https://example.org/private-test-marker";
+    a.borrow_mut()
+        .apply_typed_address(external, || Connectivity::Offline);
+    assert!(u.get_game_visible() && u.get_game_opened_offline());
+    assert_eq!(u.get_address(), model::TIC_TAC_TOE);
+    a.borrow_mut().play_game(4);
+    let id = a.borrow().browser.active().id;
+    let board = a.borrow().games[&id].board();
+    assert!(board[4].is_some());
+    let saved = serde_json::to_string(&a.borrow().browser.snapshot()).unwrap();
+    assert!(!saved.contains("private-test-marker") && !saved.contains("example.org"));
+    // Retyping the internal URL is manual entry, not a second OS event.
+    a.borrow_mut()
+        .apply_typed_address(model::TIC_TAC_TOE, || panic!("internal page queried OS"));
+    assert!(u.get_game_visible() && !u.get_game_opened_offline());
+    assert_eq!(a.borrow().games[&id].board(), board);
+    chord(&u, Key::Alt, SharedString::from(Key::LeftArrow).as_str());
+    assert!(!u.get_game_visible());
+    assert_eq!(a.borrow().browser.active().address(), home);
+}

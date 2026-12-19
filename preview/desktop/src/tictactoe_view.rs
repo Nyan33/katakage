@@ -20,14 +20,19 @@ impl App {
     /// Only actual address-bar submissions call this method. Local search,
     /// document links and standalone windows retain the ordinary route rules.
     pub(super) fn submit_address_bar(&mut self, raw: &str) {
+        self.apply_typed_address(raw, offline_game::observed);
+    }
+
+    /// Keep the system query lazy and limited to explicitly typed external
+    /// addresses. The only production caller always supplies the real OS reader.
+    pub(super) fn apply_typed_address(
+        &mut self,
+        raw: &str,
+        observe: impl FnOnce() -> offline_game::Connectivity,
+    ) {
         if raw.trim() == model::TIC_TAC_TOE {
             self.open_tictactoe();
-        } else if offline_game::fallback_for(
-            raw,
-            false,
-            self.standalone_name.is_some(),
-            offline_game::observed,
-        ) {
+        } else if offline_game::fallback_for(raw, false, self.standalone_name.is_some(), observe) {
             self.open_tictactoe();
             if self.game_active() {
                 self.offline_games.insert(self.browser.active().id);
