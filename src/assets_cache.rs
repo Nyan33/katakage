@@ -9,7 +9,6 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
 };
 const MAX_VALUES: usize = 256;
@@ -18,7 +17,7 @@ const MAX_IMAGES_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) struct Assets {
     source: Source,
     styles: RefCell<Memo<Program>>,
-    inline: RefCell<(usize, HashMap<Id, Rc<Program>>)>,
+    inline: RefCell<(usize, HashMap<Id, Arc<Program>>)>,
     images: RefCell<Memo<Image>>,
 }
 enum Source {
@@ -27,7 +26,7 @@ enum Source {
 }
 struct Memo<T: ?Sized> {
     written: usize,
-    map: HashMap<String, Option<Rc<T>>>,
+    map: HashMap<String, Option<Arc<T>>>,
 }
 impl<T: ?Sized> Default for Memo<T> {
     fn default() -> Self {
@@ -57,7 +56,7 @@ impl Assets {
             images: RefCell::default(),
         }
     }
-    pub(crate) fn stylesheet(&self, href: &str) -> Option<Rc<Program>> {
+    pub(crate) fn stylesheet(&self, href: &str) -> Option<Arc<Program>> {
         let mut m = self.styles.borrow_mut();
         if let Some(value) = m.map.get(href) {
             return value.clone();
@@ -81,7 +80,7 @@ impl Assets {
                 .filter(|s| s.len() <= limit)
                 .map(Program::compile),
         }
-        .map(Rc::new);
+        .map(Arc::new);
         if let Some(src) = &source {
             m.written += src.bytes();
         }
@@ -92,7 +91,7 @@ impl Assets {
         &self,
         id: Id,
         read: impl FnOnce() -> String,
-    ) -> Option<Rc<Program>> {
+    ) -> Option<Arc<Program>> {
         let mut m = self.inline.borrow_mut();
         if let Some(p) = m.1.get(&id) {
             return Some(p.clone());
@@ -104,12 +103,12 @@ impl Assets {
         if src.len() > MAX_CSS_BYTES.saturating_sub(m.0) {
             return None;
         }
-        let p = Rc::new(Program::compile(&src));
+        let p = Arc::new(Program::compile(&src));
         m.0 += p.bytes();
         m.1.insert(id, p.clone());
         Some(p)
     }
-    pub(crate) fn image(&self, src: &str) -> Option<Rc<Image>> {
+    pub(crate) fn image(&self, src: &str) -> Option<Arc<Image>> {
         let mut m = self.images.borrow_mut();
         if let Some(value) = m.map.get(src) {
             return value.clone();
@@ -129,7 +128,7 @@ impl Assets {
             p.rgb.len() + p.alpha.as_ref().map_or(0, Vec::len)
                 <= MAX_IMAGES_BYTES.saturating_sub(m.written)
         })
-        .map(Rc::new);
+        .map(Arc::new);
         if let Some(img) = &image {
             m.written += img.rgb.len() + img.alpha.as_ref().map_or(0, Vec::len);
         }

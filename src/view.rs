@@ -3,13 +3,13 @@ use crate::{
     assets_cache::Assets,
     controls::{self, ChoiceKey},
     dom::Document,
-    layout::{layout_cached, DisclosureKey, Scene},
+    layout::{layout_cached, layout_cancelable, DisclosureKey, Scene},
     resource::{self, Location},
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 
 mod app_name;
@@ -208,6 +208,27 @@ impl View {
     /// Choose local image candidates at this density; CSS viewport coordinates stay logical.
     pub fn layout_viewport_at_scale(&self, width: i32, height: i32, density: f32) -> Scene {
         self.layout_size(width, Some(height), density)
+    }
+    /// Prepare a static viewport while another thread may cancel remounting.
+    /// No partial scene is returned. Syntax and document authority do not change.
+    pub fn layout_while_current(
+        &self,
+        width: i32,
+        height: i32,
+        density: f32,
+        canceled: &AtomicBool,
+    ) -> Option<Scene> {
+        layout_cancelable(
+            &self.page.document,
+            width,
+            Some(height),
+            density,
+            &self.page.assets,
+            self.page.instance,
+            &self.page.disclosures,
+            &self.page.choices,
+            Some(canceled),
+        )
     }
     fn layout_size(&self, width: i32, height: Option<i32>, density: f32) -> Scene {
         layout_cached(

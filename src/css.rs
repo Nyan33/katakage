@@ -13,7 +13,7 @@ use crate::{
     selector::{Selector, SelectorKey},
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
@@ -78,6 +78,8 @@ pub struct Style {
     pub font_family: Family,
     pub font_weight: u16,
     pub(crate) leading: Leading,
+    /// Effective rise over the shared inline baseline; positive lifts a glyph.
+    pub(crate) baseline_rise: i32,
     pub(crate) align: Align,
     pub(crate) dir: Direction,
     pub(crate) whitespace: WhiteSpace,
@@ -105,6 +107,7 @@ impl Default for Style {
             font_family: Family::SansSerif,
             font_weight: 400,
             leading: Leading::Normal,
+            baseline_rise: 0,
             align: Align::Start,
             dir: Direction::Ltr,
             whitespace: WhiteSpace::Normal,
@@ -137,12 +140,12 @@ struct Declaration {
 #[derive(Debug)]
 struct Rule {
     selector: Selector,
-    decls: Rc<[Declaration]>,
-    when: Rc<[Rc<str>]>,
+    decls: Arc<[Declaration]>,
+    when: Arc<[Arc<str>]>,
 }
 #[derive(Debug, Default)]
 pub struct Sheet {
-    rules: Vec<Rc<Rule>>,
+    rules: Vec<Arc<Rule>>,
     index: RuleIndex,
 }
 #[derive(Debug, Default)]
@@ -192,13 +195,13 @@ impl RuleIndex {
 #[derive(Debug)]
 pub(crate) struct Program {
     bytes: usize,
-    rules: Vec<Rc<Rule>>,
+    rules: Vec<Arc<Rule>>,
 }
 impl Program {
     pub(crate) fn compile(source: &str) -> Self {
         let cleaned = strip_comments(source);
         let mut rules = vec![];
-        fn add(source: &str, when: Rc<[Rc<str>]>, depth: usize, out: &mut Vec<Rc<Rule>>) {
+        fn add(source: &str, when: Arc<[Arc<str>]>, depth: usize, out: &mut Vec<Arc<Rule>>) {
             if depth > 16 {
                 return;
             }
@@ -211,16 +214,16 @@ impl Program {
                     .filter(|q| q.starts_with(char::is_whitespace) || q.starts_with('('))
                 {
                     let mut children = when.to_vec();
-                    children.push(Rc::from(q.trim()));
-                    add(body, Rc::from(children), depth + 1, out);
+                    children.push(Arc::from(q.trim()));
+                    add(body, Arc::from(children), depth + 1, out);
                 } else if !head.starts_with('@') {
-                    let decls: Rc<[Declaration]> = Rc::from(decls(body));
+                    let decls: Arc<[Declaration]> = Arc::from(decls(body));
                     for s in Parts::new(head, b',').take(64) {
                         if out.len() == 4096 {
                             break;
                         }
                         if let Some(selector) = Selector::parse(s) {
-                            out.push(Rc::new(Rule {
+                            out.push(Arc::new(Rule {
                                 selector,
                                 decls: decls.clone(),
                                 when: when.clone(),
@@ -230,7 +233,7 @@ impl Program {
                 }
             }
         }
-        add(&cleaned, Rc::from([]), 0, &mut rules);
+        add(&cleaned, Arc::from([]), 0, &mut rules);
         Self {
             bytes: source.len(),
             rules,
@@ -240,10 +243,10 @@ impl Program {
         self.bytes
     }
     fn apply_to(&self, width: i32, height: Option<i32>, sheet: &mut Sheet) {
-        let mut prior = None::<&Rc<[Rc<str>]>>;
+        let mut prior = None::<&Arc<[Arc<str>]>>;
         let mut applies = true;
         for r in &self.rules {
-            if prior.map_or(true, |p| !Rc::ptr_eq(p, &r.when)) {
+            if prior.map_or(true, |p| !Arc::ptr_eq(p, &r.when)) {
                 applies = r.when.iter().all(|q| media_matches(q, width, height));
                 prior = Some(&r.when);
             }
@@ -494,6 +497,14 @@ fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
                     };
                     length.resolve(parent.font, parent.font).clamp(1, 128)
                 }
+            };
+        }
+        "vertical-align" => {
+            s.baseline_rise = match v.to_ascii_lowercase().as_str() {
+                "baseline" | "initial" | "unset" => 0,
+                "super" => (parent.font * 3 / 8).max(1),
+                "sub" => -(parent.font / 4).max(1),
+                _ => return false,
             };
         }
         "font-family" => {
@@ -845,6 +856,15 @@ impl Sheet {
                 s.font = 26;
                 s.box_model.margin = [Margin::Length(Length::Px(6000)); 4]
             }
+            "sup" | "sub" => {
+                s.font = (parent.font * 3 / 4).max(1);
+                s.baseline_rise = if n.tag() == "sup" {
+                    (parent.font * 3 / 8).max(1)
+                } else {
+                    -(parent.font / 4).max(1)
+                };
+            }
+            "small" => s.font = (parent.font * 5 / 6).max(1),
             "strong" | "b" => {
                 s.font_weight = match parent.font_weight {
                     1..=349 => 400,
@@ -984,6 +1004,13 @@ impl Sheet {
         if let Some(leading) = specified_leading {
             s.leading = leading.compute(s.font, s.root_font);
         }
+        // An inline descendant follows the inline subtree's reference baseline.
+        // Its own auto/baseline offset is zero, not a reset of an enclosing sup.
+        s.baseline_rise = if s.display == Display::Inline {
+            (s.baseline_rise + parent.baseline_rise).clamp(-128, 128)
+        } else {
+            0
+        };
         s
     }
 }

@@ -1,6 +1,7 @@
 //! Coordinates the optional lab without performing network I/O on the UI thread.
 use super::{
     lab_error::ErrorPage,
+    lab_preparation::{self, Arrival, Layout, Target},
     lab_process::{ProcessMemory, TransportProcess},
     lab_transport::{Article, Error, Failure, Origin},
     model, App, ComponentHandle, Profile, Timer,
@@ -21,9 +22,16 @@ use std::{
 };
 use url::Url;
 
-type LoadResult = Result<Article, Failure>;
+type LoadResult = Result<Arrival, Failure>;
+enum Load {
+    Network(Url),
+    Reflow(Article, katakage::view::View),
+}
 struct Job {
-    target: Url,
+    load: Load,
+    viewport: Option<Target>,
+    current: Option<(String, i32)>,
+    preparing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     reply: Sender<LoadResult>,
 }
@@ -69,11 +77,26 @@ impl Worker {
                 drop(guard);
                 if !job.canceled.load(Ordering::Acquire) {
                     let Job {
-                        target,
+                        load,
+                        viewport,
+                        current,
+                        preparing,
                         canceled,
                         reply,
                     } = job;
-                    let result = transport.load(target, &canceled);
+                    let ready = match load {
+                        Load::Network(target) => {
+                            transport.load(target, &canceled).map(|a| (a, None))
+                        }
+                        Load::Reflow(a, view) => Ok((a, Some(view))),
+                    };
+                    let result = ready.and_then(|(article, view)| {
+                        preparing.store(true, Ordering::Release);
+                        let arrival =
+                            lab_preparation::prepare(article, view, viewport, current, &canceled);
+                        preparing.store(false, Ordering::Release);
+                        arrival
+                    });
                     let _ = reply.send(result);
                 }
             })
@@ -121,6 +144,7 @@ struct Pending {
     target: Url,
     tab: model::Id,
     container: model::Id,
+    preparing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     response: Receiver<LoadResult>,
 }
@@ -133,6 +157,8 @@ impl Drop for Pending {
 pub(super) struct Lab {
     pending: Option<Pending>, // A new address invalidates any queued/in-flight result.
     error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
+    mounted_prepared: u32,
+    geometry_retries: u32,
     worker: Option<Worker>,
     poll: Timer,
     owner: Weak<RefCell<App>>,
@@ -192,6 +218,12 @@ impl App {
     pub(super) fn https_pending(&self) -> bool {
         self.lab.pending.is_some()
     }
+    pub(super) fn https_is_preparing(&self) -> bool {
+        self.lab
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.preparing.load(Ordering::Acquire))
+    }
     /// Real address-field entry calls this before the legacy local/offline handler.
     pub(super) fn try_https_address(&mut self, raw: &str) -> bool {
         let Some(worker) = self.lab.worker.as_ref() else {
@@ -232,7 +264,7 @@ impl App {
                 let done = self
                     .browser
                     .open_place(model::Place::Web(target.as_str().to_owned()));
-                self.commit_https_view(done, 0);
+                self.commit_https_view(done, 0, None);
                 return true;
             }
         }
@@ -266,21 +298,34 @@ impl App {
                 return;
             }
         };
+        self.enqueue_https(target.clone(), Load::Network(target));
+    }
+    fn enqueue_https(&mut self, original: Url, load: Load) {
         let Some(worker) = self.lab.worker.as_ref() else {
             return;
         };
         let (reply, response) = mpsc::channel();
         let canceled = Arc::new(AtomicBool::new(false));
+        let preparing = Arc::new(AtomicBool::new(false));
         let tab = self.browser.active();
+        let viewport = self.ui.upgrade().and_then(|u| Target::screen(self, &u));
+        let current = tab
+            .place()
+            .web_address()
+            .map(|addr| (addr.to_owned(), tab.stored_scroll().unwrap_or(tab.scroll)));
         self.lab.pending = Some(Pending {
-            target: target.clone(),
+            target: original,
             tab: tab.id,
             container: tab.container,
+            preparing: preparing.clone(),
             canceled: canceled.clone(),
             response,
         });
         worker.enqueue(Job {
-            target,
+            load,
+            viewport,
+            current,
+            preparing,
             canceled,
             reply,
         });
@@ -322,10 +367,25 @@ impl App {
         };
         self.cancel_https();
         match result {
-            Ok(article) => {
+            Ok(Arrival {
+                article,
+                view,
+                mut layout,
+            }) => {
+                let actual = self.ui.upgrade().and_then(|u| Target::screen(self, &u));
+                if layout.as_ref().map(|l| l.target) != actual {
+                    if actual.is_some() {
+                        // This consumes the old layout, not the verified document.
+                        // No extra network and no fallback layout on the UI thread.
+                        self.lab.geometry_retries = self.lab.geometry_retries.saturating_add(1);
+                        self.enqueue_https(original, Load::Reflow(article, view));
+                        return;
+                    }
+                    layout = None;
+                }
                 let skipped = article.missing_assets;
-                let prepared = self.browser.open_web(article);
-                self.commit_https_view(prepared, skipped);
+                let prepared = self.browser.open_web_with_view(article, view);
+                self.commit_https_view(Ok(Some(prepared)), skipped, layout);
             }
             Err(ref f) if f.reason == Error::Superseded => {}
             Err(Failure { reason, at }) => {
@@ -411,10 +471,25 @@ impl App {
         &mut self,
         view: Result<Option<katakage::view::View>, String>,
         skipped: usize,
+        layout: Option<Layout>,
     ) {
         match view {
             Ok(v) => {
                 self.reset_view(v);
+                let mut ready = false;
+                if let Some(done) = layout {
+                    if self.ui.upgrade().and_then(|u| Target::screen(self, &u)) == Some(done.target)
+                    {
+                        self.scene = Some(done.scene);
+                        self.clean_frame = done.surface;
+                        self.size = (done.target.w, done.target.h);
+                        self.paint_scale = done.target.scale;
+                        self.semantic_generation = self.semantic_generation.wrapping_add(1);
+                        self.semantic_viewport = None;
+                        self.lab.mounted_prepared = self.lab.mounted_prepared.saturating_add(1);
+                        ready = true;
+                    }
+                }
                 if skipped > 0 {
                     self.notice =
                         "Some test resources were skipped by the origin, format or size limits."
@@ -422,10 +497,18 @@ impl App {
                 }
                 self.save();
                 self.sync_views(true);
+                if ready {
+                    // The prepared scene already has this viewport; force the
+                    // publication pass while retaining its precomputed pixels.
+                    self.paint(true);
+                }
                 self.restore_content_focus();
             }
             Err(msg) => self.https_notice(msg),
         }
+    }
+    pub(super) fn https_layout_counts(&self) -> (u32, u32) {
+        (self.lab.mounted_prepared, self.lab.geometry_retries)
     }
     fn https_notice(&mut self, s: String) {
         self.notice = s;

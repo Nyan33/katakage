@@ -237,6 +237,7 @@ struct Flow {
     retried: bool,
     tabs_before: usize,
     old_tab: model::Id,
+    resize_sent: bool,
 }
 impl Flow {
     fn new(port: u16, scenario: Scenario) -> Self {
@@ -249,6 +250,7 @@ impl Flow {
             retried: false,
             tabs_before: 0,
             old_tab: 0,
+            resize_sent: false,
         }
     }
     fn tick(
@@ -269,7 +271,7 @@ impl Flow {
         }
         let first = format!("{}{}", self.origin, FIRST);
         let second = format!("{}{}", self.origin, SECOND);
-        if self.phase > 0 && self.phase != 16 && app.borrow().https_pending() {
+        if self.phase > 0 && !matches!(self.phase, 16 | 20 | 22) && app.borrow().https_pending() {
             return Ok(false);
         }
         if self.scenario != Scenario::Article && self.phase == 1 {
@@ -553,6 +555,10 @@ impl Flow {
             }
             15 => {
                 page(u, app, &first, HEADING)?;
+                expect(
+                    app.borrow().https_layout_counts().0 > 0,
+                    "No actual in-memory background layout was adopted by the browser",
+                )?;
                 let saved =
                     serde_json::to_string(&profile.read()?.ok_or("missing disposable profile")?)
                         .map_err(|e| e.to_string())?;
@@ -608,12 +614,77 @@ impl Flow {
                 page(u, app, &first, HEADING)?;
                 enter(u, "notes.html")?;
             }
+            19 => {
+                {
+                    let b = app.borrow();
+                    expect(b.view.as_ref().and_then(|v| v.local_path()).is_some()
+                        && b.scene.as_ref().is_some_and(|s| !s.find(LOCAL, 1).is_empty()),
+                        "an explicit user-entered local file no longer works independently of the lab's web pages")?;
+                }
+                enter(u, &format!("{}/responsive", self.origin))?;
+            }
+            20 => {
+                if !self.resize_sent {
+                    expect(
+                        app.borrow().https_pending(),
+                        "Responsive article did not begin while still at the original width",
+                    )?;
+                    u.window().set_size(LogicalSize::new(720., 620.));
+                    self.resize_sent = true;
+                    return Ok(false);
+                }
+                if app.borrow().https_pending() {
+                    return Ok(false);
+                }
+                page(
+                    u,
+                    app,
+                    &format!("{}/responsive", self.origin),
+                    "Responsive research notes",
+                )?;
+                expect(
+                    app.borrow().https_layout_counts().1 > 0,
+                    "The app did not reject a prepared layout for the previous viewport",
+                )?;
+                frame("05-resized-layout.png")?;
+                let p = image::open(out.join("05-resized-layout.png"))
+                    .map_err(|e| e.to_string())?
+                    .to_rgb8();
+                expect(p.pixels().filter(|v| v.0==[79,54,70]).count() > 2000,
+                    "Page retained the old stylesheet viewport rather than rendering the narrow layout")?;
+            }
+            21 => {
+                self.old_tab = app.borrow().browser.active().id;
+                enter(u, &format!("{}/larger-article", self.origin))?;
+            }
+            22 => {
+                if !app.borrow().https_is_preparing() {
+                    expect(app.borrow().https_pending(), "The owned article completed before real background layout could be observed")?;
+                    return Ok(false);
+                }
+                chord(u, Key::Control, "t");
+                expect(
+                    u.get_is_new() && app.borrow().browser.active().id != self.old_tab,
+                    "Opening another tab blocked behind background article layout",
+                )?;
+                enter(u, &second)?;
+            }
+            23 => {
+                page(u, app, &second, "Inland contour lines")?;
+                expect(
+                    app.borrow().browser.active().id != self.old_tab,
+                    "Canceled layout was mounted into the replacement tab",
+                )?;
+                chord(u, Key::Control, "w");
+            }
             _ => {
-                let b = app.borrow();
-                expect(b.view.as_ref().and_then(|v| v.local_path()).is_some()
-                    && b.scene.as_ref().is_some_and(|s| !s.find(LOCAL, 1).is_empty()),
-                    "an explicit user-entered local file no longer works independently of the lab's web pages")?;
-                println!("PASS same component: HTTPS address, in-page fragment and relative link, Back and Forward clicks, Reload, origin/format/size errors, intact history, no persistent web title or URL, canceled in-flight request.");
+                page(
+                    u,
+                    app,
+                    &format!("{}/responsive", self.origin),
+                    "Responsive research notes",
+                )?;
+                println!("PASS same component: HTTPS address, fragments, relative links, Back/Forward, Reload, clear failures, canceled transport and CPU layout; changed viewport regenerated its own scene.");
                 return Ok(true);
             }
         }

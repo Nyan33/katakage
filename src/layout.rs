@@ -14,7 +14,15 @@ use crate::{
     dom::{Document, Id, Kind},
     resource::Image,
 };
-use std::{cell::OnceCell, collections::HashMap, path::Path, rc::Rc};
+use std::{
+    cell::OnceCell,
+    collections::HashMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -47,7 +55,7 @@ pub enum Op {
         text: String,
         style: Style,
     },
-    Image(Rect, Rc<Image>),
+    Image(Rect, Arc<Image>),
     /// A decorative vector, never a text run or a selectable character.
     Checkmark(Rect, Color, u8),
 }
@@ -289,18 +297,21 @@ enum Item {
     // All uses on this line share the exact same measured advance, including
     // words skipped by the bounded cache or larger than its per-word limit.
     Word(String, Style, Id, i32),
-    Image(Rc<Image>, i32, i32, Id),
+    Image(Arc<Image>, i32, i32, Id, i32),
     Choice(ChoiceControl, i32),
 }
 #[derive(Default)]
-struct Measurements(std::cell::RefCell<MeasuredWidths>);
+struct Measurements<'a>(std::cell::RefCell<MeasuredWidths>, Option<&'a AtomicBool>);
 #[derive(Default)]
 struct MeasuredWidths {
     slots: HashMap<(crate::font::Typeface, i32), HashMap<String, i32>>,
     entries: usize,
     bytes: usize,
 }
-impl Measurements {
+impl Measurements<'_> {
+    fn stopped(&self) -> bool {
+        self.1.is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
     /// Cache widths only within this layout invocation. No cross-document text
     /// storage, and no caching of long or cheap atlas-only runs.
     fn get(&self, face: crate::font::Typeface, text: &str, size: i32) -> i32 {
@@ -351,7 +362,7 @@ mod measured_width_tests {
     }
 }
 struct Flow<'m> {
-    metrics: &'m Measurements,
+    metrics: &'m Measurements<'m>,
     left: i32,
     width: i32,
     definite_height: Option<i32>,
@@ -367,7 +378,7 @@ struct Flow<'m> {
     dir: Direction,
 }
 impl<'m> Flow<'m> {
-    fn new(metrics: &'m Measurements, left: i32, y: i32, width: i32, paragraph: Id) -> Self {
+    fn new(metrics: &'m Measurements<'m>, left: i32, y: i32, width: i32, paragraph: Id) -> Self {
         Self {
             metrics,
             left,
@@ -417,26 +428,27 @@ impl<'m> Flow<'m> {
                         owner,
                         join,
                     });
+                    let baseline = self.y + self.ascent - s.baseline_rise;
                     let r = Rect {
                         x,
-                        y: self.y + self.ascent - s.font,
+                        y: baseline - s.font,
                         w: width,
                         h: s.font + s.font / 3,
                     };
                     (
                         Op::Text {
                             rect: r,
-                            baseline: self.y + self.ascent,
+                            baseline,
                             text: t,
                             style: s,
                         },
                         r,
                     )
                 }
-                Item::Image(im, w, h, owner) => {
+                Item::Image(im, w, h, owner, rise) => {
                     let r = Rect {
                         x,
-                        y: self.y + self.ascent - h,
+                        y: self.y + self.ascent - h - rise,
                         w,
                         h,
                     };
@@ -535,7 +547,7 @@ impl<'m> Flow<'m> {
                     combining.push_str(t);
                     *width
                 }
-                Item::Image(_, w, _, _) => {
+                Item::Image(_, w, _, _, _) => {
                     combining.push('\u{fffc}');
                     *w
                 }
@@ -565,12 +577,12 @@ impl<'m> Flow<'m> {
                 let leading = s.leading.for_font(s.font);
                 (
                     *width,
-                    s.font,
-                    leading - s.font,
+                    (s.font + s.baseline_rise).max(0),
+                    (leading - s.font - s.baseline_rise).max(0),
                     self.metrics.get(s.typeface(), " ", s.font),
                 )
             }
-            Item::Image(_, w, h, _) => (*w, *h, 0, 4),
+            Item::Image(_, w, h, _, rise) => (*w, (*h + *rise).max(0), (-*rise).max(0), 4),
             Item::Choice(_, size) => (*size, *size, 0, 4),
         };
         let join = if self.hard_break {
@@ -651,6 +663,9 @@ impl<'m> Flow<'m> {
         let mut last = 0;
         let mut advance = 0i32;
         for (next, _) in unicode_linebreak::linebreaks(text) {
+            if self.metrics.stopped() {
+                return;
+            }
             let piece = &text[last..next];
             let used = self.metrics.get(face, piece, style.font);
             if advance.saturating_add(used) > available {
@@ -686,7 +701,7 @@ impl<'m> Flow<'m> {
     }
 
     fn word(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
-        if t.is_empty() {
+        if t.is_empty() || self.metrics.stopped() {
             return;
         }
         let width = self.metrics.get(s.typeface(), t, s.font);
@@ -729,6 +744,9 @@ impl<'m> Flow<'m> {
         let mut part = String::new();
         let mut width = 0;
         for cluster in t.graphemes(true) {
+            if self.metrics.stopped() {
+                return;
+            }
             let adv = self.metrics.get(s.typeface(), cluster, s.font);
             if width + adv > self.width && !part.is_empty() {
                 self.add_word(std::mem::take(&mut part), s, owner, link, sc);
@@ -747,6 +765,9 @@ impl<'m> Flow<'m> {
             let expanded = t.replace('\t', "    ");
             let mut rows = expanded.split('\n').peekable();
             while let Some(row) = rows.next() {
+                if self.metrics.stopped() {
+                    return;
+                }
                 if s.whitespace == WhiteSpace::Pre {
                     self.word(row, s, owner, link, sc);
                 } else {
@@ -767,6 +788,9 @@ impl<'m> Flow<'m> {
         }
         let mut start = 0;
         for (i, c) in t.char_indices() {
+            if i & 255 == 0 && self.metrics.stopped() {
+                return;
+            }
             if c.is_ascii_whitespace() {
                 self.word(&t[start..i], s, owner, link, sc);
                 self.space = true;
@@ -800,6 +824,9 @@ impl Builder<'_> {
         f: &mut Flow,
         forced: Option<i32>,
     ) {
+        if f.metrics.stopped() {
+            return;
+        }
         let n = &self.d.nodes[id];
         if let Kind::Text(t) = &n.kind {
             f.text(t, ps, id, link, &mut self.sc);
@@ -901,7 +928,11 @@ impl Builder<'_> {
                     .clamp(1, 2048);
                 let w = want.min(f.width);
                 let h = (req_h * w / want).max(1);
-                f.add(Item::Image(im, w, h, id), href, &mut self.sc);
+                f.add(
+                    Item::Image(im, w, h, id, s.baseline_rise),
+                    href,
+                    &mut self.sc,
+                );
             } else {
                 self.sc.warnings.push(format!("Unavailable image: {src}"));
                 f.text(
@@ -1495,9 +1526,31 @@ pub(crate) fn layout_cached(
     open: &HashMap<Id, bool>,
     choices: &controls::Book,
 ) -> Scene {
+    layout_cancelable(d, width, height, density, assets, page, open, choices, None)
+        .expect("ordinary layout has no cancellation signal")
+}
+
+pub(crate) fn layout_cancelable(
+    d: &Document,
+    width: i32,
+    height: Option<i32>,
+    density: f32,
+    assets: &Assets,
+    page: u64,
+    open: &HashMap<Id, bool>,
+    choices: &controls::Book,
+    stop: Option<&AtomicBool>,
+) -> Option<Scene> {
+    let metrics = Measurements(Default::default(), stop);
+    if metrics.stopped() {
+        return None;
+    }
     let width = width.clamp(1, 4096);
     let height = height.map(|h| h.clamp(1, 4096));
     let (sheet, warnings) = Sheet::document(d, assets, width, height);
+    if metrics.stopped() {
+        return None;
+    }
     let mut b = Builder {
         d,
         sheet,
@@ -1530,13 +1583,18 @@ pub(crate) fn layout_cached(
         density,
         overflow_bottom: 0,
     };
-    let metrics = Measurements::default();
     let mut flow = Flow::new(&metrics, 0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);
+    if metrics.stopped() {
+        return None;
+    }
     flow.flush(&mut b.sc);
     b.sc.height = flow.y.max(b.overflow_bottom);
     crate::semantics::build(d, choices, &mut b.sc);
+    if metrics.stopped() {
+        return None;
+    }
     b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
-    b.sc
+    (!metrics.stopped()).then_some(b.sc)
 }

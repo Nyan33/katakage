@@ -47,7 +47,8 @@ SECOND = """<!doctype html><meta charset=utf-8><title>Second Lab Article</title>
 CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{color:#ffd6e5}"
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
-            "/unsupported", "/oversize", "/missing-redirect"}
+            "/unsupported", "/oversize", "/missing-redirect", "/responsive",
+            "/assets/responsive.css", "/larger-article"}
 
 
 def png():
@@ -188,6 +189,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(302, "text/plain", b"", foreign + "/redirected.html")
             case "/downgrade":
                 self.send(302, "text/plain", b"", origin.replace("https:", "http:") + "/downgraded.html")
+            case "/responsive":
+                time.sleep(0.52)
+                self.send(200, "text/html", b"<title>Responsive Notes</title><link rel=stylesheet href='/assets/responsive.css'><h1>Responsive research notes</h1><p>This owned test article changes palette only at a narrower CSS viewport.</p>")
+            case "/assets/responsive.css":
+                self.send(200, "text/css", b"html{background:#234252;color:#f0eaef} @media(max-width:680px){html{background:#4f3646}}")
+            case "/larger-article":
+                rows = "".join(f"<p>Notebook row {i}: Sunrise over the ridge revealed contours, stream flow, and long alternating paths across the slope.</p>" for i in range(5200))
+                self.send(200, "text/html", ("<!doctype html><title>Field Notebook</title><h1>Field Notebook</h1>" + rows).encode("utf-8"))
             case "/missing-redirect":
                 self.send(302, "text/plain", b"", "/articles/notes.html")
             case "/unsupported":
@@ -241,7 +250,7 @@ def main():
             raise RuntimeError(f"Unexpected controlled traffic {sorted(reqs)}")
         rows = list(fixture.events)
         second_hits = [e["time_ns"] for e in rows if e["path"] == "/articles/second.html"]
-        if len(second_hits) != 2 or not (second_hits[-1] < fixture.slow_done_ns):
+        if len(second_hits) != 3 or not (second_hits[1] < fixture.slow_done_ns < second_hits[2]):
             raise RuntimeError("The replacement tab waited behind the cancelled HTTP response")
         if foreign.connections or foreign.events:
             raise RuntimeError("Cross-origin address, redirect or asset reached the other server")
@@ -264,6 +273,8 @@ def main():
             subprocess.run([str(binary), "--https-lab-network-smoke", str(closed.getsockname()[1]),
                             str(work / "trusted.pem"), str(out / "connection-refused")],
                            cwd=work, timeout=40, check=True)
+        if sum(e["path"] == "/responsive" for e in rows) != 1:
+            raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
         for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused"):
@@ -279,6 +290,8 @@ def main():
             "surface": "own Winit surface" if opts.native else "offscreen exact desktop component",
             "requests": sorted(reqs),
             "replacement_started_before_cancelled_response": True,
+            "background_layout_was_observed_and_cancelled": True,
+            "resized_article_frame_relaid_out": True,
             "cross_origin_tcp_connections": 0,
             "cross_origin_http_requests": 0,
             "unknown_ca_http_requests": 0,

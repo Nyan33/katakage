@@ -130,3 +130,61 @@ fn an_owned_static_article_keeps_references_layout_and_selector_order() {
         assert!(scene.links.iter().any(|(_, href)| href == "tables.html"));
     }
 }
+
+#[test]
+fn inline_footnotes_and_formula_indices_use_their_own_baselines() {
+    let source = r##"<style> .raise {vertical-align:super;font-size:12px}
+        .stay {vertical-align:baseline;font-size:14px} .thumb {vertical-align:sub}
+        </style><main><p>Lead<sup><a href="#references">[3]</a></sup> H<sub>2</sub>O
+        <span class=raise>Top</span> <sup class=stay>Plain</sup>
+        <img class=thumb src="dot.svg" width=15 height=12 alt="Marker"> <small>Note</small>.</p>
+        <p id="references">Citation</p></main>"##;
+    let markup = WebMarkup::parse(source).unwrap();
+    let mut resources = StaticResources::default();
+    assert!(resources.add_image(
+        "dot.svg".into(),
+        ImageMedia::Svg,
+        Arc::from(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="15" height="12">
+            <rect width="15" height="12" fill="#33ad74"/></svg>"##
+                .as_slice()
+        )
+    ));
+    let view = View::web(&markup, "Notes", Arc::new(resources));
+    let sc = view.layout(700);
+    let at = |label| {
+        sc.ops()
+            .iter()
+            .find_map(|op| match op {
+                Op::Text {
+                    text,
+                    baseline,
+                    rect,
+                    style,
+                    ..
+                } if text == label => Some((*baseline, *rect, style.font)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing readable text {label}"))
+    };
+    let lead = at("Lead");
+    let foot = at("[3]");
+    let formula = at("2");
+    let raised = at("Top");
+    let plain = at("Plain");
+    let citation = at("Citation");
+    assert!(foot.0 < lead.0 && foot.2 < lead.2);
+    assert!(formula.0 > lead.0 && formula.2 < lead.2);
+    assert!(raised.0 < lead.0 && plain.0 == lead.0);
+    assert!(citation.0 > formula.0 && formula.1.y + formula.1.h <= citation.1.y);
+    assert!(sc
+        .ops()
+        .iter()
+        .any(|op| matches!(op, Op::Image(rect,_) if rect.y + rect.h > lead.0)));
+    let foot_rect = foot.1;
+    assert_eq!(
+        sc.hit(foot_rect.x + 1, foot_rect.y + 1),
+        Some("#references")
+    );
+    assert_eq!(sc.find("[3]", 1)[0].bounds[0], foot_rect);
+}

@@ -9,6 +9,8 @@ mod lab_error;
 #[cfg(feature = "https-lab")]
 mod lab_ipc;
 #[cfg(feature = "https-lab")]
+mod lab_preparation;
+#[cfg(feature = "https-lab")]
 mod lab_process;
 #[cfg(feature = "https-lab")]
 mod lab_session;

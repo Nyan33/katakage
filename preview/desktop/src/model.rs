@@ -579,10 +579,11 @@ impl Browser {
             .any(|(identity, saved, _)| *identity == self.active().container && saved == key)
     }
     #[cfg(feature = "https-lab")]
-    pub(crate) fn open_web(
+    pub(crate) fn open_web_with_view(
         &mut self,
         article: super::lab_transport::Article,
-    ) -> Result<Option<View>, String> {
+        view: View,
+    ) -> View {
         use std::sync::Arc;
         let container = self.active().container;
         let address = article.url.as_str().to_owned();
@@ -592,7 +593,8 @@ impl Browser {
         self.web_documents
             .push_front((container, key, Arc::new(article)));
         self.web_documents.truncate(8);
-        self.open_place(Place::Web(address))
+        self.commit_place(Place::Web(address), Some(&view));
+        view
     }
     pub fn load(&self, p: &Place) -> Result<Option<View>, String> {
         #[cfg(feature = "https-lab")]
@@ -625,6 +627,10 @@ impl Browser {
     }
     pub fn open_place(&mut self, p: Place) -> Result<Option<View>, String> {
         let v = self.load(&p)?;
+        self.commit_place(p, v.as_ref());
+        Ok(v)
+    }
+    fn commit_place(&mut self, p: Place, v: Option<&View>) {
         let t = self.active_mut();
         if t.place() != &p {
             t.set_scroll(t.scroll);
@@ -638,8 +644,7 @@ impl Browser {
             t.offsets.push(None);
             t.cursor = t.trail.len() - 1;
         }
-        Self::update(t, v.as_ref());
-        Ok(v)
+        Self::update(t, v);
     }
     fn update(t: &mut Tab, v: Option<&View>) {
         t.title = v

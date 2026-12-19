@@ -73,6 +73,11 @@ chain and server-name checks still apply.
   without waiting for the old server. The old server may finish work it already
   accepted; no stale results are mounted. Only one job runs at a time and only
   the newest queued navigation is retained.
+- New web articles are laid out on the broker thread. Its prepared scene
+  and bounded viewport bitmap are accepted only for the still-active tab,
+  container, viewport and scale. The broker regenerates a resized result
+  from the same verified bytes, with no second HTTP request. Switching away
+  cancels its CPU layout cooperatively, discarding partial scenes.
 - Remote content remains in bounded session memory, and only the active
   container can reuse its cached articles. Back/Forward can reuse up to
   eight cached articles across the lab session without parsing their HTML again; an older evicted document
@@ -105,8 +110,8 @@ The transport process is joined and reaped at the end of each run.
 An owned synthetic article in the engine tests asserts a heading/section outline,
 tables, figure geometry and pixels, and link destinations at narrow and wide
 viewports. It uses no Wikipedia content or public network. Common static
-adjacent/general sibling relationships and attribute prefix/suffix/substring
-queries now have coverage. The CSS candidate index preserves specificity and
+adjacent/general sibling relationships, attribute prefix/suffix/substring
+queries, and readable superscript/subscript links now have coverage. The CSS candidate index preserves specificity and
 document order while avoiding a scan of unrelated rules for every element; the
 ignored `measure_article_selector_index` development test measures this stage
 alone. The HTML parser also bounds raw allocations during chunked parsing, before
