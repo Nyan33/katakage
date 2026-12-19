@@ -132,6 +132,79 @@ fn an_owned_static_article_keeps_references_layout_and_selector_order() {
 }
 
 #[test]
+fn article_infobox_spans_rows_without_overlapping_text_or_footer() {
+    let source = r##"<style>
+      table { width:95%; border-spacing: 5px }
+      td { padding:2px }
+      .successor { background:#235368 }
+      figcaption { color:#9d3654 }
+      </style><main><h1>Rainfall archive</h1>
+      <dl><dt>Wet season</dt><dd>Long description</dd><dt>Dry season</dt><dd>Short description</dd></dl>
+      <figure><p>Survey illustration</p><figcaption>Illustrated reference</figcaption></figure>
+      <table><caption>Survey by district</caption>
+        <thead><tr><th colspan="3">Field report</th></tr></thead>
+        <tbody>
+        <tr><th rowspan="0"><a href="#notes">Highland district</a><p>Restricted view of the annual record</p><p>From north notebook</p><p>Additional observation</p></th><td colspan="2">First period</td></tr>
+        <tr class="successor"><td>June period</td><td>June measure</td></tr>
+        </tbody>
+        <tbody><tr><td>Plains district</td><td>Final period</td><td>Final measure</td></tr></tbody>
+      </table>
+      <p id="notes">See notes after table</p></main>"##;
+    let markup = WebMarkup::parse(source).unwrap();
+    let view = View::web(
+        &markup,
+        "Rainfall archive",
+        Arc::new(StaticResources::default()),
+    );
+    for width in [340, 620] {
+        let s = view.layout(width);
+        let at = |text| {
+            s.find(text, 1)
+                .first()
+                .unwrap_or_else(|| panic!("missing {text}"))
+                .bounds[0]
+        };
+        let left = at("Highland");
+        let p2 = at("June period");
+        let v2 = at("June measure");
+        let below = at("Plains");
+        assert!(at("Wet season").y < at("Long description").y);
+        assert!(at("Wet season").x < at("Long description").x);
+        assert!(at("Survey illustration").y < at("Illustrated reference").y);
+        assert!(at("Survey by district").y < at("Field report").y);
+        assert!(left.x < p2.x && p2.x < v2.x);
+        assert!(left.y < p2.y && p2.y < below.y);
+        assert!(at("Additional observation").y < below.y);
+        assert!(below.x < p2.x, "rowspan must not leak into the next tbody");
+        assert!(at("See notes after table").y > below.y);
+        assert_eq!(s.hit(left.x + 2, left.y + 2), Some("#notes"));
+        let drawn = Surface::render(&s, s.height, 0);
+        assert!(
+            drawn
+                .bytes
+                .chunks_exact(3)
+                .filter(|rgb| *rgb == [35, 83, 104])
+                .count()
+                > 200
+        );
+        let row_ink = s
+            .ops()
+            .iter()
+            .position(|o| matches!(o, Op::Rect(_, katakage::css::Color(35, 83, 104))))
+            .unwrap();
+        let link_ink = s
+            .ops()
+            .iter()
+            .position(|o| matches!(o, Op::Text{text,..} if text == "Highland"))
+            .unwrap();
+        assert!(
+            row_ink < link_ink,
+            "later opaque row must paint behind a spanning cell"
+        );
+    }
+}
+
+#[test]
 fn inline_footnotes_and_formula_indices_use_their_own_baselines() {
     let source = r##"<style> .raise {vertical-align:super;font-size:12px}
         .stay {vertical-align:baseline;font-size:14px} .thumb {vertical-align:sub}

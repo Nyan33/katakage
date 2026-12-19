@@ -1011,6 +1011,26 @@ impl Flow {
             39 => {
                 let base_entry = format!("{}/base/entry", self.origin);
                 page(u, app, &base_entry, "Owned base reading")?;
+                {
+                    let app = app.borrow();
+                    let scene = app
+                        .scene
+                        .as_ref()
+                        .ok_or("Owned table did not have a scene")?;
+                    let at = |name| {
+                        scene
+                            .find(name, 1)
+                            .first()
+                            .map(|m| m.bounds[0])
+                            .ok_or("Owned table lost a readable cell")
+                    };
+                    let district = at("Highland district")?;
+                    let may = at("May average")?;
+                    let june = at("June average")?;
+                    let next = at("Next district")?;
+                    expect(district.x < june.x && may.x == june.x && may.y < june.y && next.x < june.x && next.y > june.y,
+                        "Verified article drew a rowspan over a neighboring row or beyond its group")?;
+                }
                 frame("07-approved-document-base.png")?;
                 pixels(&out.join("07-approved-document-base.png"))?;
                 click_label(u, app, "Read inline reference")?;

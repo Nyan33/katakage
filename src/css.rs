@@ -847,9 +847,8 @@ impl Sheet {
         match n.tag() {
             "#document" | "html" | "body" | "section" | "article" | "aside" | "main" | "div"
             | "details" | "summary" | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "h4"
-            | "h5" | "h6" | "pre" | "figure" | "ul" | "ol" | "li" | "nav" | "blockquote" => {
-                s.display = Display::Block
-            }
+            | "h5" | "h6" | "pre" | "figure" | "figcaption" | "ul" | "ol" | "li" | "nav"
+            | "blockquote" | "dl" | "dt" | "dd" => s.display = Display::Block,
             "table" => s.display = Display::Table,
             "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" => {
                 s.display = Display::Block
@@ -862,6 +861,14 @@ impl Sheet {
         }
         match n.tag() {
             "th" | "caption" => s.align = Align::Center,
+            "dd" => {
+                let start = if s.dir == Direction::Rtl { 1 } else { 3 };
+                s.box_model.margin[start] = Margin::Length(Length::Px(26000));
+            }
+            "dl" => {
+                s.box_model.margin[0] = Margin::Length(Length::Px(6000));
+                s.box_model.margin[2] = Margin::Length(Length::Px(6000));
+            }
             "ul" => s.marker = Marker::Disc,
             "ol" => s.marker = Marker::Decimal,
             "h1" => {

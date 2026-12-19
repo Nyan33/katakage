@@ -220,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
             case "/base/entry":
-                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p>")
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table>")
             case "/articles/palette.css":
                 self.send(200, "text/css", CSS)
             case "/articles/map.png":
@@ -416,6 +416,7 @@ def main():
             "evicted_back_and_forward_refetch_correct_entries_with_scroll": True,
             "history_error_retry_preserves_original_forward_timeline": True,
             "restored_tab_clears_previous_frame_and_semantics": True,
+            "verified_article_table_reserves_spanning_row_and_column": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),

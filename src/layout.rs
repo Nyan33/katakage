@@ -368,11 +368,14 @@ impl Measurements<'_> {
         self.failure().is_some()
     }
     fn step(&self) -> bool {
+        self.spend(1)
+    }
+    fn spend(&self, requested: u32) -> bool {
         if self.stopped() {
             return false;
         }
         if let Some(b) = &self.2 {
-            let count = b.steps.get() + 1;
+            let count = b.steps.get().saturating_add(requested);
             if count > MAX_WEB_LAYOUT_STEPS {
                 b.exceeded.set(true);
                 return false;
@@ -1339,30 +1342,40 @@ impl Builder<'_> {
         }
     }
     fn table_children(&mut self, id: Id, style: &Style, link: Option<(Id, &str)>, flow: &mut Flow) {
+        use crate::table::{reserve_height, span_rows, Placement, MAX_COLUMNS};
         let mut rows = vec![];
-        let mut caption = vec![];
+        let mut captions = vec![];
         for &ch in &self.d.nodes[id].children {
+            if !flow.metrics.step() {
+                return;
+            }
             let tag = self.d.nodes[ch].tag();
             if tag == "caption" {
-                caption.push(ch)
+                captions.push(ch);
             } else if tag == "tr" {
-                rows.push((ch, style.clone()));
+                let row = self.sheet.style(self.d, ch, style);
+                if row.display != Display::None {
+                    rows.push((id, ch, row));
+                }
             } else if matches!(tag, "thead" | "tbody" | "tfoot") {
                 let group = self.sheet.style(self.d, ch, style);
                 if group.display == Display::None {
                     continue;
                 }
-                rows.extend(
-                    self.d.nodes[ch]
-                        .children
-                        .iter()
-                        .copied()
-                        .filter(|&r| self.d.nodes[r].tag() == "tr")
-                        .map(|r| (r, group.clone())),
-                );
+                for &r in &self.d.nodes[ch].children {
+                    if !flow.metrics.step() {
+                        return;
+                    }
+                    if self.d.nodes[r].tag() == "tr" {
+                        let row = self.sheet.style(self.d, r, &group);
+                        if row.display != Display::None {
+                            rows.push((ch, r, row));
+                        }
+                    }
+                }
             }
         }
-        for c in caption {
+        for c in captions {
             self.node(c, style, link, flow);
         }
         if rows.is_empty() {
@@ -1373,81 +1386,111 @@ impl Builder<'_> {
             }
             return;
         }
-        let mut cells = vec![];
-        let mut count = 1;
-        for (r, ps) in rows {
-            let row = self.sheet.style(self.d, r, &ps);
-            if row.display == Display::None {
-                continue;
+
+        // First pass only assigns slots. Row spans end at the visible row
+        // group boundary and can never reserve more than the grid ceiling.
+        let mut placement = Placement::default();
+        let mut previous = None;
+        let mut group_end = 0;
+        let mut laid_rows = Vec::with_capacity(rows.len());
+        for (i, (group, r, row)) in rows.iter().enumerate() {
+            if !flow.metrics.step() {
+                return;
             }
-            let mut items = vec![];
-            let mut span_sum = 0;
-            for &c in &self.d.nodes[r].children {
+            let new_group = previous != Some(*group);
+            if new_group {
+                previous = Some(*group);
+                group_end = i + rows[i..].iter().take_while(|(g, ..)| g == group).count();
+            }
+            placement.start_row(new_group);
+            let mut cells = vec![];
+            for &c in &self.d.nodes[*r].children {
+                if !flow.metrics.step() {
+                    return;
+                }
                 let n = &self.d.nodes[c];
                 if !matches!(n.tag(), "td" | "th")
-                    || self.sheet.style(self.d, c, &row).display == Display::None
+                    || self.sheet.style(self.d, c, row).display == Display::None
                 {
                     continue;
                 }
-                let span = n
+                let columns = n
                     .attr("colspan")
-                    .and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|v| v.trim().parse::<usize>().ok())
                     .unwrap_or(1)
-                    .clamp(1, 64);
-                items.push((c, span));
-                span_sum += span;
-                if span_sum >= 64 {
+                    .clamp(1, MAX_COLUMNS);
+                let height = span_rows(n.attr("rowspan"), group_end - i);
+                if let Some((x, width)) = placement.place(i, columns, height) {
+                    cells.push((c, x, width, height));
+                } else if columns == 1 {
                     break;
                 }
             }
-            count = count.max(span_sum);
-            if !items.is_empty() {
-                cells.push((row, items));
-            }
+            laid_rows.push(cells);
         }
         let tracks = Tracks::new(
-            count,
+            placement.columns,
             flow.width,
             style.border_spacing.resolve(flow.width, style.font),
         );
-        for (i, (style, items)) in cells.into_iter().enumerate() {
+
+        // Backgrounds live behind the entire grid. An opaque later row must
+        // not cover text already laid through several rows by a spanning cell.
+        let marks: Vec<_> = rows
+            .iter()
+            .map(|(_, _, row)| {
+                row.bg.map(|ink| {
+                    let at = self.sc.ops.len();
+                    let rect = Rect {
+                        x: flow.left,
+                        y: 0,
+                        w: flow.width,
+                        h: 0,
+                    };
+                    self.sc.ops.push(if row.bg_alpha == 255 {
+                        Op::Rect(rect, ink)
+                    } else {
+                        Op::Translucent(rect, ink, row.bg_alpha)
+                    });
+                    at
+                })
+            })
+            .collect();
+
+        let mut minimum = vec![0; rows.len()];
+        let rtl = style.dir == Direction::Rtl;
+        for (i, ((_, _, row), items)) in rows.into_iter().zip(laid_rows).enumerate() {
+            if !flow.metrics.step() {
+                return;
+            }
             if i > 0 {
                 flow.y += tracks.gap();
             }
             let top = flow.y;
-            let mut bottom = top;
-            let mut position = 0;
-            let background = style.bg.map(|ink| {
-                let offset = self.sc.ops.len();
-                let rect = Rect {
-                    x: flow.left,
-                    y: top,
-                    w: flow.width,
-                    h: 0,
+            for (id, position, span, row_span) in items {
+                if !flow.metrics.spend(row_span as u32) {
+                    return;
+                }
+                let Some((offset, width)) = tracks.cell(position, span) else {
+                    continue;
                 };
-                self.sc.ops.push(if style.bg_alpha == 255 {
-                    Op::Rect(rect, ink)
+                let x = if rtl {
+                    flow.width - offset - width
                 } else {
-                    Op::Translucent(rect, ink, style.bg_alpha)
-                });
-
-                offset
-            });
-            for (id, span) in items {
-                let Some((x, width)) = tracks.cell(position, span) else {
-                    break;
+                    offset
                 };
                 let mut area = Flow::new(flow.metrics, flow.left + x, top, width, id);
-                area.align = style.align;
-                area.dir = style.dir;
-                self.node_forced(id, &style, link, &mut area, Some(width));
+                area.align = row.align;
+                area.dir = row.dir;
+                self.node_forced(id, &row, link, &mut area, Some(width));
                 area.flush(&mut self.sc);
-                bottom = bottom.max(area.y);
-                position += span;
+                reserve_height(&mut minimum[i..i + row_span], area.y - top, tracks.gap());
             }
-            if let Some(ix) = background {
+            let bottom = top + minimum[i];
+            if let Some(ix) = marks[i] {
                 if let Op::Rect(rect, _) | Op::Translucent(rect, _, _) = &mut self.sc.ops[ix] {
-                    rect.h = bottom - top
+                    rect.y = top;
+                    rect.h = bottom - top;
                 }
             }
             flow.y = bottom;
