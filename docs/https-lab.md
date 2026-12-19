@@ -89,7 +89,9 @@ chain and server-name checks still apply.
 - Remote content remains in bounded session memory, and only the active
   container can reuse its cached articles. Back/Forward can reuse up to
   eight cached articles across the lab session without parsing their HTML
-  again. The cache's estimated total charge is also limited (HTML, node
+  again. Large retained articles use the cancelable background preparation
+  lane on Back/Forward without a new network request. Small or same-document
+  history stays immediate. The cache's estimated total charge is also limited (HTML, node
   metadata, resources and reusable CSS programs); it is not an RSS claim.
   Back or Forward to an evicted entry reloads its approved address without
   inserting another entry; the previously saved offset is restored if the
@@ -121,8 +123,9 @@ python3 preview/desktop/tests/https_benchmark.py PATH_TO_KATAKAGE_DESKTOP EMPTY_
 This profiles fresh processes on the same host, not a cold-rebooted operating
 system, and uses the exact offscreen UI at 900 by 620 pixels. It reports
 process-start-to-render, address Return to the first real article frame,
-Reload, cached Back, time to paint a new tab during a held response, and time
-to draw a replacement article after cancelling that response. The fixture
+Reload, cached Back (navigation callback time and time to the next visible
+frame), time to paint a new tab during a held response, and time to draw a
+replacement article after cancelling that response. The fixture
 holds one TLS response for 1.25 seconds and can tell whether the new request
 started before the hold finished. Timings are local loopback with fresh
 sessions and bounded resources; they are not public-web or Wikipedia timings.

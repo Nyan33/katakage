@@ -214,6 +214,7 @@ pub(super) struct Transport {
     origin: Origin,
     client: Client,
 }
+#[derive(Clone)]
 pub(super) struct Article {
     pub(super) url: Url,
     pub(super) link_base: Url,

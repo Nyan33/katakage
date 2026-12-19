@@ -1218,7 +1218,7 @@ impl Flow {
                     "Back replayed a page with no-cache CSS without a validated response",
                 )?;
             }
-            _ => {
+            54 => {
                 page(
                     u,
                     app,
@@ -1242,6 +1242,57 @@ impl Flow {
                     "A transient web place leaked into the normal profile",
                 )?;
                 println!("PASS a real HTML no-store directive and real no-cache CSS are displayed only in the active document; Back requests a new verified response.");
+                enter(u, &format!("{}/cached-atlas", self.origin))?;
+            }
+            55 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-atlas", self.origin),
+                    "Large cached field atlas",
+                )?;
+                key(u, Key::End.into());
+                self.history_scroll = app.borrow().browser.active().scroll;
+                expect(
+                    self.history_scroll > 30,
+                    "Large article did not establish scroll state",
+                )?;
+                enter(u, &format!("{}/cached-landmark", self.origin))?;
+            }
+            56 => {
+                let current = format!("{}/cached-landmark", self.origin);
+                page(u, app, &current, "Ordinary public landmark")?;
+                native_back(u, false);
+                expect(
+                    app.borrow().https_pending() && u.get_https_loading(),
+                    "A large retained Back did not queue its expensive document preparation",
+                )?;
+                page(u, app, &current, "Ordinary public landmark")?;
+                click(u, 150., u.get_address_top() + 19.);
+                expect(
+                    !app.borrow().https_pending(),
+                    "Real Stop did not supersede retained Back work",
+                )?;
+                page(u, app, &current, "Ordinary public landmark")?;
+                native_back(u, false);
+                expect(
+                    app.borrow().https_pending(),
+                    "Restarting Back after Stop found no original history step",
+                )?;
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-atlas", self.origin),
+                    "Large cached field atlas",
+                )?;
+                expect(
+                    app.borrow().browser.active().scroll == self.history_scroll
+                        && u.get_forward_enabled(),
+                    "Background cached Back lost the exact offset or next history item",
+                )?;
+                println!("PASS large cached history is prepared off the UI thread, canceled with the ordinary Stop button, and restored without an HTTP re-fetch.");
                 return Ok(true);
             }
         }

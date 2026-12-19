@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/evicted-tab", "/no-store", "/cached-landmark", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -223,6 +223,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/html", b"<h1>Private field note</h1><a href='#details'>Look at the reading details</a><h2 id=details>Observed detail</h2><a href='/cached-landmark'>Next ordinary landmark</a>", directives=("max-age=120", "No-StOrE"))
             case "/cached-landmark":
                 self.send(200, "text/html", b"<h1>Ordinary public landmark</h1>", directives=("max-age=120",))
+            case "/cached-atlas":
+                article = "<title>Field Atlas</title><h1>Large cached field atlas</h1>"
+                for i in range(680):
+                    article += f"<p>Survey station {i} has its own longitude, latitude, field index, and detailed observational note.</p>"
+                self.send(200, "text/html", article.encode())
             case "/revalidate-style":
                 self.send(200, "text/html", b"<link rel=stylesheet href='/assets/may-change.css'><h1>Volatile style on a field note</h1><a href='/cached-landmark'>Next ordinary landmark</a>", directives=("max-age=120",))
             case "/assets/may-change.css":
@@ -344,7 +349,7 @@ def main():
             raise RuntimeError(f"History did not refetch only the two evicted entries and retry the failed response: {archive_counts}")
         if sum(e["path"] == "/evicted-tab" for e in rows) != 2:
             raise RuntimeError("Selecting the evicted tab did not request its own old page exactly once")
-        for route, total in (("/no-store", 2), ("/revalidate-style", 2), ("/assets/may-change.css", 2), ("/cached-landmark", 2)):
+        for route, total in (("/no-store", 2), ("/revalidate-style", 2), ("/assets/may-change.css", 2), ("/cached-landmark", 3), ("/cached-atlas", 1)):
             if sum(e["path"] == route for e in rows) != total:
                 raise RuntimeError(f"Incorrect transient and warm history reuse for {route}")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
@@ -395,6 +400,7 @@ def main():
             "history_error_retry_preserves_original_forward_timeline": True,
             "restored_tab_clears_previous_frame_and_semantics": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
+            "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")
     print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")

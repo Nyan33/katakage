@@ -22,6 +22,7 @@ pub enum ImageMedia {
 /// Immutable, bounded DOM parsed from one received response. A revisited lab
 /// page can reuse this tree without storing a second raw HTML copy or sharing
 /// per-view focus, disclosure or form choice state.
+#[derive(Clone)]
 pub struct WebMarkup {
     pub(crate) document: Arc<Document>,
     bytes: usize,

@@ -1176,7 +1176,7 @@ impl App {
                 }
                 let direction = if act == "back" { -1 } else { 1 };
                 #[cfg(feature = "https-lab")]
-                if self.restore_uncached_https_history(direction) {
+                if self.restore_https_history(direction) {
                     return Ok(());
                 }
                 let v = self.browser.travel(direction)?;

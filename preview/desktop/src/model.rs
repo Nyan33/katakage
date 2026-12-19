@@ -673,11 +673,11 @@ impl Browser {
     }
 
     #[cfg(feature = "https-lab")]
-    pub(super) fn uncached_web_history(&self, delta: i32) -> Option<WebHistory> {
+    pub(super) fn web_history(&self, delta: i32) -> Option<WebHistory> {
         let t = self.active();
         let to = t.travel_index(delta);
         let address = t.trail[to].web_address()?;
-        if to == t.cursor || self.has_web_document(address) {
+        if to == t.cursor {
             return None;
         }
         Some(WebHistory {
@@ -686,6 +686,31 @@ impl Browser {
             address: address.to_owned(),
             scroll: t.offsets.get(to).copied().flatten(),
         })
+    }
+
+    // Even an in-memory page may need expensive CSS and text layout.
+    // These are estimates for choosing an execution lane, not resource caps.
+    #[cfg(feature = "https-lab")]
+    pub(super) fn retained_article_for_background(
+        &self,
+        target: &url::Url,
+    ) -> Option<super::lab_transport::Article> {
+        let address = target.as_str();
+        let same_document = self
+            .active()
+            .place()
+            .web_address()
+            .is_some_and(|p| web_document_key(p) == web_document_key(address));
+        let cached = self.web_article(address)?;
+        if cached.no_store
+            || same_document
+            || (cached.markup.source_bytes() < 32 * 1024 && cached.cache_charge() < 256 * 1024)
+        {
+            return None;
+        }
+        let mut article = cached.clone();
+        article.url = target.clone();
+        Some(article)
     }
 
     #[cfg(feature = "https-lab")]

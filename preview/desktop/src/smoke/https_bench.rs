@@ -155,6 +155,8 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
         Key::Alt,
         slint::SharedString::from(Key::LeftArrow).as_str(),
     );
+    let cached_back_input_ms = ms(began);
+    let cached_back_prepared_in_background = a.borrow().https_pending();
     tick_until(Duration::from_secs(4), || arrived(&ui, &a, &first, heading))?;
     render(&off, &ui, &a, &mut px, true)?;
     let cached_back_paint_ms = ms(began);
@@ -202,6 +204,8 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
         "initial_article_css_image_paint_ms":first_paint_ms,
         "reload_article_css_image_paint_ms":reload_paint_ms,
         "cached_back_css_image_paint_ms":cached_back_paint_ms,
+        "cached_back_navigation_callback_ms":cached_back_input_ms,
+        "cached_back_layout_queued":cached_back_prepared_in_background,
         "new_tab_paint_during_request_ms":new_tab_paint_during_request_ms,
         "next_article_paint_after_confirmed_in_flight_cancel_ms":next_network_paint_after_cancel_ms,
         "physical_viewport":[size.width,size.height],

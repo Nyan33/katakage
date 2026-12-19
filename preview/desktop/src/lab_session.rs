@@ -25,6 +25,7 @@ use url::Url;
 type LoadResult = Result<Arrival, Failure>;
 enum Load {
     Network(Url),
+    Retained(Article),
     Reflow(Article, katakage::view::View),
 }
 struct Job {
@@ -90,6 +91,7 @@ impl Worker {
                         Load::Network(target) => transport
                             .load(target, partition, &canceled)
                             .map(|a| (a, None)),
+                        Load::Retained(article) => Ok((article, None)),
                         Load::Reflow(a, view) => Ok((a, Some(view))),
                     };
                     let result = ready.and_then(|(article, view)| {
@@ -337,8 +339,22 @@ impl App {
         let history = self.browser.uncached_active_web();
         self.restore_https_entry(history)
     }
-    pub(super) fn restore_uncached_https_history(&mut self, delta: i32) -> bool {
-        let history = self.browser.uncached_web_history(delta);
+    pub(super) fn restore_https_history(&mut self, delta: i32) -> bool {
+        let history = self.browser.web_history(delta);
+        if let (Some(step), Some(worker)) = (&history, &self.lab.worker) {
+            if self.browser.has_web_document(&step.address) {
+                let Ok(target) = worker.origin.typed(&step.address) else {
+                    return false;
+                };
+                let Some(retained) = self.browser.retained_article_for_background(&target) else {
+                    return false; // Small or same-document history stays immediate.
+                };
+                self.cancel_https();
+                self.clear_https_error();
+                self.enqueue_https(target, Load::Retained(retained), false, history);
+                return true;
+            }
+        }
         self.restore_https_entry(history)
     }
     fn restore_https_entry(&mut self, plan: Option<model::WebHistory>) -> bool {
