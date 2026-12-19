@@ -46,3 +46,5 @@ mod palette_vars;
 mod text_word;
 
 mod responsive_image;
+
+pub mod tictactoe;
