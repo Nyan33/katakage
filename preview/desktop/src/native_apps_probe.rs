@@ -18,6 +18,7 @@ pub fn run(out: &Path) -> Result<(), String> {
     let owner = parent.as_weak();
     let began = Instant::now();
     let step = Cell::new(0);
+    let last_reported = Cell::new(u8::MAX);
     let result = Rc::new(RefCell::new(None::<Result<(), String>>));
     let finished = result.clone();
     let captures = RefCell::new(Vec::new());
@@ -29,6 +30,11 @@ pub fn run(out: &Path) -> Result<(), String> {
             if began.elapsed()>Duration::from_secs(30){return Err(format!("Native app window did not finish stage {}",step.get()));}
             if !u.window().is_visible(){return Err("Browser closed with child".into());}
             let child=|| app.borrow().opened_apps.first().map(|(_,w)|w.clone_strong()).ok_or_else(||"No second Winit window".to_owned());
+            if last_reported.replace(step.get())!=step.get(){
+                let size=u.window().size();let tex=u.get_page_image().size();
+                let child_geometry=app.borrow().opened_apps.first().map(|(_,w)| (w.window().size(),w.get_page_image().size(),w.get_page_surface_ready()));
+                eprintln!("Native local app stage {} parent={:?} texture={:?} ready={} child={:?}",step.get(),size,tex,u.get_page_surface_ready(),child_geometry);
+            }
             match step.get(){
                 0=>u.window().set_size(LogicalSize::new(850.,600.)),
                 1=>{

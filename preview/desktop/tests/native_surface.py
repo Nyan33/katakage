@@ -2,6 +2,7 @@
 """Verify the program's own Winit compositor surface, never the user's desktop."""
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import struct
@@ -22,7 +23,7 @@ def main():
         fresh = Path(cwd) / "frames"
         cmd = "--native-apps-smoke" if args.local_apps else "--native-window-smoke"
         subprocess.run([str(binary), cmd, str(fresh)], cwd=cwd,
-                       check=True, timeout=70)
+                       check=True, timeout=70, env={**os.environ, "RUST_BACKTRACE": "1"})
         receipt_path = fresh / ("native-app-windows.json" if args.local_apps else "native-receipt.json")
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         expected = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}[platform.system()]

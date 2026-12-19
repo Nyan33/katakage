@@ -2194,6 +2194,18 @@ pub fn local_apps(out: &Path) -> Result<(), String> {
         "no independent window",
     )?;
     let child = a.borrow().opened_apps[0].1.clone_strong();
+    // The Winit resize and the engine's next frame are independent. Verify that
+    // the same real component would not display an unfinished bootstrap frame.
+    // This check doesn't draw the stale texture or require a native OS backend.
+    let latest = child.get_page_image();
+    let tiny = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(1, 1);
+    child.set_page_image(slint::Image::from_rgb8(tiny));
+    expect(
+        !child.get_page_surface_ready(),
+        "bootstrap texture exposed as full-window document",
+    )?;
+    child.set_page_image(latest);
+
     child.window().set_size(LogicalSize::new(660., 420.));
     child
         .window()

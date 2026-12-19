@@ -617,6 +617,12 @@ impl App {
     fn paint(&mut self, scroll_only: bool) {
         let Some(v) = self.view.as_ref() else { return };
         let Some(u) = self.ui.upgrade() else { return };
+        // A newly created window can paint before Winit reports its geometry.
+        // Leave the previous frame alone until a real content size is known.
+        let (width, height) = (u.get_viewport_width(), u.get_viewport_height());
+        if !width.is_finite() || !height.is_finite() || width < 8. || height < 8. {
+            return;
+        }
         let geo = self.geometry(&u);
         let (w, h) = (geo.css_w, geo.css_h);
         let scale = u.window().scale_factor() * self.zoom_factor();
