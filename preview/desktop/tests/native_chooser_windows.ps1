@@ -76,7 +76,45 @@ try {
     $label=($name -replace '[&_:\uFF1A]','').Trim().ToLowerInvariant()
     return $label -in @('file name','filename','nom du fichier','dateiname','nombre de archivo',(-join [char[]]@(0x0438,0x043C,0x044F,0x0020,0x0444,0x0430,0x0439,0x043B,0x0430)),(-join [char[]]@(0x30D5,0x30A1,0x30A4,0x30EB,0x540D)))
   }
-  function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope,$open) {
+  # Query only the two exact expected name spellings (the OS may hide .html).
+  # Never enumerate or log arbitrary filenames or use desktop-wide focus/keys.
+  function Select-FixtureListEntry($dialog,[IntPtr]$handle,[string]$filename,$scope){
+    $ae=[Windows.Automation.AutomationElement]
+    if(-not([KatakageOwnedDialog]::IsOwnFixture($handle,$child.Id)) -or $dialog.Current.ProcessId -ne $child.Id){return $false}
+    $name=[IO.Path]::GetFileName($filename)
+    if($name -cne 'Native chooser sample.html'){return $false}
+    $cond=[Windows.Automation.OrCondition]::new(
+      [Windows.Automation.PropertyCondition]::new($ae::NameProperty,$name),
+      [Windows.Automation.PropertyCondition]::new($ae::NameProperty,[IO.Path]::GetFileNameWithoutExtension($name)))
+    $items=[Collections.Generic.List[object]]::new()
+    $named=0
+    $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
+    foreach($match in $dialog.FindAll($scope,$cond)){
+      if($match.Current.ProcessId -ne $child.Id){continue}
+      $named++
+      $item=$match
+      for($up=0;$up -lt 4 -and $null -ne $item;$up++){
+        if([Windows.Automation.Automation]::Compare($dialog,$item) -or $item.Current.ProcessId -ne $child.Id){break}
+        if($item.Current.ControlType -in @([Windows.Automation.ControlType]::ListItem,[Windows.Automation.ControlType]::DataItem)){
+          $sp=$null
+          if($item.Current.IsEnabled -and -not $item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$sp)){
+            $same=$false;foreach($prior in $items){if([Windows.Automation.Automation]::Compare($prior,$item)){$same=$true;break}}
+            if(-not $same){$items.Add($item)}
+          }
+          break
+        }
+        $item=$walker.GetParent($item)
+      }
+    }
+    [void]$script:chooserCandidates.Add(("fixtureNameHits=$named uniqueSelectableListRows="+$items.Count))
+    if($items.Count -ne 1){return $false}
+    $pattern=$items[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    if(-not $pattern.Current.IsSelected){return $false}
+    [void]$script:chooserCandidates.Add('selected exact fixture from owned file list')
+    return $true
+  }
+  function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope) {
     $ae=[Windows.Automation.AutomationElement]
     $role=$ae::ControlTypeProperty
     $edit=[Windows.Automation.ControlType]::Edit
@@ -86,19 +124,6 @@ try {
       [Windows.Automation.PropertyCondition]::new($role,$combo))
     $edits=[Collections.Generic.List[object]]::new()
     $combos=[Collections.Generic.List[object]]::new()
-    $unlabelled=[Collections.Generic.List[object]]::new()
-    # Accept at most one otherwise unidentified visible *Edit* in the exact
-    # fixture dialog. Never consider a search/address bar, or a foreign child.
-    # UIA proxy roots can report a zero NativeWindowHandle. Establish identity by
-    # the independently checked native HWND AND a fresh UIA element for that HWND.
-    $allowSingle=([KatakageOwnedDialog]::IsOwnFixture($handle,$child.Id)) -and
-      ($dialog.Current.ProcessId -eq $child.Id) -and
-      ([Windows.Automation.Automation]::Compare($dialog,[Windows.Automation.AutomationElement]::FromHandle($handle)))
-    $spatial=[Collections.Generic.List[object]]::new()
-    $focused=[Collections.Generic.List[object]]::new()
-    $db=$dialog.Current.BoundingRectangle;$ob=$open.Current.BoundingRectangle
-    [void]$script:chooserCandidates.Add(("ownedRoot=$allowSingle providerHandleMatches="+([IntPtr]$dialog.Current.NativeWindowHandle -eq $handle)))
-
     foreach($el in $dialog.FindAll($scope,$cond)){
       if($el.Current.ProcessId -ne $child.Id -or -not $el.Current.IsEnabled){continue}
       $isEdit=$el.Current.ControlType -eq $edit
@@ -126,38 +151,11 @@ try {
       # unknown automation IDs or unrelated window data.
       [void]$script:chooserCandidates.Add(("$tag known=$known label=$linked writable=$writable excluded=$negative"))
       if($negative -or -not $writable){continue}
-      if(-not $known -and -not $linked){
-        if($allowSingle -and $isEdit){
-          # Use only relationships inside this exact fixture window. Never inspect
-          # global focus. A disconnected runner may mark all UIA controls offscreen.
-          $eb=$el.Current.BoundingRectangle;$inForm=$false
-          if(-not $db.IsEmpty -and -not $ob.IsEmpty -and -not $eb.IsEmpty -and $db.Height -gt 100 -and $eb.Width -gt 16 -and $eb.Height -gt 3){
-            $cy=$eb.Top+$eb.Height/2;$oy=$ob.Top+$ob.Height/2
-            $inForm=($cy -gt $db.Top+$db.Height*0.55) -and ($cy -le $db.Bottom) -and
-              ($eb.Left -ge $db.Left) -and ($eb.Left -lt $ob.Right) -and ($eb.Right -le $db.Right+2) -and
-              ([Math]::Abs($cy-$oy) -le [Math]::Max(64,3*$ob.Height))
-          }
-          $visible=-not $el.Current.IsOffscreen;$focus=$el.Current.HasKeyboardFocus
-          if($visible){$unlabelled.Add($el)}
-          if($inForm){$spatial.Add($el)}
-          if($focus){$focused.Add($el)}
-          [void]$script:chooserCandidates.Add(("eligible visible=$visible nearOpen=$inForm hasFocus=$focus"))
-        }
-        continue
-      }
+      if(-not $known -and -not $linked){continue}
       if($isEdit){$edits.Add($el)}else{$combos.Add($el)}
     }
     if($edits.Count -eq 1){return $edits[0]}
     if($edits.Count -eq 0 -and $combos.Count -eq 1){return $combos[0]}
-    [void]$script:chooserCandidates.Add(("counts knownEdit="+$edits.Count+" knownCombo="+$combos.Count+" visible="+$unlabelled.Count+" nearOpen="+$spatial.Count+" focused="+$focused.Count))
-    if($allowSingle -and $edits.Count -eq 0 -and $combos.Count -eq 0 -and $spatial.Count -eq 1){
-      [void]$script:chooserCandidates.Add('selected only writable bottom-form edit adjacent to Open')
-      return $spatial[0]
-    }
-    if($allowSingle -and $edits.Count -eq 0 -and $combos.Count -eq 0 -and $unlabelled.Count -eq 1){
-      [void]$script:chooserCandidates.Add('selected only visible writable non-address edit')
-      return $unlabelled[0]
-    }
     return $null
   }
   while([DateTime]::UtcNow -lt $until -and -not $child.HasExited -and -not $clicked) {
@@ -176,7 +174,15 @@ try {
         $ids=[Windows.Automation.AutomationElement]::AutomationIdProperty
         $open=$dlg.FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ids,'1'))
         if($null -eq $open -or $open.Current.ProcessId -ne $child.Id){continue}
-        $text=Find-FilenameEdit $dlg $h $scope $open
+        $sawOpen=$true
+        $press=$null
+        if(-not $open.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$press)){continue}
+        if(Select-FixtureListEntry $dlg $h ([string]$r.filename) $scope){
+          $press.Invoke();$clicked=$true;break
+        }
+        # Fallback only to a positively identified standard filename control;
+        # never infer its identity from position, focus or count of writable Edits.
+        $text=Find-FilenameEdit $dlg $h $scope
         if($null -ne $text){$sawEdit=$true}
         if($null -ne $open -and $open.Current.ProcessId -eq $child.Id){$sawOpen=$true}
         if($null -eq $text -or $null -eq $open -or $open.Current.ProcessId -ne $child.Id){continue}
