@@ -147,3 +147,79 @@ impl RemoteProjection {
         self.css_width
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{layout::Op, view::View};
+
+    fn raster() -> RemoteRaster {
+        RemoteRaster {
+            css_width: 40,
+            css_height: 24,
+            scale: 1.25,
+            offset: 12,
+            page_height: 100,
+            width: 50,
+            height: 30,
+            rgb: [51, 173, 116].repeat(50 * 30),
+        }
+    }
+    fn semantics() -> RemoteSemantics {
+        RemoteSemantics {
+            title: "Owned specimen".into(),
+            text: "Plain text, not markup.".into(),
+            links: vec![ProjectedLink {
+                rect: Rect {
+                    x: 4,
+                    y: 3,
+                    w: 12,
+                    h: 6,
+                },
+                label: "Second owned article".into(),
+                destination: "https://localhost:8271/next".into(),
+            }],
+            headings: vec![ProjectedHeading {
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 36,
+                    h: 2,
+                },
+                level: 1,
+                label: "Owned specimen".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn inert_projection_paints_raw_pixels_and_only_matching_hit_rectangles() {
+        let p = Arc::new(RemoteProjection::from_raster(raster(), semantics()).unwrap());
+        let v = View::remote_projection(p);
+        assert!(v.local_root().is_none());
+        assert_eq!(v.page.title, "Owned specimen");
+        let s = v.layout_viewport_at_scale(40, 24, 1.25);
+        assert_eq!(s.height, 100);
+        assert_eq!(s.hit(5, 15), Some("https://localhost:8271/next"));
+        assert!(s.hit(5, 3).is_none());
+        assert_eq!(s.outline()[0].bounds.y, 12);
+        assert!(matches!(s.ops(), [Op::Image(..)]));
+        assert_eq!(
+            Surface::render_at_scale(&s, 24, 12, 1.25).bytes,
+            raster().rgb
+        );
+        let stale = v.layout_viewport_at_scale(36, 24, 1.25);
+        assert!(stale.ops().is_empty());
+        assert!(stale.keyboard_links().is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_geometry_instead_of_laying_it_out() {
+        let mut r = raster();
+        r.rgb.pop();
+        assert!(RemoteProjection::from_raster(r, semantics()).is_none());
+        let mut s = semantics();
+        s.links[0].rect.w = 43;
+        assert!(RemoteProjection::from_raster(raster(), s).is_none());
+    }
+}

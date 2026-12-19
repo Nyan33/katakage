@@ -258,8 +258,20 @@ impl Drop for Pending {
         self.canceled.store(true, Ordering::Release);
     }
 }
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+struct ProjectionRefresh {
+    target: Target,
+    tab: model::Id,
+    scroll: i32,
+}
+
 #[derive(Default)]
 pub(super) struct Lab {
+    #[cfg(target_os = "linux")]
+    projection_refresh: Option<ProjectionRefresh>,
+    #[cfg(target_os = "linux")]
+    stopped_projection: Option<ProjectionRefresh>,
     pending: Option<Pending>, // A new address invalidates any queued/in-flight result.
     error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
     error_history: Option<model::WebHistory>,
@@ -357,6 +369,93 @@ fn manual_lane(port: u16, ca: &Path, lane: Lane) -> Result<(), String> {
 
 impl App {
     #[cfg(target_os = "linux")]
+    pub(super) fn refreshing_isolated_projection(&self) -> bool {
+        self.lab.projection_refresh.is_some() || self.lab.stopped_projection.is_some()
+    }
+
+    /// The desktop may re-composite existing pixels, but never reflows even
+    /// cached remote markup. A wheel, zoom or resize asks the no-network
+    /// renderer for exactly the newest viewport, using its opaque saved packet.
+    #[cfg(target_os = "linux")]
+    pub(super) fn refresh_isolated_projection(&mut self, u: &ShellWindow) -> bool {
+        let Some(p) = self.view.as_ref().and_then(|v| v.projected()) else {
+            return false;
+        };
+        let tab = self.browser.active();
+        if self.view_owner != tab.id || self.lab.error_page.is_some() {
+            return false;
+        }
+        let Some(target) = Target::screen(self, u) else {
+            return true;
+        };
+        let request = ProjectionRefresh {
+            target,
+            tab: tab.id,
+            scroll: tab.scroll,
+        };
+        if p.fits(target.w, target.h, target.scale, tab.scroll) {
+            self.lab.stopped_projection = None;
+            if self.lab.projection_refresh.is_some() {
+                self.cancel_https();
+                u.set_https_loading(false);
+            }
+            return false;
+        }
+        if self.lab.stopped_projection == Some(request) {
+            return true;
+        }
+        if self.lab.pending.is_some()
+            && self.lab.projection_refresh.is_none_or(|old| old == request)
+        {
+            return true;
+        }
+        let Some(address) = tab.place().web_address() else {
+            return false;
+        };
+        let Some(article) = self.browser.cached_isolated(address) else {
+            return false;
+        };
+        let original = article.url.clone();
+        self.cancel_https();
+        self.lab.stopped_projection = None;
+        self.lab.projection_refresh = Some(request);
+        // An older frame may remain visible during a brief resize, but it
+        // must never keep active link targets at the wrong geometry or scroll.
+        self.page_focus = Default::default();
+        self.semantic_viewport = None;
+        self.semantic_generation = self.semantic_generation.wrapping_add(1);
+        u.set_page_semantics(crate::rows(vec![]));
+        self.enqueue_https(original, Load::Retained(article), true, None);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn present_isolated_refresh(
+        &mut self,
+        view: katakage::view::View,
+        layout: Option<Layout>,
+    ) -> bool {
+        let Some(next) = layout else { return false };
+        self.view = Some(view);
+        self.scene = Some(next.scene);
+        self.clean_frame = next.surface;
+        self.size = (next.target.w, next.target.h);
+        self.paint_scale = next.target.scale;
+        self.page_focus = Default::default();
+        self.semantic_viewport = None;
+        self.semantic_generation = self.semantic_generation.wrapping_add(1);
+        self.find.layout_changed(self.scene.as_ref());
+        self.notice.clear();
+        self.sync_views(false);
+        self.paint(true);
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn clear_stopped_projection(&mut self) {
+        self.lab.stopped_projection = None;
+    }
+    #[cfg(target_os = "linux")]
     pub(super) fn isolated_projection_abi(&self) -> Option<u32> {
         if self.lab.worker.as_ref()?.lane != Lane::Isolated {
             return None;
@@ -366,6 +465,10 @@ impl App {
         article.isolated_parts().map(|(_, _, abi)| abi)
     }
     pub(super) fn cancel_https(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.lab.projection_refresh = None;
+        }
         self.lab.pending = None;
         self.lab.poll.stop();
     }
@@ -422,6 +525,10 @@ impl App {
             return false;
         };
         let keep_draft = p.draft_edited;
+        #[cfg(target_os = "linux")]
+        if let Some(request) = self.lab.projection_refresh {
+            self.lab.stopped_projection = Some(request);
+        }
         self.cancel_https();
         self.notice.clear();
         self.sync_views(!keep_draft);
@@ -619,6 +726,8 @@ impl App {
         history: Option<model::WebHistory>,
     ) {
         self.cancel_https();
+        #[cfg(target_os = "linux")]
+        self.clear_stopped_projection();
         self.clear_https_error();
         let target = match target {
             Ok(v) => v,
@@ -685,7 +794,15 @@ impl App {
                 }
             },
         );
-        self.notice = "Loading test article".into();
+        #[cfg(target_os = "linux")]
+        let status = if self.lab.projection_refresh.is_some() {
+            "Rendering test page"
+        } else {
+            "Loading test article"
+        };
+        #[cfg(not(target_os = "linux"))]
+        let status = "Loading test article";
+        self.notice = status.into();
         self.sync_views(!draft_edited);
     }
     pub(super) fn poll_https(&mut self) {
@@ -712,6 +829,8 @@ impl App {
                 ),
             },
         };
+        #[cfg(target_os = "linux")]
+        let refresh = self.lab.projection_refresh;
         self.cancel_https();
         match result {
             Ok(Arrival {
@@ -725,6 +844,11 @@ impl App {
                         // This consumes the old layout, not the verified document.
                         // No extra network and no fallback layout on the UI thread.
                         self.lab.geometry_retries = self.lab.geometry_retries.saturating_add(1);
+                        #[cfg(target_os = "linux")]
+                        if let (Some(mut want), Some(now)) = (refresh, actual) {
+                            want.target = now;
+                            self.lab.projection_refresh = Some(want);
+                        }
                         self.enqueue_https(
                             original,
                             Load::Reflow(article, view),
@@ -744,6 +868,19 @@ impl App {
                     if let Some(offset) = projected_scroll {
                         self.browser.active_mut().set_scroll(offset);
                     }
+                }
+                #[cfg(target_os = "linux")]
+                if refresh.is_some() {
+                    match prepared {
+                        Ok(view) => {
+                            self.present_isolated_refresh(view, layout);
+                        }
+                        Err(e) => {
+                            self.notice = e;
+                            self.sync_views(false);
+                        }
+                    }
+                    return;
                 }
                 self.commit_https_view(prepared.map(Some), skipped, layout, draft_edited);
             }

@@ -433,6 +433,8 @@ impl App {
         #[cfg(feature = "https-lab")]
         {
             self.cancel_https();
+            #[cfg(target_os = "linux")]
+            self.clear_stopped_projection();
             self.clear_https_error();
             self.browser.prune_active_only_web();
         }
@@ -733,8 +735,12 @@ impl App {
         }
     }
     fn paint(&mut self, scroll_only: bool) {
-        let Some(v) = self.view.as_ref() else { return };
         let Some(u) = self.ui.upgrade() else { return };
+        #[cfg(all(feature = "https-lab", target_os = "linux"))]
+        if self.refresh_isolated_projection(&u) {
+            return;
+        }
+        let Some(v) = self.view.as_ref() else { return };
         // A newly created window can paint before Winit reports its geometry.
         // Leave the previous frame alone until a real content size is known.
         let (width, height) = (u.get_viewport_width(), u.get_viewport_height());
@@ -835,6 +841,10 @@ impl App {
         }
     }
     fn focus_step(&mut self, back: bool) -> bool {
+        #[cfg(all(feature = "https-lab", target_os = "linux"))]
+        if self.refreshing_isolated_projection() {
+            return false;
+        }
         let Some(scene) = self.scene.as_ref() else {
             return false;
         };
@@ -850,6 +860,10 @@ impl App {
         captured
     }
     fn activate_target(&mut self, target: ActionTarget) -> bool {
+        #[cfg(all(feature = "https-lab", target_os = "linux"))]
+        if self.refreshing_isolated_projection() {
+            return false;
+        }
         match target {
             ActionTarget::Link(href) => {
                 self.nav(&href, true);
@@ -1477,11 +1491,19 @@ fn wire_with_picker(
         if (x - sx).abs().max((y - sy).abs()) >= 4 || hit.as_deref() != Some(&old) {
             return;
         }
+        #[cfg(all(feature = "https-lab", target_os = "linux"))]
+        if b.refreshing_isolated_projection() {
+            return;
+        }
         b.background_link(&old);
     });
     let s = a.clone();
     u.on_page_pointer(move |phase, x, y| {
         let mut b = s.borrow_mut();
+        #[cfg(all(feature = "https-lab", target_os = "linux"))]
+        if b.refreshing_isolated_projection() {
+            return;
+        }
         let (x, y) = b.document_point(x, y);
         let scroll = b.browser.active().scroll;
         let App {
@@ -1872,8 +1894,12 @@ fn run() -> Result<(), String> {
         return smoke::run(&seed, &dir);
     }
     #[cfg(all(feature = "https-lab", target_os = "linux"))]
-    if let Some(mode @ ("--https-isolated-lab-smoke" | "--https-isolated-lab-native-smoke")) =
-        first.as_deref().and_then(|s| s.to_str())
+    if let Some(
+        mode @ ("--https-isolated-lab-smoke"
+        | "--https-isolated-lab-native-smoke"
+        | "--https-isolated-lab-certificate-smoke"
+        | "--https-isolated-lab-native-certificate-smoke"),
+    ) = first.as_deref().and_then(|s| s.to_str())
     {
         let port = args
             .next()
@@ -1891,8 +1917,16 @@ fn run() -> Result<(), String> {
             port,
             &ca,
             &out,
-            mode == "--https-isolated-lab-native-smoke",
-            smoke::https_lab::Scenario::Isolated,
+            matches!(
+                mode,
+                "--https-isolated-lab-native-smoke"
+                    | "--https-isolated-lab-native-certificate-smoke"
+            ),
+            if mode.contains("-certificate-") {
+                smoke::https_lab::Scenario::IsolatedCertificate
+            } else {
+                smoke::https_lab::Scenario::Isolated
+            },
         );
     }
     #[cfg(all(feature = "https-lab", target_os = "linux"))]

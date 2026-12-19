@@ -211,6 +211,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/html; charset=utf-8", (ARTICLE.format(foreign=foreign) + self.server.extra_article).encode())
             case "/articles/second.html":
                 self.send(200, "text/html", SECOND.encode())
+            case "/isolation-assets":
+                self.send(200, "text/html", b"<title>Restricted assets</title><link rel=stylesheet href=/isolation-style><h1>Restricted assets do not enter this page</h1><img src=/isolation-image><a href=file:///katakage-owned-absent.png>Unavailable local action</a>")
+            case "/isolation-style":
+                self.send(302, "text/plain", b"", foreign + "/isolated-foreign.css")
+            case "/isolation-image":
+                self.send(302, "text/plain", b"", "file:///katakage-owned-absent.png")
             case "/assets/article.css":
                 self.send(200, "text/css", CSS + self.server.extra_css)
             case "/assets/map.png":
@@ -368,8 +374,29 @@ def main():
             actual = sorted(e["path"] for e in fixture.events)
             wanted = sorted(["/start", "/articles/katakage.html", "/articles/second.html",
                              "/assets/article.css", "/assets/article.css", "/assets/map.png"])
-            if actual != wanted or foreign.connections or foreign.events:
+            if opts.isolated_browser:
+                wanted = sorted(wanted + ["/history/0", "/responsive", "/assets/responsive.css",
+                                         "/isolation-assets", "/isolation-style", "/isolation-image", "/cross", "/downgrade"])
+            if actual != wanted or foreign.connections or foreign.events or fixture.handshake_errors:
                 raise RuntimeError(f"Unexpected requests in the isolated renderer verification: {actual}")
+            if opts.isolated_browser:
+                for peer, ca, suffix, detail in (
+                    (fixture, "untrusted.pem", "unknown-ca", "authority is not trusted"),
+                    (wrong_host, "trusted.pem", "wrong-hostname", "does not match the requested hostname"),
+                ):
+                    http_before = len(peer.events)
+                    failures_before = peer.handshake_errors
+                    connections_before = peer.connections
+                    output = out / ("isolated-" + suffix)
+                    mode = "--https-isolated-lab-native-certificate-smoke" if opts.native else "--https-isolated-lab-certificate-smoke"
+                    subprocess.run([str(binary), mode, str(peer.server_port), str(work / ca), str(output)],
+                                   cwd=work, timeout=40, check=True)
+                    receipt = json.loads((output / "browser-error.json").read_text(encoding="utf-8"))
+                    if detail not in receipt["details"] or "No HTTP request" not in receipt["details"]:
+                        raise RuntimeError(f"Wrong isolated TLS rejection shown for {suffix}")
+                    if len(peer.events) != http_before or peer.handshake_errors != failures_before + 1 or peer.connections != connections_before + 1:
+                        raise RuntimeError("The fixed endpoint verifier did not stop before HTTP or allowed a retry")
+                print("PASS isolated transport blocked both certificate failures without HTTP or retry.")
             return
         if opts.interactive:
             address = fixture.origin + "/start"

@@ -219,6 +219,8 @@ pub(crate) enum Scenario {
     Dns(u16),
     #[cfg(target_os = "linux")]
     Isolated,
+    #[cfg(target_os = "linux")]
+    IsolatedCertificate,
     Large,
     Disabled,
 }
@@ -519,15 +521,129 @@ impl Flow {
                 }
                 4 => {
                     expected(&second, "Inland contour lines")?;
+                    enter(u, &format!("{}/history/0", self.origin))?;
+                }
+                5 => {
+                    expected(&format!("{}/history/0", self.origin), "Archive page 0")?;
+                    frame("03-isolated-scroll-top.png")?;
+                    key(u, Key::End.into());
+                    key(u, Key::Home.into());
+                    expect(!app.borrow().refreshing_isolated_projection(), "returning to the already displayed viewport did not cancel its stale repaint")?;
+                    key(u, Key::End.into());
+                }
+                6 => {
+                    let b = app.borrow();
+                    let p = b
+                        .view
+                        .as_ref()
+                        .and_then(|v| v.projected())
+                        .ok_or("lost the isolated scrolling view")?;
+                    expect(
+                        p.offset() > 200 && p.offset() == b.browser.active().scroll,
+                        "the isolated child did not repaint where the real End key scrolled",
+                    )?;
+                    drop(b);
+                    frame("04-isolated-scroll-bottom.png")?;
+                    let first_frame = fs::read(out.join("03-isolated-scroll-top.png"))
+                        .map_err(|e| e.to_string())?;
+                    let last_frame = fs::read(out.join("04-isolated-scroll-bottom.png"))
+                        .map_err(|e| e.to_string())?;
+                    expect(
+                        first_frame != last_frame,
+                        "scrolling presented the previous viewport",
+                    )?;
+                    u.window().set_size(LogicalSize::new(1140., 620.));
+                    enter(u, &format!("{}/responsive", self.origin))?;
+                }
+                7 => {
+                    expected(
+                        &format!("{}/responsive", self.origin),
+                        "Responsive research notes",
+                    )?;
+                    let p = app.borrow();
+                    expect(
+                        p.view
+                            .as_ref()
+                            .and_then(|v| v.projected())
+                            .is_some_and(|p| p.view_width() > 680),
+                        "the wide isolated viewport did not use its actual CSS width",
+                    )?;
+                    drop(p);
+                    frame("05-isolated-wide.png")?;
+                    u.window().set_size(LogicalSize::new(684., 580.));
+                }
+                8 => {
+                    let b = app.borrow();
+                    let p = b
+                        .view
+                        .as_ref()
+                        .and_then(|v| v.projected())
+                        .ok_or("lost isolated responsive projection")?;
+                    // Native resize can be delivered in the next event-loop turn.
+                    if p.view_width() > 680 || b.refreshing_isolated_projection() {
+                        return Ok(false);
+                    }
+                    drop(b);
+                    expected(
+                        &format!("{}/responsive", self.origin),
+                        "Responsive research notes",
+                    )?;
+                    frame("06-isolated-narrow.png")?;
+                    for (file, color) in [
+                        ("05-isolated-wide.png", [0x23, 0x42, 0x52]),
+                        ("06-isolated-narrow.png", [0x4f, 0x36, 0x46]),
+                    ] {
+                        let p = image::open(out.join(file))
+                            .map_err(|e| e.to_string())?
+                            .to_rgb8();
+                        expect(p.pixels().filter(|v| v.0 == color).count() >= 500,
+                               "the isolated renderer did not repaint the CSS media query for the real new width")?;
+                    }
+                    enter(u, &format!("{}/isolation-assets", self.origin))?;
+                }
+                9 => {
+                    expected(
+                        &format!("{}/isolation-assets", self.origin),
+                        "Restricted assets do not enter this page",
+                    )?;
+                    let b = app.borrow();
+                    expect(b.scene.as_ref().is_some_and(|s| s.keyboard_links().is_empty()),
+                           "a forbidden filesystem or foreign action appeared in the isolated projection")?;
+                    drop(b);
+                    enter(u, &format!("{}/cross", self.origin))?;
+                }
+                10 => {
+                    expected(
+                        &format!("{}/isolation-assets", self.origin),
+                        "Restricted assets do not enter this page",
+                    )?;
+                    expect(
+                        u.get_notice().contains("approved HTTPS test origin"),
+                        "cross-origin redirect was not blocked by the browser",
+                    )?;
+                    enter(u, &format!("{}/downgrade", self.origin))?;
+                }
+                11 => {
+                    expected(
+                        &format!("{}/isolation-assets", self.origin),
+                        "Restricted assets do not enter this page",
+                    )?;
+                    expect(
+                        u.get_notice().contains("approved HTTPS test origin"),
+                        "HTTPS redirect to HTTP was not blocked by the browser",
+                    )?;
                     let proof = serde_json::json!({
                         "typed_real_address": true, "isolated_projection_only": true,
                         "png_observed_in_actual_window": true, "same_origin_link_clicked": true,
                         "back_and_forward_used": true, "no_local_authority": true,
+                        "keyboard_scrolled_and_changed_actual_pixels": true,
+                        "native_resize_reapplied_css_media_query": true,
+                        "unsafe_asset_and_document_redirects_denied": true,
                         "isolated_renderer_landlock_abi": app.borrow().isolated_projection_abi(),
                     });
                     fs::write(out.join("isolated-ui-receipt.json"), proof.to_string())
                         .map_err(|e| e.to_string())?;
-                    println!("PASS the real address field displays confined renderer pixels, follows the approved link and preserves Back/Forward.");
+                    println!("PASS native isolated address, controlled HTTPS link, Back/Forward, responsive rendering and redirect boundaries.");
                     return Ok(true);
                 }
                 _ => return Err("Invalid isolated browser phase.".into()),
@@ -675,6 +791,8 @@ impl Flow {
         }
         if self.scenario != Scenario::Article && self.phase == 1 {
             let cert = self.scenario == Scenario::Certificate;
+            #[cfg(target_os = "linux")]
+            let cert = cert || self.scenario == Scenario::IsolatedCertificate;
             let state = if cert {
                 "CONNECTION NOT TRUSTED"
             } else {
@@ -1793,7 +1911,7 @@ fn configure_scenario(
     scenario: Scenario,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if scenario == Scenario::Isolated {
+    if matches!(scenario, Scenario::Isolated | Scenario::IsolatedCertificate) {
         return crate::lab_session::configure_isolated(app, port, ca);
     }
     #[cfg(not(target_os = "linux"))]
