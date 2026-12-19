@@ -1,6 +1,6 @@
 # Tic-tac-toe in Katakage
 
-Type `katakage://tictactoe` in the address bar and press Enter. It opens an internal browser page, not a website or a downloaded document. You play X; Katakage replies as O. Choose an empty square, or choose **New game** to start over. Other tabs do not share the current board.
+Type `katakage://tictactoe` in the address bar and press Enter. It opens an internal browser page, not a website or a downloaded document. You play X; Katakage replies as O. Choose an empty square, or choose **New game** to start over. Other tabs do not share the current board. Starting a new game changes which equally strong reply it prefers: playing the center again can lead to a different corner, without making the bot weaker.
 
 The opponent evaluates the remaining legal positions, so it blocks forks as well as immediate wins. It prefers a quick win if one is available; perfect play by both sides is a draw. The board and opponent do not use a network, clock, account or external service.
 

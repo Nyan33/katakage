@@ -45,7 +45,9 @@ impl Place {
         }
     }
     pub fn address(&self) -> String {
-        if self == &Self::TicTacToe { return TIC_TAC_TOE.into(); }
+        if self == &Self::TicTacToe {
+            return TIC_TAC_TOE.into();
+        }
         let Some(p) = self.path() else {
             return String::new();
         };
@@ -838,7 +840,9 @@ mod tests {
         assert!(browser.install_local_app("Invalid app", false).is_err());
         let serialized = serde_json::to_string(&browser.snapshot()).unwrap();
         let mut restored = b();
-        restored.restore(serde_json::from_str(&serialized).unwrap()).unwrap();
+        restored
+            .restore(serde_json::from_str(&serialized).unwrap())
+            .unwrap();
         assert_eq!(restored.active().address(), TIC_TAC_TOE);
         assert!(restored.travel(-1).unwrap().is_none());
         assert_eq!(restored.active().place(), &Place::New);

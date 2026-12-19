@@ -23,6 +23,7 @@ pub enum Outcome {
 pub struct Game {
     cells: [Option<Mark>; 9],
     reply: Option<usize>,
+    round: u8,
 }
 const LINES: [[usize; 3]; 8] = [
     [0, 1, 2],
@@ -80,13 +81,26 @@ fn value(cells: &mut [Option<Mark>; 9], turn: Mark, mut alpha: i8, beta: i8) -> 
     }
     best
 }
-fn reply(cells: &mut [Option<Mark>; 9]) -> Option<usize> {
+// Eight rotations/reflections of the same stable tie-break. They affect only
+// moves with identical search scores; they do not randomize or weaken play.
+fn rotated_cell(cell: usize, round: u8) -> usize {
+    let (mut row, mut col) = (cell / 3, cell % 3);
+    if round & 4 != 0 {
+        std::mem::swap(&mut row, &mut col);
+    }
+    for _ in 0..round % 4 {
+        (row, col) = (col, 2 - row);
+    }
+    row * 3 + col
+}
+fn reply(cells: &mut [Option<Mark>; 9], round: u8) -> Option<usize> {
     if result(cells) != Outcome::InProgress {
         return None;
     }
     let mut chosen = None;
     let mut best = -30;
-    for cell in ORDER {
+    for base in ORDER {
+        let cell = rotated_cell(base, round);
         if cells[cell].is_none() {
             cells[cell] = Some(Mark::O);
             let score = -value(cells, Mark::X, -30, -best);
@@ -100,6 +114,15 @@ fn reply(cells: &mut [Option<Mark>; 9]) -> Option<usize> {
     chosen
 }
 impl Game {
+    /// Start another round with a different preference among equally strong
+    /// replies. Private to this set of rounds; no profile state or entropy.
+    pub fn restart(&mut self) {
+        let round = (self.round + 1) % 8;
+        *self = Self {
+            round,
+            ..Self::default()
+        };
+    }
     pub fn board(&self) -> [Option<Mark>; 9] {
         self.cells
     }
@@ -119,7 +142,7 @@ impl Game {
             return false;
         }
         self.cells[cell] = Some(Mark::X);
-        self.reply = reply(&mut self.cells);
+        self.reply = reply(&mut self.cells, self.round);
         if let Some(i) = self.reply {
             self.cells[i] = Some(Mark::O);
         }
@@ -188,6 +211,7 @@ mod tests {
                 None,
             ],
             reply: Some(4),
+            ..Game::default()
         };
         let mut fork2 = fork;
         assert!(fork2.play(8));
@@ -203,16 +227,50 @@ mod tests {
             None,
             None,
         ];
-        assert_eq!(reply(&mut t), Some(5));
+        assert_eq!(reply(&mut t, 0), Some(5));
         t[5] = Some(Mark::O);
         let mut finished = Game {
             cells: t,
             reply: Some(5),
+            ..Game::default()
         };
         let before = finished;
         assert!(!finished.play(8));
         assert_eq!(finished, before);
         assert_eq!(finished.winning_line(), Some([3, 4, 5]));
+    }
+    #[test]
+    fn all_eight_tie_breaks_are_isometries_and_replays_vary_without_state_leak() {
+        let mut game = Game::default();
+        let other = Game::default();
+        let mut orders = std::collections::BTreeSet::new();
+        let mut replies = std::collections::BTreeSet::new();
+        for r in 0..8 {
+            let perm = std::array::from_fn::<_, 9, _>(|i| rotated_cell(i, r));
+            let all: std::collections::BTreeSet<_> = perm.iter().copied().collect();
+            assert_eq!(all, (0..9).collect());
+            assert_eq!(perm[4], 4);
+            assert!(orders.insert(perm));
+            for line in LINES {
+                let mut mapped = line.map(|i| perm[i]);
+                mapped.sort();
+                assert!(LINES.iter().any(|l| {
+                    let mut t = *l;
+                    t.sort();
+                    t == mapped
+                }));
+            }
+            assert!(game.play(4));
+            let o = game.last_reply().unwrap();
+            assert!([0, 2, 6, 8].contains(&o));
+            replies.insert(o);
+            game.restart();
+            assert_eq!(game.outcome(), Outcome::InProgress);
+            assert!(game.board().iter().all(Option::is_none));
+            assert_eq!(game.last_reply(), None);
+        }
+        assert_eq!(game, other);
+        assert_eq!(replies.len(), 4);
     }
     #[test]
     fn winning_lines_and_reset_are_independent() {

@@ -1,6 +1,6 @@
 //! A native browser route. Boards are transient UI state keyed by the tab ID.
 use super::*;
-use katakage::tictactoe::{Game, Mark, Outcome};
+use katakage::tictactoe::{Mark, Outcome};
 use slint::Model;
 
 impl App {
@@ -109,7 +109,10 @@ impl App {
         if !self.game_active() || !self.panel.is_empty() {
             return;
         }
-        self.games.insert(self.browser.active().id, Game::default());
+        self.games
+            .entry(self.browser.active().id)
+            .or_default()
+            .restart();
         self.sync_game(u);
         u.invoke_focus_game();
     }

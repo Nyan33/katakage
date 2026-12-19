@@ -57,19 +57,21 @@ fn shipped_bot_chooses_an_optimal_move_on_every_reachable_nonterminal_o_position
                 }
             });
             let before = cells;
-            let chosen = reply(&mut cells).expect("a legal reply exists");
-            assert_eq!(
-                before, cells,
-                "evaluation must leave the real board untouched"
-            );
-            let b = 1u16 << chosen;
-            assert_eq!((x | o) & b, 0);
-            let actual = oracle(x, o | b, true, table);
-            let best = oracle(x, o, false, table);
-            assert_eq!(
-                actual, best,
-                "wrong game-theoretic result at x={x:09b} o={o:09b} pick={chosen}"
-            );
+            for round in 0..8 {
+                let chosen = reply(&mut cells, round).expect("a legal reply exists");
+                assert_eq!(
+                    before, cells,
+                    "evaluation must leave the real board untouched"
+                );
+                let b = 1u16 << chosen;
+                assert_eq!((x | o) & b, 0);
+                let actual = oracle(x, o | b, true, table);
+                let best = oracle(x, o, false, table);
+                assert_eq!(
+                    actual, best,
+                    "wrong game-theoretic result at x={x:09b} o={o:09b} pick={chosen}"
+                );
+            }
             *checked += 1;
         }
         for b in (0..9).map(|i| 1u16 << i).filter(|b| (x | o) & b == 0) {
@@ -84,5 +86,5 @@ fn shipped_bot_chooses_an_optimal_move_on_every_reachable_nonterminal_o_position
     visit(0, 0, true, &mut seen, &mut table, &mut checked);
     assert_eq!(seen.len(), 5478);
     assert_eq!(checked, 2097);
-    println!("Independently confirmed optimal replies on {checked} nonterminal O-to-move boards among {} legal positions",seen.len());
+    println!("Independently confirmed all 8 replay preferences on {checked} nonterminal O-to-move boards among {} legal positions",seen.len());
 }
