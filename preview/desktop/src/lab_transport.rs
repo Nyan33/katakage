@@ -6,7 +6,7 @@ use reqwest::{
     Certificate, Client, Response,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     net::{Ipv4Addr, SocketAddr},
     sync::{
@@ -264,12 +264,59 @@ impl Packet {
         })
     }
 }
-impl Transport {
+/// Browser-assigned scope, shared by workspaces only when they use the same
+/// identity container. This value never becomes an HTTP header or a DNS label.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Partition {
+    pub(super) epoch: u64,
+    pub(super) container: u64,
+}
+pub(super) struct TransportPool {
+    origin: Origin,
+    ca: Certificate,
+    epoch: u64,
+    clients: VecDeque<(u64, Transport)>,
+}
+impl TransportPool {
     pub(super) fn new(origin: Origin, pem: &[u8]) -> Result<Self, Error> {
         if pem.is_empty() || pem.len() > 64 * 1024 {
             return Err(Error::InvalidTrust);
         }
         let ca = Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?;
+        Ok(Self {
+            origin,
+            ca,
+            epoch: 0,
+            clients: VecDeque::new(),
+        })
+    }
+
+    pub(super) fn for_read(&mut self, p: Partition) -> Result<&Transport, Error> {
+        if p.epoch < self.epoch {
+            return Err(Error::Superseded);
+        }
+        if p.epoch > self.epoch {
+            self.clients.clear();
+            self.epoch = p.epoch;
+        }
+        let same = self.clients.iter().position(|(id, _)| *id == p.container);
+        let item = if let Some(i) = same {
+            self.clients
+                .remove(i)
+                .expect("position came from this bounded pool")
+        } else {
+            // Each Client builds its own validated TLS state and connection
+            // pool. Neither an HTTP connection nor its resumption state is
+            // offered to an unrelated in-memory container.
+            (p.container, Transport::new(self.origin, self.ca.clone())?)
+        };
+        self.clients.push_front(item);
+        self.clients.truncate(6);
+        Ok(&self.clients.front().expect("just inserted").1)
+    }
+}
+impl Transport {
+    fn new(origin: Origin, ca: Certificate) -> Result<Self, Error> {
         let client = Client::builder()
             .use_rustls_tls()
             .https_only(true)
@@ -283,6 +330,7 @@ impl Transport {
             .connect_timeout(Duration::from_secs(2))
             .resolve(HOST, origin.socket())
             .pool_max_idle_per_host(1)
+            .pool_idle_timeout(Duration::from_secs(8))
             .build()
             .map_err(|_| Error::InvalidTrust)?;
         Ok(Self { origin, client })

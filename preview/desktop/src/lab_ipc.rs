@@ -1,14 +1,14 @@
 //! Bounded, private pipe format between the lab UI and its transport-only child.
 //! No path, profile, cookie, renderer command, or operating-system handle crosses it.
 use super::lab_transport::{
-    Error, Failure, Origin, Packet, Payload, HTML_LIMIT, IMAGE_LIMIT, MAX_URL, RESOURCE_LIMIT,
-    RETAINED_ASSET_LIMIT, STYLE_LIMIT,
+    Error, Failure, Origin, Packet, Partition, Payload, HTML_LIMIT, IMAGE_LIMIT, MAX_URL,
+    RESOURCE_LIMIT, RETAINED_ASSET_LIMIT, STYLE_LIMIT,
 };
 use katakage::web_document::ImageMedia;
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH1";
+const MAGIC: [u8; 4] = *b"KTH2";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -131,17 +131,19 @@ pub(super) fn parse_ready(frame: &[u8], id: u32) -> io::Result<()> {
 }
 
 pub(super) enum Command {
-    Read(u64, Url),
+    Read(u64, Partition, Url),
     Cancel(u64),
 }
 impl Command {
     pub(super) fn encode(&self) -> Vec<u8> {
         let (mut out, id) = match self {
-            Self::Read(id, _) => (vec![b'L'], id),
+            Self::Read(id, _, _) => (vec![b'L'], id),
             Self::Cancel(id) => (vec![b'C'], id),
         };
         out.extend_from_slice(&id.to_be_bytes());
-        if let Self::Read(_, v) = self {
+        if let Self::Read(_, p, v) = self {
+            out.extend_from_slice(&p.epoch.to_be_bytes());
+            out.extend_from_slice(&p.container.to_be_bytes());
             bytes(&mut out, v.as_str().as_bytes());
         }
         out
@@ -154,7 +156,14 @@ impl Command {
             return Err(invalid());
         }
         let cmd = match tag {
-            b'L' => Self::Read(id, r.url(origin)?),
+            b'L' => Self::Read(
+                id,
+                Partition {
+                    epoch: r.u64()?,
+                    container: r.u64()?,
+                },
+                r.url(origin)?,
+            ),
             b'C' => Self::Cancel(id),
             _ => return Err(invalid()),
         };
@@ -292,7 +301,11 @@ mod tests {
         let seed = hello(o, b"example test CA data");
         let (origin, v) = parse_hello(&seed).unwrap();
         assert_eq!(v, b"example test CA data");
-        let raw = Command::Read(3, loc.clone()).encode();
+        let scope = Partition {
+            epoch: 2,
+            container: 5,
+        };
+        let raw = Command::Read(3, scope, loc.clone()).encode();
         let mut pipe = Vec::new();
         write_frame(&mut pipe, &raw, COMMAND_CAP).unwrap();
         assert!(read_frame(&mut pipe.as_slice(), raw.len() - 1).is_err());
@@ -301,7 +314,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(Command::decode(&message, origin).unwrap(), Command::Read(3, url) if url == loc)
+            matches!(Command::decode(&message, origin).unwrap(), Command::Read(3, p, url) if p == scope && url == loc)
         );
         let out = reply(
             3,

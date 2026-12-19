@@ -48,7 +48,7 @@ CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{colo
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
-            "/assets/responsive.css", "/larger-article"}
+            "/assets/responsive.css", "/larger-article", "/identity-note"}
 
 
 def png():
@@ -131,6 +131,7 @@ class OwnedServer(http.server.ThreadingHTTPServer):
             self.handshake_errors += 1
             conn.close()
             raise
+        tls.fixture_connection_number = self.connections
         return tls, peer
 
     def __enter__(self):
@@ -149,11 +150,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send(self, code, typ, bytes_, location=None):
+    def send(self, code, typ, bytes_, location=None, keep_open=False):
         self.send_response(code)
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(bytes_)))
-        self.send_header("Connection", "close")
+        self.send_header("Connection", "keep-alive" if keep_open else "close")
         if self.path == "/start":
             self.send_header("Set-Cookie", "katakage_fixture=ephemeral; Path=/; Secure")
         if location:
@@ -171,6 +172,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "path": self.path, "time_ns": time.perf_counter_ns(), "has_cookie": "Cookie" in ua, "has_auth": "Authorization" in ua,
             "has_referer": "Referer" in ua, "loopback": self.client_address[0] == "127.0.0.1",
             "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
+            "fixture_connection": self.connection.fixture_connection_number,
         })
         if self.server.mode != "fixture":
             return self.send(200, "text/html", b"<title>Unexpected responder</title><p>Foreign content must not load.</p>")
@@ -194,6 +196,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/html", b"<title>Responsive Notes</title><link rel=stylesheet href='/assets/responsive.css'><h1>Responsive research notes</h1><p>This owned test article changes palette only at a narrower CSS viewport.</p>")
             case "/assets/responsive.css":
                 self.send(200, "text/css", b"html{background:#234252;color:#f0eaef} @media(max-width:680px){html{background:#4f3646}}")
+            case "/identity-note":
+                self.connection.settimeout(8.0)
+                self.send(200, "text/html", b"<title>Container Note</title><h1>Container reading note</h1><p>This test response may share its connection only within the same browser identity.</p>", keep_open=True)
             case "/larger-article":
                 rows = "".join(f"<p>Notebook row {i}: Sunrise over the ridge revealed contours, stream flow, and long alternating paths across the slope.</p>" for i in range(5200))
                 self.send(200, "text/html", ("<!doctype html><title>Field Notebook</title><h1>Field Notebook</h1>" + rows).encode("utf-8"))
@@ -273,6 +278,9 @@ def main():
             subprocess.run([str(binary), "--https-lab-network-smoke", str(closed.getsockname()[1]),
                             str(work / "trusted.pem"), str(out / "connection-refused")],
                            cwd=work, timeout=40, check=True)
+        identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
+        if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
+            raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
         if sum(e["path"] == "/responsive" for e in rows) != 1:
             raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
@@ -292,6 +300,8 @@ def main():
             "replacement_started_before_cancelled_response": True,
             "background_layout_was_observed_and_cancelled": True,
             "resized_article_frame_relaid_out": True,
+            "kept_alive_within_container_not_shared_between_containers": True,
+            "same_identity_keeps_connection_across_workspaces": True,
             "cross_origin_tcp_connections": 0,
             "cross_origin_http_requests": 0,
             "unknown_ca_http_requests": 0,

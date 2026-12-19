@@ -82,7 +82,13 @@ chain and server-name checks still apply.
   container can reuse its cached articles. Back/Forward can reuse up to
   eight cached articles across the lab session without parsing their HTML again; an older evicted document
   can be typed again. No remote URL or title is written to a local profile,
-  local app registration, or bookmark by the lab.
+  local app registration, or bookmark by the lab. The transport also retains
+  separate TLS/HTTP client instances per active identity container (at most
+  six), with an expiring idle connection per origin. Moving a tab between
+  workspaces does not change its identity. The owned keep-alive test verifies
+  that a connection is reused within each container and not reused by the
+  other, but is reused in a new workspace with the same container. This is
+  not an anonymity claim.
 
 ## Repeatable measurements
 

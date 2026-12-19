@@ -3,7 +3,7 @@ use super::{
     lab_error::ErrorPage,
     lab_preparation::{self, Arrival, Layout, Target},
     lab_process::{ProcessMemory, TransportProcess},
-    lab_transport::{Article, Error, Failure, Origin},
+    lab_transport::{Article, Error, Failure, Origin, Partition},
     model, App, ComponentHandle, Profile, Timer,
 };
 use std::{
@@ -29,6 +29,7 @@ enum Load {
 }
 struct Job {
     load: Load,
+    partition: Partition,
     viewport: Option<Target>,
     current: Option<(String, i32)>,
     preparing: Arc<AtomicBool>,
@@ -78,6 +79,7 @@ impl Worker {
                 if !job.canceled.load(Ordering::Acquire) {
                     let Job {
                         load,
+                        partition,
                         viewport,
                         current,
                         preparing,
@@ -85,9 +87,9 @@ impl Worker {
                         reply,
                     } = job;
                     let ready = match load {
-                        Load::Network(target) => {
-                            transport.load(target, &canceled).map(|a| (a, None))
-                        }
+                        Load::Network(target) => transport
+                            .load(target, partition, &canceled)
+                            .map(|a| (a, None)),
                         Load::Reflow(a, view) => Ok((a, Some(view))),
                     };
                     let result = ready.and_then(|(article, view)| {
@@ -159,6 +161,7 @@ pub(super) struct Lab {
     error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
     mounted_prepared: u32,
     geometry_retries: u32,
+    network_epoch: u64,
     worker: Option<Worker>,
     poll: Timer,
     owner: Weak<RefCell<App>>,
@@ -211,6 +214,11 @@ impl App {
     }
     pub(super) fn https_worker_memory(&self) -> Option<ProcessMemory> {
         self.lab.worker.as_ref()?.sample_memory()
+    }
+    pub(super) fn new_https_scope(&mut self) {
+        self.cancel_https();
+        self.clear_https_error();
+        self.lab.network_epoch = self.lab.network_epoch.saturating_add(1);
     }
     pub(super) fn https_enabled(&self) -> bool {
         self.standalone_name.is_none() && self.lab.worker.is_some()
@@ -323,6 +331,10 @@ impl App {
         });
         worker.enqueue(Job {
             load,
+            partition: Partition {
+                epoch: self.lab.network_epoch,
+                container: tab.container,
+            },
             viewport,
             current,
             preparing,

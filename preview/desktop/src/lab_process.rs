@@ -2,7 +2,7 @@
 //! boundary, not a claim of operating-system sandboxing or public web support.
 use super::{
     lab_ipc::{self as wire, Command as Job},
-    lab_transport::{Article, Error, Failure, Origin, Transport},
+    lab_transport::{Article, Error, Failure, Origin, Partition, TransportPool},
 };
 use std::{
     io::{self, BufReader, BufWriter},
@@ -147,7 +147,12 @@ impl TransportProcess {
         None
     }
 
-    pub(super) fn load(&mut self, target: Url, canceled: &AtomicBool) -> Result<Article, Failure> {
+    pub(super) fn load(
+        &mut self,
+        target: Url,
+        partition: Partition,
+        canceled: &AtomicBool,
+    ) -> Result<Article, Failure> {
         let fail = |reason| Failure {
             reason,
             at: target.clone(),
@@ -160,7 +165,7 @@ impl TransportProcess {
             .checked_add(1)
             .ok_or_else(|| fail(Error::WorkerUnavailable))?;
         self.id = id;
-        self.write(&Job::Read(id, target.clone()).encode())
+        self.write(&Job::Read(id, partition, target.clone()).encode())
             .map_err(|_| fail(Error::WorkerUnavailable))?;
         let end = Instant::now() + RESPONSE_LIMIT;
         loop {
@@ -226,7 +231,7 @@ pub(super) fn run_worker() -> io::Result<()> {
     let mut input = BufReader::new(io::stdin());
     let hello = wire::read_frame(&mut input, wire::COMMAND_CAP)?.ok_or_else(wire::invalid)?;
     let (origin, ca) = wire::parse_hello(&hello)?;
-    let transport = Transport::new(origin, ca).map_err(|_| wire::invalid())?;
+    let mut pool = TransportPool::new(origin, ca).map_err(|_| wire::invalid())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -262,7 +267,9 @@ pub(super) fn run_worker() -> io::Result<()> {
             } else {
                 return Ok(());
             };
-            let Job::Read(id, target) = cmd else { continue };
+            let Job::Read(id, partition, target) = cmd else {
+                continue;
+            };
             if id <= last_id {
                 return Err(wire::invalid());
             }
@@ -270,7 +277,13 @@ pub(super) fn run_worker() -> io::Result<()> {
             // Request budgets also check this within the transport. A control
             // message immediately drops the active socket future here.
             let flag = AtomicBool::new(false);
-            let request = transport.fetch(target, &flag);
+            let request = async {
+                let transport = pool.for_read(partition).map_err(|reason| Failure {
+                    reason,
+                    at: target.clone(),
+                })?;
+                transport.fetch(target, &flag).await
+            };
             tokio::pin!(request);
             'active: loop {
                 tokio::select! {

@@ -314,6 +314,8 @@ impl App {
             .as_deref()
             == Some(fresh.document_root());
         self.explicit_folder = !self.builtin_catalog;
+        #[cfg(feature = "https-lab")]
+        self.new_https_scope();
         self.browser = fresh;
         self.games.clear();
         self.offline_games.clear();

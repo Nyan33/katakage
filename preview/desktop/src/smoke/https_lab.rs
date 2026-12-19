@@ -228,6 +228,44 @@ fn error_details(u: &ShellWindow) {
 fn error_back(u: &ShellWindow) {
     click(u, u.get_error_back_x(), u.get_error_action_y());
 }
+fn open_editorial_container(u: &ShellWindow) -> Result<(), String> {
+    let win = u.window().size().to_logical(u.window().scale_factor());
+    expect(
+        win.width >= 730.,
+        "the real container control is not visible at the test width",
+    )?;
+    click(u, win.width - 80., u.get_address_top() + 19.);
+    expect(
+        u.get_panel() == "containers",
+        "did not open the actual container selector",
+    )?;
+    let rows = u.get_menu_items();
+    expect(
+        rows.row_count() == 2 && rows.row_data(1).is_some_and(|row| row.title == "Editorial"),
+        "unexpected fixture container rows",
+    )?;
+    let panel_height = (66.0f32 + 2. * 36. + 55. + 41.).min(win.height - 18.);
+    let top = (win.height - panel_height - 10.).max(8.);
+    click(u, 110., top + 47. + 54. + 38. + 36. + 17.);
+    Ok(())
+}
+fn open_workbench(u: &ShellWindow) -> Result<(), String> {
+    let win = u.window().size().to_logical(u.window().scale_factor());
+    click(u, 25., u.get_address_top() + 19.);
+    expect(
+        u.get_panel() == "workspaces",
+        "did not open real workspace picker",
+    )?;
+    let rows = u.get_menu_items().row_count();
+    let panel_height = (66.0 + (rows as f32) * 36. + 41.).min(win.height - 18.);
+    let top = (win.height - panel_height - 10.).max(8.);
+    click(u, 110., top + 59.);
+    for c in "Field Review".chars() {
+        key(u, c.to_string().into());
+    }
+    key(u, Key::Return.into());
+    Ok(())
+}
 struct Flow {
     phase: u8,
     began: Instant,
@@ -677,14 +715,107 @@ impl Flow {
                 )?;
                 chord(u, Key::Control, "w");
             }
-            _ => {
+            24 => {
                 page(
                     u,
                     app,
                     &format!("{}/responsive", self.origin),
                     "Responsive research notes",
                 )?;
-                println!("PASS same component: HTTPS address, fragments, relative links, Back/Forward, Reload, clear failures, canceled transport and CPU layout; changed viewport regenerated its own scene.");
+                u.window().set_size(LogicalSize::new(900., 620.));
+            }
+            25 => {
+                if u.window()
+                    .size()
+                    .to_logical(u.window().scale_factor())
+                    .width
+                    < 730.
+                {
+                    return Ok(false);
+                }
+                enter(u, &format!("{}/identity-note", self.origin))?;
+            }
+            26 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                expect(
+                    app.borrow().browser.active().container == 0,
+                    "test started outside Default container",
+                )?;
+                key(u, Key::F5.into());
+            }
+            27 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                open_editorial_container(u)?;
+                expect(
+                    app.borrow().browser.active().container == 1
+                        && u.get_is_new()
+                        && app.borrow().view.is_none(),
+                    "the Editorial tab inherited the previous remote page",
+                )?;
+                enter(u, &format!("{}/identity-note", self.origin))?;
+            }
+            28 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                expect(
+                    app.borrow().browser.active().container == 1,
+                    "wrong account context",
+                )?;
+                key(u, Key::F5.into());
+            }
+            29 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                chord(u, Key::Control, "w");
+            }
+            30 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                expect(
+                    app.borrow().browser.active().container == 0,
+                    "closing the new scope did not restore Default",
+                )?;
+                open_workbench(u)?;
+                expect(app.borrow().browser.workspace().name == "Field Review" &&
+                    app.borrow().browser.active().container == 0 && u.get_is_new(),
+                    "a fresh workspace should contain an ordinary Default tab, not another identity")?;
+                enter(u, &format!("{}/identity-note", self.origin))?;
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/identity-note", self.origin),
+                    "Container reading note",
+                )?;
+                expect(
+                    app.borrow().browser.workspace().name == "Field Review"
+                        && app.borrow().browser.active().container == 0,
+                    "wrong workspace or identity",
+                )?;
+                println!("PASS real address, container and workspace pickers; links, history, cancellation and re-layout without duplicate fetch.");
                 return Ok(true);
             }
         }
