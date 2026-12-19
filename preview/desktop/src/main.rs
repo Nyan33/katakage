@@ -1478,13 +1478,17 @@ fn run() -> Result<(), String> {
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--offline-game-smoke")) {
-        let out = PathBuf::from(args.next().ok_or("--offline-game-smoke OUT [--require-offline]")?);
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("--offline-game-smoke OUT [--require-offline]")?,
+        );
         let require = args.next().as_deref() == Some(std::ffi::OsStr::new("--require-offline"));
         return smoke::offline_game_check::run(&out, require);
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--game-smoke")) {
         return smoke::tictactoe(&PathBuf::from(
-            args.next().ok_or("--game-smoke needs an output directory")?,
+            args.next()
+                .ok_or("--game-smoke needs an output directory")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--folder-smoke")) {
@@ -1563,6 +1567,13 @@ fn run() -> Result<(), String> {
             args.next()
                 .ok_or("--native-apps-smoke needs a new output directory")?,
         ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-game-window-smoke")) {
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("--native-game-window-smoke needs a new output directory")?,
+        );
+        return native_probe::game::run(&out);
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-smoke")) {
         let out = PathBuf::from(
