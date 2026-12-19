@@ -80,6 +80,9 @@ export component ShellWindow inherits Window {
     title: root.window-title; preferred-width: 1080px; preferred-height: 720px; min-width: 350px; min-height: 320px;
     background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
     in property <bool> standalone;
+    in property <bool> custom-window-chrome: false;
+    in property <bool> window-is-maximized: false;
+    callback window-command(string);
     in property <image> app-icon;
     icon: root.standalone && root.app-icon.width>0 ? root.app-icon : @image-url("../../../assets/branding/satin/raster/katakage-satin-128.png");
     in-out property<string> app-name;
