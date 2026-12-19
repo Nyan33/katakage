@@ -167,13 +167,22 @@ def main():
     for stage in ("idle", "after_first_render", "after_history_and_cancel"):
         all_stats[stage + "_MiB"] = {key: summarize([r[stage][key]/(1024*1024) for r in results])
                                      for key in results[0][stage]}
+    for stage in ("idle", "after_first_render", "after_history_and_cancel"):
+        raw = [r.get("owned_network_process_memory", {}).get(stage) for r in results]
+        if all(raw):
+            all_stats[stage + "_network_process_MiB"] = {
+                key: summarize([row[key]/(1024*1024) for row in raw]) for key in raw[0]}
+            all_stats[stage + "_sum_processes_MiB"] = {
+                key: summarize([(r[stage][key]+w[key])/(1024*1024) for r,w in zip(results,raw)])
+                for key in ("rss_bytes", "private_commit_bytes")}
     report = {
         "build_label": opt.build_label,
         "host": {"platform": platform.platform(), "architecture": platform.machine(),
                  "processor": platform.processor(), "logical_cpu_count": os.cpu_count()},
         "conditions": {"runs": opt.count, "process_cold": True, "OS_caches_not_cleared": True,
                        "offscreen_first_party_software": True, "public_web_requests": 0,
-                       "connection_is_local_TLS": True, "test_server_connection_close": True,
+                       "connection_is_local_TLS": True,
+                       "working_set_sum_can_double_count_shared_pages": True, "test_server_connection_close": True,
                        "document_bytes": len(ARTICLE.format(foreign=foreign.origin).encode()),
                        "CSS_bytes": len(CSS), "PNG_bytes": len(png()),
                        "held_response_delay_s": 1.25,

@@ -7,6 +7,10 @@ mod frame;
 #[cfg(feature = "https-lab")]
 mod lab_error;
 #[cfg(feature = "https-lab")]
+mod lab_ipc;
+#[cfg(feature = "https-lab")]
+mod lab_process;
+#[cfg(feature = "https-lab")]
 mod lab_session;
 #[cfg(feature = "https-lab")]
 mod lab_transport;
@@ -1509,6 +1513,14 @@ fn wire_with_picker(
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    #[cfg(feature = "https-lab")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-fixture-transport")) {
+        if args.next().is_some() {
+            return Err("The test transport accepts no command-line configuration.".into());
+        }
+        // Return before any profile lookup, desktop toolkit or window launch.
+        return lab_process::run_worker().map_err(|_| "The test transport ended.".into());
+    }
     if matches!(
         first.as_deref().and_then(|v| v.to_str()),
         Some("--help" | "-h")

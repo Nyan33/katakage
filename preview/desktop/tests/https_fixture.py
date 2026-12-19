@@ -266,6 +266,10 @@ def main():
                            cwd=work, timeout=40, check=True)
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
+        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused"):
+            proof = json.loads((out / name / "transport-reaped.json").read_text(encoding="utf-8"))
+            if proof != {"distinct_verified_process": True, "joined_and_reaped": True}:
+                raise RuntimeError(f"No reaped per-session transport child for {name}")
         expected_tls = {"TLSv1.2", "TLSv1.3"}
         if not all(e["loopback"] and e["host_ok"] and e["tls"] in expected_tls
                    and not (e["has_cookie"] or e["has_auth"] or e["has_referer"]) for e in rows):
@@ -283,6 +287,7 @@ def main():
             "not_found_requests": 3,
             "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
+            "distinct_transport_processes_reaped": 4,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")
     print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")

@@ -58,10 +58,18 @@ chain and server-name checks still apply.
 - Links from a web article cannot route to a selected fixture folder or to
   internal browser commands. Only browser chrome actions keep their normal
   local authority. Remote documents and assets have no local path; the
-  network worker receives no filesystem roots or profile data. This is
-  source/capability separation in the supported code paths, not a claim of
-  a hardened OS renderer sandbox.
-- Leaving an in-flight route drops its HTTP future so a replacement tab can load
+  child transport receives only one test port and PEM bytes, never the path to
+  the CA, a fixture directory or a profile. Its environment is cleared (apart
+  from the Windows system directory needed by the native loader). Before any
+  request it validates the address, standard TLS trust and all resource URLs.
+  Bounded private pipes carry only navigations, cancellations, typed failures,
+  and validated static response bytes. No JS, shell command, filesystem
+  capability or network policy arrives in an HTTP response. The parent
+  validates the IPC receipt, origin and article's declared resource inventory,
+  then constructs its own document. This process boundary is not an OS
+  sandbox for the network process or the renderer.
+- Leaving an in-flight route sends a bounded cancellation to the test process
+  which drops the previous HTTP future so a replacement tab can load
   without waiting for the old server. The old server may finish work it already
   accepted; no stale results are mounted. Only one job runs at a time and only
   the newest queued navigation is retained.
@@ -87,8 +95,10 @@ to draw a replacement article after cancelling that response. The fixture
 holds one TLS response for 1.25 seconds and can tell whether the new request
 started before the hold finished. Timings are local loopback with fresh
 sessions and bounded resources; they are not public-web or Wikipedia timings.
-Working set measures the browser child only; it does not include the Python
-fixture. The Windows check also reports the process private committed memory.
+Working set never includes the Python fixture. On Windows the test records
+the browser and its own transport child separately, plus their summed resident
+and private committed memory. Summed working sets can count shared pages twice.
+The transport process is joined and reaped at the end of each run.
 
 ## Static article rendering
 

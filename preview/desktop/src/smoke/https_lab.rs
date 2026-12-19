@@ -621,6 +621,18 @@ impl Flow {
         Ok(false)
     }
 }
+fn service_closed(app: &Rc<RefCell<App>>, out: &Path) -> Result<(), String> {
+    expect(
+        app.borrow_mut().close_https_service(),
+        "transport child was not joined and reaped",
+    )?;
+    fs::write(
+        out.join("transport-reaped.json"),
+        r#"{"distinct_verified_process":true,"joined_and_reaped":true}"#,
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub(crate) fn run(
     port: u16,
     ca: &Path,
@@ -650,6 +662,7 @@ pub(crate) fn run(
         let (u, a) = crate::open_native(&seed, Some(profile.clone()), false)?;
         crate::lab_session::configure(&a, port, ca)?;
         let weak = u.as_weak();
+        let owner = a.clone();
         let od = out.to_owned();
         let result = Rc::new(RefCell::new(None::<Result<(), String>>));
         let result2 = result.clone();
@@ -680,6 +693,7 @@ pub(crate) fn run(
             .borrow_mut()
             .take()
             .ok_or("The native HTTPS fixture window closed before verification")?;
+        service_closed(&owner, out)?;
         outcome
     } else {
         let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -697,7 +711,7 @@ pub(crate) fn run(
         loop {
             slint::platform::update_timers_and_animations();
             if flow.tick(&u, &a, &profile, out, |f| scene(&off, &u, &a, out, f))? {
-                return Ok(());
+                return service_closed(&a, out);
             }
             std::thread::sleep(Duration::from_millis(25));
         }

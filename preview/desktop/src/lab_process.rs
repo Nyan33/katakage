@@ -1,0 +1,294 @@
+//! Separate process for the controlled network service. This is a process
+//! boundary, not a claim of operating-system sandboxing or public web support.
+use super::{
+    lab_ipc::{self as wire, Command as Job},
+    lab_transport::{Article, Error, Failure, Origin, Transport},
+};
+use std::{
+    io::{self, BufReader, BufWriter},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use url::Url;
+
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
+const RESPONSE_LIMIT: Duration = Duration::from_secs(16);
+const CANCEL_POLL: Duration = Duration::from_millis(12);
+
+#[derive(serde::Serialize)]
+pub(crate) struct ProcessMemory {
+    rss_bytes: usize,
+    peak_rss_bytes: usize,
+    private_commit_bytes: usize,
+}
+
+pub(super) struct TransportProcess {
+    child: Child,
+    input: Option<BufWriter<ChildStdin>>,
+    output: Option<Receiver<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+    origin: Origin,
+    id: u64,
+}
+impl TransportProcess {
+    pub(super) fn spawn(origin: Origin, ca: &[u8]) -> Result<Self, String> {
+        let executable = std::env::current_exe().map_err(|_| "Cannot locate the test browser.")?;
+        let mut command = Command::new(&executable);
+        if let Some(basedir) = executable.parent() {
+            command.current_dir(basedir);
+        }
+        command
+            .arg("--https-fixture-transport")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                command.env("SystemRoot", root);
+            }
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Cannot start the HTTPS fixture process.")?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Cannot attach private pipes to the HTTPS fixture process.".into());
+        };
+        let mut p = Self {
+            child,
+            input: Some(BufWriter::new(stdin)),
+            output: None,
+            reader: None,
+            origin,
+            id: 0,
+        };
+        // At most one data frame can be buffered while the broker is preparing
+        // a result. The receiver is dropped before joining this thread.
+        let (tx, rx) = mpsc::sync_channel(1);
+        p.output = Some(rx);
+        p.reader = Some(
+            thread::Builder::new()
+                .name("katakage-https-read-pipe".into())
+                .spawn(move || {
+                    let mut in_pipe = BufReader::new(stdout);
+                    while let Ok(Some(message)) = wire::read_frame(&mut in_pipe, wire::RECEIPT_CAP)
+                    {
+                        if tx.send(message).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|_| "Cannot read the HTTPS fixture process pipe.")?,
+        );
+        p.write(&wire::hello(origin, ca))
+            .map_err(|_| "Cannot initialize the HTTPS fixture process.")?;
+        let ready = p
+            .output
+            .as_ref()
+            .unwrap()
+            .recv_timeout(HANDSHAKE_LIMIT)
+            .map_err(|_| {
+                "The HTTPS fixture process could not initialize with the supplied test CA."
+            })?;
+        wire::parse_ready(&ready, p.child.id())
+            .map_err(|_| "The HTTPS fixture process gave an invalid startup receipt.")?;
+        Ok(p)
+    }
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        wire::write_frame(
+            self.input.as_mut().ok_or_else(wire::invalid)?,
+            data,
+            wire::COMMAND_CAP,
+        )
+    }
+    pub(super) fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    pub(super) fn sample_memory(&self) -> Option<ProcessMemory> {
+        #[cfg(windows)]
+        {
+            use std::{mem::size_of, os::windows::io::AsRawHandle};
+            use windows_sys::Win32::System::ProcessStatus::{
+                K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+            };
+            let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+                cb: size,
+                ..Default::default()
+            };
+            // The handle is borrowed directly from the process we launched and
+            // this method cannot outlive that Child. No PID lookup or enumeration.
+            let ok = unsafe {
+                K32GetProcessMemoryInfo(
+                    self.child.as_raw_handle(),
+                    (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                    size,
+                ) != 0
+            };
+            ok.then_some(ProcessMemory {
+                rss_bytes: counters.WorkingSetSize,
+                peak_rss_bytes: counters.PeakWorkingSetSize,
+                private_commit_bytes: counters.PrivateUsage,
+            })
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    pub(super) fn load(&mut self, target: Url, canceled: &AtomicBool) -> Result<Article, Failure> {
+        let fail = |reason| Failure {
+            reason,
+            at: target.clone(),
+        };
+        if canceled.load(Ordering::Acquire) {
+            return Err(fail(Error::Superseded));
+        }
+        let id = self
+            .id
+            .checked_add(1)
+            .ok_or_else(|| fail(Error::WorkerUnavailable))?;
+        self.id = id;
+        self.write(&Job::Read(id, target.clone()).encode())
+            .map_err(|_| fail(Error::WorkerUnavailable))?;
+        let end = Instant::now() + RESPONSE_LIMIT;
+        loop {
+            if canceled.load(Ordering::Acquire) {
+                let _ = self.write(&Job::Cancel(id).encode());
+                return Err(fail(Error::Superseded));
+            }
+            if Instant::now() >= end {
+                // Both the transport request and this broker have independent
+                // deadlines. A hung child never serves the next tab.
+                self.stop();
+                return Err(fail(Error::WorkerUnavailable));
+            }
+            let Some(rx) = &self.output else {
+                return Err(fail(Error::WorkerUnavailable));
+            };
+            match rx.recv_timeout(CANCEL_POLL) {
+                Ok(receipt) => match wire::parse_reply(&receipt, id, self.origin) {
+                    Ok(None) => continue,
+                    Ok(Some(result)) => {
+                        let packet = result?;
+                        let at = packet.url.clone();
+                        let article = packet
+                            .mount(self.origin)
+                            .map_err(|reason| Failure { reason, at })?;
+                        if canceled.load(Ordering::Acquire) {
+                            return Err(fail(Error::Superseded));
+                        }
+                        return Ok(article);
+                    }
+                    Err(_) => {
+                        self.stop();
+                        return Err(fail(Error::WorkerUnavailable));
+                    }
+                },
+                Err(RecvTimeoutError::Disconnected) => return Err(fail(Error::WorkerUnavailable)),
+                Err(RecvTimeoutError::Timeout) => continue,
+            }
+        }
+    }
+    pub(super) fn stop(&mut self) -> bool {
+        self.input.take();
+        self.output.take();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+        }
+        let reaped = self.child.wait().is_ok();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        reaped
+    }
+}
+impl Drop for TransportProcess {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+pub(super) fn run_worker() -> io::Result<()> {
+    // Bootstrap sends only ephemeral trust bytes and one known port. It never
+    // passes the CA path, browsing profile, or any user's local fixture path.
+    let mut input = BufReader::new(io::stdin());
+    let hello = wire::read_frame(&mut input, wire::COMMAND_CAP)?.ok_or_else(wire::invalid)?;
+    let (origin, ca) = wire::parse_hello(&hello)?;
+    let transport = Transport::new(origin, ca).map_err(|_| wire::invalid())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    // Use a standard reader thread for portable anonymous pipes. Network work
+    // and its cancellation are driven by this one async runtime, no desktop.
+    let (tx, mut commands) = tokio::sync::mpsc::channel(3);
+    thread::Builder::new()
+        .name("katakage-lab-control".into())
+        .spawn(move || {
+            while let Ok(Some(data)) = wire::read_frame(&mut input, wire::COMMAND_CAP) {
+                let Ok(command) = Job::decode(&data, origin) else {
+                    break;
+                };
+                if tx.blocking_send(command).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    wire::write_frame(
+        &mut output,
+        &wire::ready(std::process::id()),
+        wire::RECEIPT_CAP,
+    )?;
+    runtime.block_on(async move {
+        let mut queued = None;
+        let mut last_id = 0;
+        loop {
+            let cmd = if let Some(c) = queued.take() {
+                c
+            } else if let Some(c) = commands.recv().await {
+                c
+            } else {
+                return Ok(());
+            };
+            let Job::Read(id, target) = cmd else { continue };
+            if id <= last_id {
+                return Err(wire::invalid());
+            }
+            last_id = id;
+            // Request budgets also check this within the transport. A control
+            // message immediately drops the active socket future here.
+            let flag = AtomicBool::new(false);
+            let request = transport.fetch(target, &flag);
+            tokio::pin!(request);
+            'active: loop {
+                tokio::select! {
+                    biased;
+                    command = commands.recv() => match command {
+                        None => return Ok(()),
+                        Some(Job::Cancel(n)) if n == id => break 'active,
+                        Some(Job::Cancel(n)) if n < id => {},
+                        Some(Job::Cancel(_)) => return Err(wire::invalid()),
+                        Some(read @ Job::Read(..)) => { queued = Some(read); break 'active; }
+                    },
+                    result = &mut request => {
+                        let packet = wire::reply(id, result)?;
+                        wire::write_frame(&mut output, &packet, wire::RECEIPT_CAP)?;
+                        break 'active;
+                    },
+                }
+            }
+        }
+    })
+}

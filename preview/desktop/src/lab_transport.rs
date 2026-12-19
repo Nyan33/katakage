@@ -6,7 +6,7 @@ use reqwest::{
     Certificate, Client, Response,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     net::{Ipv4Addr, SocketAddr},
     sync::{
@@ -18,10 +18,12 @@ use std::{
 use url::{Host, Url};
 
 const HOST: &str = "localhost";
-const MAX_URL: usize = 2048;
-const HTML_LIMIT: usize = 2_000_000;
-const STYLE_LIMIT: usize = 262_144;
-const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const MAX_URL: usize = 2048;
+pub(super) const HTML_LIMIT: usize = 2_000_000;
+pub(super) const STYLE_LIMIT: usize = 262_144;
+pub(super) const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const RETAINED_ASSET_LIMIT: usize = 4 * 1024 * 1024;
+pub(super) const RESOURCE_LIMIT: usize = 48;
 const TOTAL_LIMIT: usize = 6 * 1024 * 1024;
 const REQUEST_LIMIT: usize = 48;
 const DEADLINE: Duration = Duration::from_secs(12);
@@ -32,6 +34,7 @@ pub(super) enum Error {
     DeniedOrigin,
     InvalidTrust,
     Transport,
+    WorkerUnavailable,
     CertificateRejected,
     Http(u16),
     Redirect,
@@ -48,6 +51,7 @@ impl fmt::Display for Error {
             Self::InvalidTrust => f.write_str("The test CA could not be loaded."),
             Self::Transport => f.write_str("The test server could not be reached or the response was interrupted."),
             Self::CertificateRejected => f.write_str("The test server certificate was rejected."),
+            Self::WorkerUnavailable => f.write_str("The test network service is not available. Restart the lab session to try again."),
             Self::Http(code) => write!(f, "The test server returned HTTP {code}."),
             Self::Redirect => f.write_str("The test server sent an invalid or repeated redirect."),
             Self::Format => f.write_str("This test response is not a supported UTF-8 HTML document."),
@@ -67,6 +71,9 @@ impl Origin {
         (port >= 1024)
             .then_some(Self { port })
             .ok_or(Error::DeniedOrigin)
+    }
+    pub(super) fn port(self) -> u16 {
+        self.port
     }
     fn socket(self) -> SocketAddr {
         (Ipv4Addr::LOCALHOST, self.port).into()
@@ -202,9 +209,60 @@ impl<'a> Budget<'a> {
             .min(Duration::from_secs(4)))
     }
 }
-enum Payload {
+#[derive(Clone)]
+pub(super) enum Payload {
     Css(Arc<str>),
     Picture(ImageMedia, Arc<[u8]>),
+}
+impl Payload {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Css(s) => s.len(),
+            Self::Picture(_, b) => b.len(),
+        }
+    }
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Css(_) => Kind::Stylesheet,
+            Self::Picture(..) => Kind::Image,
+        }
+    }
+}
+/// Verified transport output, not a document/view or browser-state mutation.
+pub(super) struct Packet {
+    pub(super) url: Url,
+    pub(super) source: String,
+    pub(super) assets: Vec<(String, Payload)>,
+}
+impl Packet {
+    // The browser repeats policy checks and confirms membership in the parsed
+    // article inventory before exposing any byte to its renderer.
+    pub(super) fn mount(self, origin: Origin) -> Result<Article, Error> {
+        let url = origin.approve(self.url)?;
+        let markup = WebMarkup::parse(&self.source).map_err(|_| Error::Format)?;
+        let mut inventory: HashSet<_> = markup.asset_references().into_iter().collect();
+        let mut resources = StaticResources::default();
+        for (reference, payload) in self.assets {
+            if origin.follow(&url, &reference).is_err()
+                || !inventory.remove(&(payload.kind(), reference.clone()))
+            {
+                return Err(Error::WorkerUnavailable);
+            }
+            let accepted = match payload {
+                Payload::Css(data) => resources.add_style(reference, data),
+                Payload::Picture(media, data) => resources.add_image(reference, media, data),
+            };
+            if !accepted {
+                return Err(Error::WorkerUnavailable);
+            }
+        }
+        Ok(Article {
+            url,
+            markup,
+            resources: Arc::new(resources),
+            missing_assets: inventory.len(),
+        })
+    }
 }
 impl Transport {
     pub(super) fn new(origin: Origin, pem: &[u8]) -> Result<Self, Error> {
@@ -228,9 +286,6 @@ impl Transport {
             .build()
             .map_err(|_| Error::InvalidTrust)?;
         Ok(Self { origin, client })
-    }
-    pub(super) fn origin(&self) -> Origin {
-        self.origin
     }
     async fn get(
         &self,
@@ -296,7 +351,7 @@ impl Transport {
             at: current,
         })
     }
-    pub(super) async fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Failure> {
+    pub(super) async fn fetch(&self, start: Url, canceled: &AtomicBool) -> Result<Packet, Failure> {
         let mut budget = Budget::new(canceled);
         let (url, html) = self.get(start, "text/html", &mut budget).await?;
         let fail = |reason| Failure {
@@ -309,22 +364,18 @@ impl Transport {
         let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await.map_err(fail)?)
             .map_err(|_| fail(Error::Format))?;
         let markup = WebMarkup::parse(&source).map_err(|_| fail(Error::Format))?;
-        drop(source);
         let list = markup.asset_references();
-        let mut assets = StaticResources::default();
-        let mut missing = 0;
+        drop(markup);
+        let mut assets = Vec::new();
+        let mut retained = 0;
         let mut fetched: HashMap<(Kind, String), Option<Payload>> = HashMap::new();
         for (kind, raw) in list {
             match budget.check() {
                 Ok(()) => {}
                 Err(Error::Superseded) => return Err(fail(Error::Superseded)),
-                _ => {
-                    missing += 1;
-                    continue;
-                }
+                _ => break,
             }
             let Ok(mut target) = self.origin.follow(&url, &raw) else {
-                missing += 1;
                 continue;
             };
             target.set_fragment(None);
@@ -338,21 +389,21 @@ impl Transport {
                     e.insert(loaded)
                 }
             };
-            let installed = match payload {
-                Some(Payload::Css(data)) => assets.add_style(raw, data.clone()),
-                Some(Payload::Picture(kind, data)) => assets.add_image(raw, *kind, data.clone()),
-                None => false,
-            };
-            missing += usize::from(!installed);
+            if let Some(payload) = payload {
+                if assets.len() < RESOURCE_LIMIT && payload.len() <= RETAINED_ASSET_LIMIT - retained
+                {
+                    retained += payload.len();
+                    assets.push((raw, payload.clone()));
+                }
+            }
         }
         if canceled.load(Ordering::Acquire) {
             return Err(fail(Error::Superseded));
         }
-        Ok(Article {
+        Ok(Packet {
             url,
-            markup,
-            resources: Arc::new(assets),
-            missing_assets: missing,
+            source,
+            assets,
         })
     }
     async fn asset(

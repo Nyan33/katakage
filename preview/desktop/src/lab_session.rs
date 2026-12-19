@@ -1,7 +1,8 @@
 //! Coordinates the optional lab without performing network I/O on the UI thread.
 use super::{
     lab_error::ErrorPage,
-    lab_transport::{Article, Error, Failure, Origin, Transport},
+    lab_process::{ProcessMemory, TransportProcess},
+    lab_transport::{Article, Error, Failure, Origin},
     model, App, ComponentHandle, Profile, Timer,
 };
 use std::{
@@ -18,47 +19,49 @@ use std::{
     thread,
     time::Duration,
 };
-use tokio::sync::oneshot;
 use url::Url;
 
 type LoadResult = Result<Article, Failure>;
 struct Job {
     target: Url,
     canceled: Arc<AtomicBool>,
-    cancel_request: oneshot::Receiver<()>,
     reply: Sender<LoadResult>,
 }
 #[derive(Default)]
 struct Queue {
     latest: Option<Job>,
+    memory_request: Option<Sender<Option<ProcessMemory>>>,
     stop: bool,
 }
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
 struct Worker {
     queue: Shared,
     origin: Origin,
+    task: Option<thread::JoinHandle<bool>>,
 }
 impl Worker {
-    fn new(transport: Transport) -> Result<Self, String> {
+    fn new(mut transport: TransportProcess) -> Result<Self, String> {
         let origin = transport.origin();
-        // Owned I/O runtime driven on this single background worker, not by
-        // the UI. No task or runtime is created in the ordinary browser.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "Cannot prepare HTTPS lab I/O.")?;
         let queue: Shared = Default::default();
         let shared = queue.clone();
-        thread::Builder::new()
+        let task = thread::Builder::new()
             .name("katakage-https-fixture".into())
             .spawn(move || loop {
                 let (state, event) = &*shared;
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 let mut guard = event
-                    .wait_while(guard, |q| q.latest.is_none() && !q.stop)
+                    .wait_while(guard, |q| {
+                        q.latest.is_none() && q.memory_request.is_none() && !q.stop
+                    })
                     .unwrap_or_else(|e| e.into_inner());
                 if guard.stop {
-                    return;
+                    drop(guard);
+                    return transport.stop();
+                }
+                if let Some(observer) = guard.memory_request.take() {
+                    drop(guard);
+                    let _ = observer.send(transport.sample_memory());
+                    continue;
                 }
                 let Some(job) = guard.latest.take() else {
                     continue;
@@ -68,24 +71,28 @@ impl Worker {
                     let Job {
                         target,
                         canceled,
-                        mut cancel_request,
                         reply,
                     } = job;
-                    let result = runtime.block_on(async {
-                        tokio::select! {
-                            // Drop the outstanding HTTP future as soon as the
-                            // user leaves its route. No need to wait for the
-                            // remote machine to send headers or body data.
-                            biased;
-                            _ = &mut cancel_request => Err(Failure {reason: Error::Superseded, at: target.clone()}),
-                            result = transport.load(target.clone(), &canceled) => result,
-                        }
-                    });
+                    let result = transport.load(target, &canceled);
                     let _ = reply.send(result);
                 }
             })
             .map_err(|_| "Cannot start the HTTPS lab worker.")?;
-        Ok(Self { queue, origin })
+        Ok(Self {
+            queue,
+            origin,
+            task: Some(task),
+        })
+    }
+    fn sample_memory(&self) -> Option<ProcessMemory> {
+        let (reply, result) = mpsc::channel();
+        let (state, event) = &*self.queue;
+        state.lock().ok()?.memory_request = Some(reply);
+        event.notify_one();
+        result
+            .recv_timeout(Duration::from_millis(650))
+            .ok()
+            .flatten()
     }
     fn enqueue(&self, job: Job) {
         let (state, event) = &*self.queue;
@@ -93,13 +100,21 @@ impl Worker {
         event.notify_one();
     }
 }
-impl Drop for Worker {
-    fn drop(&mut self) {
+impl Worker {
+    fn shutdown(&mut self) -> bool {
         let (state, event) = &*self.queue;
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         state.stop = true;
         state.latest = None;
+        state.memory_request = None;
         event.notify_one();
+        drop(state);
+        self.task.take().is_none_or(|t| t.join().unwrap_or(false))
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
     }
 }
 struct Pending {
@@ -107,15 +122,11 @@ struct Pending {
     tab: model::Id,
     container: model::Id,
     canceled: Arc<AtomicBool>,
-    cancel_request: Option<oneshot::Sender<()>>,
     response: Receiver<LoadResult>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Release);
-        if let Some(cancel) = self.cancel_request.take() {
-            let _ = cancel.send(());
-        }
     }
 }
 #[derive(Default)]
@@ -137,7 +148,10 @@ pub(super) fn configure(app: &Rc<RefCell<App>>, port: u16, ca: &Path) -> Result<
     fs::File::open(ca)
         .and_then(|f| f.take(65537).read_to_end(&mut pem))
         .map_err(|_| "Cannot read the HTTPS test CA.")?;
-    let transport = Transport::new(origin, &pem).map_err(|e| e.to_string())?;
+    if pem.is_empty() || pem.len() > super::lab_ipc::CA_CAP {
+        return Err("Supply a small, regular HTTPS test CA file.".into());
+    }
+    let transport = TransportProcess::spawn(origin, &pem)?;
     let mut a = app.borrow_mut();
     if a.standalone_name.is_some() || a.lab.worker.is_some() {
         return Err("The lab requires a fresh ordinary browser window.".into());
@@ -155,13 +169,22 @@ pub(super) fn manual(port: u16, ca: &Path) -> Result<(), String> {
     let seed = profile.built_in()?;
     let (ui, app) = super::open_native(&seed, Some(profile), false)?;
     configure(&app, port, ca)?;
-    ui.run().map_err(|e| e.to_string())
+    let result = ui.run().map_err(|e| e.to_string());
+    let _ = app.borrow_mut().close_https_service();
+    result
 }
 
 impl App {
     pub(super) fn cancel_https(&mut self) {
         self.lab.pending = None;
         self.lab.poll.stop();
+    }
+    pub(super) fn close_https_service(&mut self) -> bool {
+        self.cancel_https();
+        self.lab.worker.take().is_some_and(|mut w| w.shutdown())
+    }
+    pub(super) fn https_worker_memory(&self) -> Option<ProcessMemory> {
+        self.lab.worker.as_ref()?.sample_memory()
     }
     pub(super) fn https_enabled(&self) -> bool {
         self.standalone_name.is_none() && self.lab.worker.is_some()
@@ -247,7 +270,6 @@ impl App {
             return;
         };
         let (reply, response) = mpsc::channel();
-        let (signal_cancel, cancel_request) = oneshot::channel();
         let canceled = Arc::new(AtomicBool::new(false));
         let tab = self.browser.active();
         self.lab.pending = Some(Pending {
@@ -255,13 +277,11 @@ impl App {
             tab: tab.id,
             container: tab.container,
             canceled: canceled.clone(),
-            cancel_request: Some(signal_cancel),
             response,
         });
         worker.enqueue(Job {
             target,
             canceled,
-            cancel_request,
             reply,
         });
         let owner = self.lab.owner.clone();
@@ -294,7 +314,7 @@ impl App {
                 Err(TryRecvError::Disconnected) => (
                     p.target.clone(),
                     Err(Failure {
-                        reason: Error::Transport,
+                        reason: Error::WorkerUnavailable,
                         at: p.target.clone(),
                     }),
                 ),

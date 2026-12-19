@@ -115,6 +115,7 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
     let mut px = vec![Rgb8Pixel::default(); size.width as usize * size.height as usize];
     render(&off, &ui, &a, &mut px, false)?;
     let internal_ready_ms = ms(startup);
+    let idle_process = a.borrow().https_worker_memory();
     marker(out, "ready", b"rendered common shell")?;
     tick_until(Duration::from_secs(8), || Ok(out.join("open").is_file()))?;
 
@@ -130,6 +131,7 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
     })?;
     render(&off, &ui, &a, &mut px, true)?;
     let first_paint_ms = ms(began);
+    let loaded_process = a.borrow().https_worker_memory();
     marker(out, "first-paint", b"verified external CSS and PNG")?;
     tick_until(Duration::from_secs(8), || {
         Ok(out.join("continue").is_file())
@@ -205,8 +207,15 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
         "physical_viewport":[size.width,size.height],
         "software_window":true,
         "origin_and_tabs_verified":true,
+        "owned_network_process_memory": {
+            "idle":idle_process,
+            "after_first_render":loaded_process,
+            "after_history_and_cancel":a.borrow().https_worker_memory(),
+        },
     });
     let bytes = serde_json::to_vec_pretty(&metrics).map_err(|e| e.to_string())?;
     marker(out, "measured.json", &bytes)?;
-    tick_until(Duration::from_secs(8), || Ok(out.join("exit").is_file()))
+    tick_until(Duration::from_secs(8), || Ok(out.join("exit").is_file()))?;
+    let reaped = a.borrow_mut().close_https_service();
+    expect(reaped, "Benchmark test network process was not reaped")
 }

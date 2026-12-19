@@ -10,6 +10,7 @@ enum Kind {
     DnsNotFound,
     PageNotFound(u16),
     NetworkFailure,
+    WorkerUnavailable,
     CertificateRejected,
 }
 pub(super) struct ErrorPage {
@@ -23,6 +24,7 @@ impl ErrorPage {
         let kind = match reason {
             Error::Http(code @ (404 | 410)) => Kind::PageNotFound(code),
             Error::Transport => Kind::NetworkFailure,
+            Error::WorkerUnavailable => Kind::WorkerUnavailable,
             Error::CertificateRejected => Kind::CertificateRejected,
             _ => return None,
         };
@@ -39,7 +41,8 @@ impl ErrorPage {
     pub(super) fn retry(&self) -> Option<Url> {
         // Deliberately no click-through, exception, or retry action for an
         // untrusted connection. A new typed address uses the same verifier.
-        (!self.unsafe_connection()).then(|| self.original.clone())
+        (!self.unsafe_connection() && self.kind != Kind::WorkerUnavailable)
+            .then(|| self.original.clone())
     }
     pub(super) fn unsafe_connection(&self) -> bool {
         self.kind == Kind::CertificateRejected
@@ -63,6 +66,12 @@ impl ErrorPage {
                 "The connection did not complete",
                 "The connection could not be completed. Check the connection and try again.",
                 "No document was loaded. The server may be stopped, slow, or may have closed the connection early. This is not a DNS or certificate warning.".into(),
+            ),
+            Kind::WorkerUnavailable => (
+                "TEST NETWORK SERVICE UNAVAILABLE",
+                "The test network service stopped",
+                "The page was not loaded. Reopen the test browser to start a new session.",
+                "Katakage did not receive a valid response from its separate test network process. No conclusion was reached about the address or server.".into(),
             ),
             Kind::CertificateRejected => (
                 "CONNECTION NOT TRUSTED",
