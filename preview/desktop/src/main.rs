@@ -30,6 +30,11 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+
+// Separate native windows have passed the Windows provider check. Keep other
+// desktop builds opt-in until their own native window checks can run.
+const LOCAL_APPS_AVAILABLE: bool = cfg!(any(target_os = "windows", feature = "qa-local-apps"));
+
 slint::slint! { export { ShellWindow, ShellFaces, DocumentSemantic, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow } from "ui/shell.slint"; }
 fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(slint::VecModel::from(items)))
@@ -555,7 +560,7 @@ impl App {
         let Some(u) = self.ui.upgrade() else { return };
         u.set_panel(self.panel.as_str().into());
         let (title,note,items)=match self.panel.as_str(){
- "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if cfg!(feature="qa-local-apps"){items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}if self.view.is_some(){items.push(menu("zoom-menu",&format!("Page zoom · {}%",self.zoom.percent(self.browser.active().id)),false));}items}),
+ "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if LOCAL_APPS_AVAILABLE {items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}if self.view.is_some(){items.push(menu("zoom-menu",&format!("Page zoom · {}%",self.zoom.percent(self.browser.active().id)),false));}items}),
  "zoom-menu"=>("Page zoom","",vec![menu("zoom-out","Smaller",false),menu("zoom-reset","Actual size · 100%",self.zoom.percent(self.browser.active().id)==100),menu("zoom-in","Larger",false)]),
  "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a local page to save it here."}else{""},{
     let mut list=Vec::new();
@@ -1422,7 +1427,7 @@ fn run() -> Result<(), String> {
                 .ok_or("--native-choice-provider requires a new output directory")?,
         ));
     }
-    #[cfg(feature = "qa-local-apps")]
+    #[cfg(any(target_os = "windows", feature = "qa-local-apps"))]
     if first.as_deref() == Some(std::ffi::OsStr::new("--apps-smoke")) {
         return smoke::local_apps(&PathBuf::from(
             args.next()

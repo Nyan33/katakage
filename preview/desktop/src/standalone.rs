@@ -1,4 +1,4 @@
-//! Private experiment: one named local registration, one fresh native document window.
+//! One named local registration, one fresh native document window.
 //! This is not a PWA runtime or an OS shortcut installer. No network or accounts.
 use super::*;
 
@@ -25,7 +25,7 @@ impl App {
         }
     }
     pub fn app_command(&mut self, cmd: &str) -> Result<(), String> {
-        if !cfg!(feature = "qa-local-apps") {
+        if !LOCAL_APPS_AVAILABLE {
             return Err("Local apps are unavailable in this build.".into());
         }
         let ui = self.ui.upgrade().ok_or("Window closed.")?;

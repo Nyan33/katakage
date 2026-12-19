@@ -1594,8 +1594,7 @@ pub fn chooser(out: &Path) -> Result<(), String> {
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
     app.borrow_mut().sync_views(true);
     scene(&off, &u, &app, out, "01-initial.png")?;
-    #[cfg(not(feature = "qa-local-apps"))]
-    {
+    if !LOCAL_APPS_AVAILABLE {
         click(&u, 26., 546.);
         let items = u.get_menu_items();
         expect(
@@ -2202,7 +2201,7 @@ pub fn folders(out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "qa-local-apps")]
+#[cfg(any(target_os = "windows", feature = "qa-local-apps"))]
 pub(super) fn click_app_menu(u: &ShellWindow, act: &str) -> Result<(), String> {
     let logical_height = u.window().size().height as f32 / u.window().scale_factor();
     let m = u.get_menu_items();
@@ -2228,7 +2227,7 @@ pub(super) fn click_app_menu(u: &ShellWindow, act: &str) -> Result<(), String> {
 
 /// A second generated ShellWindow gets its own software adapter. A same-window
 /// mock cannot prove app identity, page links, focus or independent lifetime.
-#[cfg(feature = "qa-local-apps")]
+#[cfg(any(target_os = "windows", feature = "qa-local-apps"))]
 pub fn local_apps(out: &Path) -> Result<(), String> {
     struct Multi(Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
     impl Platform for Multi {

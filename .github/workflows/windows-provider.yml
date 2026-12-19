@@ -46,6 +46,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bin --scroll-smoke out/reading-scroll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save and open a local app in an ordinary Windows build
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & $bin --apps-smoke out/ordinary-local-app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the separate local-app acceptance binary only
         id: apps_build
         if: ${{ always() && steps.build.outcome == 'success' }}
