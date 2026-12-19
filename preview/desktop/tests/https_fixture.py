@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/queued-reading", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -184,6 +184,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
             "fixture_connection": self.connection.fixture_connection_number,
             "accepts_gzip": "gzip" in ua.get("Accept-Encoding", ""),
+            "activation_proved": getattr(self.server, "activate_marker", None) is not None
+                and self.server.activate_marker.is_file(),
         })
         if self.server.mode == "timeout":
             time.sleep(4.7)
@@ -246,7 +248,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 article = "<title>Field Atlas</title><h1>Large cached field atlas</h1>"
                 for i in range(680):
                     article += f"<p>Survey station {i} has its own longitude, latitude, field index, and detailed observational note.</p>"
+                article += "<p><a href='/queued-reading'>Open the independent field reading</a></p>"
                 self.send(200, "text/html", article.encode())
+            case "/queued-reading":
+                self.send(200, "text/html", b"<title>Independent reading</title><h1>Independent field reading</h1>")
             case "/revalidate-style":
                 self.send(200, "text/html", b"<link rel=stylesheet href='/assets/may-change.css'><h1>Volatile style on a field note</h1><a href='/cached-landmark'>Next ordinary landmark</a>", directives=("max-age=120",))
             case "/assets/may-change.css":
@@ -321,6 +326,7 @@ def main():
         foreign = stack.enter_context(OwnedServer(work, "normal", "must-not-connect"))
         wrong_host = stack.enter_context(OwnedServer(work, "mismatch", "must-not-load"))
         fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        fixture.activate_marker = out / "article" / "activate-queued"
         mode = "--https-lab-native-smoke" if opts.native else "--https-lab-smoke"
         common = [str(binary), mode, str(fixture.server_port), str(work / "trusted.pem"), str(out / "article")]
         code = subprocess.run(common, cwd=work, timeout=65, check=False).returncode
@@ -385,6 +391,9 @@ def main():
         for route in ("/articles/map.png", "/articles/unavailable-large.png"):
             if sum(e["path"] == route for e in rows) != 1:
                 raise RuntimeError(f"Responsive image fallback changed the bounded resource receipt: {route}")
+        queued = [e for e in rows if e["path"] == "/queued-reading"]
+        if len(queued) != 1 or not queued[0]["activation_proved"]:
+            raise RuntimeError("The deferred tab made a request before the browser actually selected it")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
@@ -437,6 +446,7 @@ def main():
             "verified_article_table_reserves_spanning_row_and_column": True,
             "direct_css_import_uses_final_approved_stylesheet_location": True,
             "remote_image_draws_plain_approved_src_when_srcset_variant_is_missing": True,
+            "middle_click_queues_only_approved_address_until_activating_same_identity_tab": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),

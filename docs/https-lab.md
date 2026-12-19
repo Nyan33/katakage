@@ -71,8 +71,11 @@ chain and server-name checks still apply.
   approved and received `img src`, and then to alt text if both are missing.
   Painting never issues a new request or tries the local filesystem.
 - Links from a web article cannot route to a selected fixture folder or to
-  internal browser commands. Only browser chrome actions keep their normal
-  local authority. Remote documents and assets have no local path; the
+  internal browser commands. Middle click or the background-link keyboard
+  action queues only an approved same-origin address in the declared
+  container of the foreground tab. It starts no network while in the
+  background, has no saved URL, and is rechecked when you select the tab.
+  Only browser chrome actions keep their normal local authority. Remote documents and assets have no local path; the
   child transport receives only one test port and PEM bytes, never the path to
   the CA, a fixture directory or a profile. Its environment is cleared (apart
   from the Windows system directory needed by the native loader). Before any

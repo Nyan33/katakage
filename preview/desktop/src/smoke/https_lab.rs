@@ -589,11 +589,11 @@ impl Flow {
             5 => {
                 page(u, app, &first, HEADING)?;
                 self.tabs_before = app.borrow().browser.tabs.len();
-                middle_label(u, app, "Open an unavailable title")?;
+                middle_label(u, app, "Open local browser document")?;
                 expect(
                     app.borrow().browser.tabs.len() == self.tabs_before
                         && !app.borrow().https_pending()
-                        && note().contains("require an approved HTTPS origin"),
+                        && note().contains("approved HTTPS"),
                     "Opening a background tab did not preserve the website/local-document boundary",
                 )?;
                 click_label(u, app, "Open an unavailable title")?;
@@ -1410,7 +1410,7 @@ impl Flow {
                     "Restarting Back after Stop found no original history step",
                 )?;
             }
-            _ => {
+            57 => {
                 page(
                     u,
                     app,
@@ -1423,6 +1423,79 @@ impl Flow {
                     "Background cached Back lost the exact offset or next history item",
                 )?;
                 println!("PASS large cached history is prepared off the UI thread, canceled with the ordinary Stop button, and restored without an HTTP re-fetch.");
+                self.tabs_before = app.borrow().browser.tabs.len();
+                self.old_tab = app.borrow().browser.active().id;
+                self.hold = Instant::now() + Duration::from_millis(330);
+                middle_label(u, app, "Open the independent field reading")?;
+                let b = app.borrow();
+                expect(b.browser.tabs.len() == self.tabs_before + 1
+                    && b.browser.active().id == self.old_tab && !b.https_pending()
+                    && u.get_tabs().iter().any(|tab| tab.title == "Queued HTTPS page"),
+                    "A genuine Middle click failed to leave an unopened same-container tab without changing the displayed article")?;
+            }
+            58 => {
+                if Instant::now() < self.hold {
+                    return Ok(false);
+                }
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-atlas", self.origin),
+                    "Large cached field atlas",
+                )?;
+                let tabs = u.get_tabs();
+                let (i, tab) = tabs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, tab)| tab.title == "Queued HTTPS page")
+                    .ok_or("The queued reading tab was not in the real rail")?;
+                fs::write(
+                    out.join("activate-queued"),
+                    b"browser control will now select the approved tab",
+                )
+                .map_err(|e| e.to_string())?;
+                click(
+                    u,
+                    24.,
+                    80. + i as f32 * 40. + if tab.below_divider { 8. } else { 0. },
+                );
+                let b = app.borrow();
+                expect(b.browser.active().id == tab.id as u64
+                    && b.browser.active().id != self.old_tab
+                    && b.https_pending() && b.view.is_none() && u.get_address().is_empty()
+                    && u.get_page_image().size().width == 0,
+                    "Selecting the queued tab did not start its own verified request from an empty surface")?;
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/queued-reading", self.origin),
+                    "Independent field reading",
+                )?;
+                let b = app.borrow();
+                let prior = b
+                    .browser
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == self.old_tab)
+                    .ok_or("Previously displayed tab is missing")?;
+                expect(
+                    b.browser.active().container == prior.container
+                        && b.browser.active().workspace == prior.workspace
+                        && prior.address() == format!("{}/cached-atlas", self.origin),
+                    "Middle click changed the origin document or mixed the identity/workspace",
+                )?;
+                let saved =
+                    serde_json::to_string(&profile.read()?.ok_or("missing disposable profile")?)
+                        .map_err(|e| e.to_string())?;
+                expect(
+                    !saved.contains("Queued HTTPS page")
+                        && !saved.contains("queued-reading")
+                        && !saved.contains("localhost:"),
+                    "The queued or resolved address leaked into the normal profile",
+                )?;
+                println!("PASS Middle click queues only an approved same-origin tab; a real selection starts its first TLS request without changing identity.");
                 return Ok(true);
             }
         }

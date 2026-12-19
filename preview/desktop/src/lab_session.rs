@@ -193,6 +193,7 @@ pub(super) struct Lab {
     mounted_prepared: u32,
     geometry_retries: u32,
     network_epoch: u64,
+    deferred: std::collections::BTreeMap<model::Id, (Partition, Url)>,
     worker: Option<Worker>,
     poll: Timer,
     owner: Weak<RefCell<App>>,
@@ -259,6 +260,7 @@ impl App {
         self.cancel_https();
         self.clear_https_error();
         self.lab.network_epoch = self.lab.network_epoch.saturating_add(1);
+        self.lab.deferred.clear();
     }
     pub(super) fn https_enabled(&self) -> bool {
         self.standalone_name.is_none() && self.lab.worker.is_some()
@@ -317,28 +319,91 @@ impl App {
     }
     /// A link in a web document has only the authority to resolve against the
     /// verified origin of the document. There is deliberately no local fallback.
+    fn approved_article_link(&self, current: &str, reference: &str) -> Result<Url, Error> {
+        let origin = self.lab.worker.as_ref().ok_or(Error::DeniedOrigin)?.origin;
+        let url = origin.typed(current)?;
+        // Fragment-only destinations stay in the response resource; author
+        // bases are applied only to independent addresses.
+        let base = if reference.trim_matches(' ').starts_with('#') {
+            url
+        } else {
+            self.browser
+                .web_link_base(current)
+                .and_then(|base| origin.typed(base).ok())
+                .unwrap_or(url)
+        };
+        origin.follow(&base, reference)
+    }
+    pub(super) fn defer_https_link(&mut self, reference: &str) -> Option<bool> {
+        let active = self.browser.active();
+        let current = active.place().web_address()?;
+        let (from, scope) = (active.id, active.container);
+        // No network starts from a background click. The destination is
+        // kept out of Tab serialization and re-approved on activation.
+        let target = match self.approved_article_link(current, reference) {
+            Ok(url) => url,
+            Err(e) => {
+                self.notice = e.to_string();
+                self.sync_views(false);
+                return Some(false);
+            }
+        };
+        let id = match self.browser.new_tab(scope) {
+            Ok(id) => id,
+            Err(e) => {
+                self.notice = e;
+                self.sync_views(false);
+                return Some(false);
+            }
+        };
+        if let Err(e) = self.browser.select(from) {
+            self.notice = e;
+            self.sync_views(false);
+            return Some(false);
+        }
+        let partition = Partition {
+            epoch: self.lab.network_epoch,
+            container: scope,
+        };
+        self.lab.deferred.insert(id, (partition, target));
+        self.notice.clear();
+        // Existing local tabs may be saved by subsequent ordinary actions.
+        // Neither the deferred address nor the queued label enters that data.
+        self.sync_views(false);
+        Some(true)
+    }
+    pub(super) fn has_deferred_https(&self, id: model::Id) -> bool {
+        self.lab.deferred.contains_key(&id)
+    }
+    pub(super) fn discard_deferred_https(&mut self, id: model::Id) {
+        self.lab.deferred.remove(&id);
+    }
+    pub(super) fn activate_deferred_https(&mut self) -> bool {
+        let tab = self.browser.active();
+        let Some((scope, target)) = self.lab.deferred.remove(&tab.id) else {
+            return false;
+        };
+        let Some(worker) = self.lab.worker.as_ref() else {
+            return false;
+        };
+        if tab.place() != &model::Place::New
+            || scope.epoch != self.lab.network_epoch
+            || scope.container != tab.container
+        {
+            return false;
+        }
+        let Ok(approved) = worker.origin.typed(target.as_str()) else {
+            return false;
+        };
+        self.reset_view(None);
+        self.start_https(Ok(approved));
+        true
+    }
     pub(super) fn follow_https(&mut self, reference: &str) -> bool {
         let Some(current) = self.browser.active().place().web_address() else {
             return false;
         };
-        let Some(worker) = self.lab.worker.as_ref() else {
-            self.https_notice(Error::DeniedOrigin.to_string());
-            return true;
-        };
-        let origin = worker.origin;
-        let result = origin.typed(current).and_then(|url| {
-            // Fragment-only destinations stay in the document the reader can
-            // see; a base URL never changes the verified address or history.
-            let base = if reference.trim_matches(' ').starts_with('#') {
-                url
-            } else {
-                self.browser
-                    .web_link_base(current)
-                    .and_then(|b| origin.typed(b).ok())
-                    .unwrap_or(url)
-            };
-            origin.follow(&base, reference)
-        });
+        let result = self.approved_article_link(current, reference);
         if let Ok(target) = &result {
             if model::web_document_key(current) == model::web_document_key(target.as_str())
                 && self.browser.has_web_document(target.as_str())

@@ -465,6 +465,10 @@ impl App {
         self.query.clear();
     }
     fn mount_selected(&mut self, prepared: Option<Option<View>>) {
+        #[cfg(feature = "https-lab")]
+        if prepared.is_none() && self.activate_deferred_https() {
+            return;
+        }
         let result = prepared.map_or_else(|| self.browser.mount(), Ok);
         match result {
             Ok(v) => self.reset_view(v),
@@ -564,13 +568,22 @@ impl App {
                 .into_iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let icon = docbadge::make(&p.title, &p.address());
+                    #[cfg(feature = "https-lab")]
+                    let deferred = self.has_deferred_https(p.id);
+                    #[cfg(not(feature = "https-lab"))]
+                    let deferred = false;
+                    let title = if deferred {
+                        "Queued HTTPS page"
+                    } else {
+                        &p.title
+                    };
+                    let icon = docbadge::make(title, &p.address());
                     TabItem {
                         id: p.id as i32,
                         title: if interstitial && p.id == t.id {
                             u.get_error_title()
                         } else {
-                            p.title.clone().into()
+                            title.into()
                         },
                         active: p.id == t.id,
                         icon: self.image_for(p.place()),
@@ -856,6 +869,10 @@ impl App {
         if self.standalone_name.is_some() {
             return false;
         }
+        #[cfg(feature = "https-lab")]
+        if let Some(done) = self.defer_https_link(href) {
+            return done;
+        }
         if let Err(message) = self.browser.link_in_background(href) {
             self.notice = message;
             self.sync_views(false);
@@ -1020,6 +1037,8 @@ impl App {
                 let id = act[10..].parse().map_err(|_| "Unknown tab")?;
                 let was_active = self.browser.active().id == id;
                 self.browser.close(id)?;
+                #[cfg(feature = "https-lab")]
+                self.discard_deferred_https(id);
                 self.games.remove(&id);
                 self.offline_games.remove(&id);
                 self.document_states.retain(|(tab, _, _)| *tab != id);
@@ -1126,6 +1145,8 @@ impl App {
             "close" => {
                 let id = self.browser.active().id;
                 self.browser.close(id)?;
+                #[cfg(feature = "https-lab")]
+                self.discard_deferred_https(id);
                 self.games.remove(&id);
                 self.offline_games.remove(&id);
                 self.mount_selected(None);
