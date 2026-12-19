@@ -1451,7 +1451,8 @@ fn run() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-game-provider")) {
         return native_game_probe::run(&PathBuf::from(
-            args.next().ok_or("--native-game-provider needs a new output directory")?,
+            args.next()
+                .ok_or("--native-game-provider needs a new output directory")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-folder-driver")) {
