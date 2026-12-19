@@ -107,6 +107,7 @@ class OwnedServer(http.server.ThreadingHTTPServer):
         self.mode = mode
         self.foreign = foreign
         self.benchmark_path = None
+        self.slow_done_ns = 0
         super().__init__(("127.0.0.1", 0), Handler)
         self.socket.settimeout(0.5)
         self.ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -199,8 +200,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 stage.write_text(str(time.perf_counter_ns()), encoding="ascii")
                 stage.replace(d / "slow-finished")
             case "/slow":
-                time.sleep(1.0)
+                time.sleep(1.25)
                 self.send(200, "text/html", b"<title>Late page</title><p>Must not replace another tab.</p>")
+                self.server.slow_done_ns = time.perf_counter_ns()
             case _:
                 self.send(404, "text/html", b"<title>Not found</title><p>Unsuccessful response is not a document.</p>")
 
@@ -235,6 +237,9 @@ def main():
         if reqs != EXPECTED:
             raise RuntimeError(f"Unexpected controlled traffic {sorted(reqs)}")
         rows = list(fixture.events)
+        second_hits = [e["time_ns"] for e in rows if e["path"] == "/articles/second.html"]
+        if len(second_hits) != 2 or not (second_hits[-1] < fixture.slow_done_ns):
+            raise RuntimeError("The replacement tab waited behind the cancelled HTTP response")
         if foreign.connections or foreign.events:
             raise RuntimeError("Cross-origin address, redirect or asset reached the other server")
         for peer, ca, suffix in ((fixture, "untrusted.pem", "unknown-ca"),
@@ -255,6 +260,7 @@ def main():
             "entry": "ordinary address field (typing and Return)",
             "surface": "own Winit surface" if opts.native else "offscreen exact desktop component",
             "requests": sorted(reqs),
+            "replacement_started_before_cancelled_response": True,
             "cross_origin_tcp_connections": 0,
             "cross_origin_http_requests": 0,
             "unknown_ca_http_requests": 0,

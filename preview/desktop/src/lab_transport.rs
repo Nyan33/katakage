@@ -2,14 +2,12 @@
 //! Origin validation precedes every request; network-controlled data stays in memory.
 use katakage::web_document::{ImageMedia, Kind, StaticResources, WebMarkup};
 use reqwest::{
-    blocking::{Client, Response},
     header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION},
-    Certificate,
+    Certificate, Client, Response,
 };
 use std::{
     collections::HashMap,
     fmt,
-    io::Read,
     net::{Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -204,7 +202,7 @@ impl Transport {
     pub(super) fn origin(&self) -> Origin {
         self.origin
     }
-    fn get(
+    async fn get(
         &self,
         start: Url,
         accept: &'static str,
@@ -225,6 +223,7 @@ impl Transport {
                 .header(ACCEPT_ENCODING, "identity")
                 .timeout(timeout)
                 .send()
+                .await
                 .map_err(|_| Error::Transport)?;
             budget.check()?;
             if response.remote_addr() != Some(self.origin.socket()) {
@@ -257,14 +256,14 @@ impl Transport {
         }
         Err(Error::Redirect)
     }
-    pub(super) fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Error> {
+    pub(super) async fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Error> {
         let mut budget = Budget::new(canceled);
-        let (url, html) = self.get(start, "text/html", &mut budget)?;
+        let (url, html) = self.get(start, "text/html", &mut budget).await?;
         if media(&html).as_deref() != Some("text/html") {
             return Err(Error::Format);
         }
-        let source =
-            String::from_utf8(body(html, HTML_LIMIT, &mut budget)?).map_err(|_| Error::Format)?;
+        let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await?)
+            .map_err(|_| Error::Format)?;
         let markup = WebMarkup::parse(&source).map_err(|_| Error::Format)?;
         drop(source);
         let list = markup.asset_references();
@@ -286,9 +285,15 @@ impl Transport {
             };
             target.set_fragment(None);
             let key = (kind, target.as_str().to_owned());
-            let payload = fetched
-                .entry(key)
-                .or_insert_with(|| self.asset(kind, target, &mut budget).ok());
+            // A relative URL may be named by several references. Network
+            // deduplication remains per document, not across origins or sessions.
+            let payload = match fetched.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let loaded = self.asset(kind, target, &mut budget).await.ok();
+                    e.insert(loaded)
+                }
+            };
             let installed = match payload {
                 Some(Payload::Css(data)) => assets.add_style(raw, data.clone()),
                 Some(Payload::Picture(kind, data)) => assets.add_image(raw, *kind, data.clone()),
@@ -306,20 +311,26 @@ impl Transport {
             missing_assets: missing,
         })
     }
-    fn asset(&self, kind: Kind, target: Url, budget: &mut Budget<'_>) -> Result<Payload, Error> {
+    async fn asset(
+        &self,
+        kind: Kind,
+        target: Url,
+        budget: &mut Budget<'_>,
+    ) -> Result<Payload, Error> {
         match kind {
             Kind::Stylesheet => {
-                let (_, response) = self.get(target, "text/css", budget)?;
+                let (_, response) = self.get(target, "text/css", budget).await?;
                 if media(&response).as_deref() != Some("text/css") {
                     return Err(Error::Format);
                 }
-                let s = String::from_utf8(body(response, STYLE_LIMIT, budget)?)
+                let s = String::from_utf8(body(response, STYLE_LIMIT, budget).await?)
                     .map_err(|_| Error::Format)?;
                 Ok(Payload::Css(s.into()))
             }
             Kind::Image => {
-                let (_, response) =
-                    self.get(target, "image/png, image/jpeg, image/svg+xml", budget)?;
+                let (_, response) = self
+                    .get(target, "image/png, image/jpeg, image/svg+xml", budget)
+                    .await?;
                 let kind = match media(&response).as_deref() {
                     Some("image/png") => ImageMedia::Png,
                     Some("image/jpeg") => ImageMedia::Jpeg,
@@ -328,7 +339,7 @@ impl Transport {
                 };
                 Ok(Payload::Picture(
                     kind,
-                    body(response, IMAGE_LIMIT, budget)?.into(),
+                    body(response, IMAGE_LIMIT, budget).await?.into(),
                 ))
             }
         }
@@ -339,7 +350,7 @@ fn media(res: &Response) -> Option<String> {
     let mime = heads.next()?.to_str().ok()?.split(';').next()?.trim();
     heads.next().is_none().then(|| mime.to_ascii_lowercase())
 }
-fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Error> {
+async fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Error> {
     let limit = limit.min(TOTAL_LIMIT.saturating_sub(budget.bytes));
     if resp.headers().get_all(CONTENT_ENCODING).iter().any(|h| {
         !h.to_str()
@@ -352,22 +363,19 @@ fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Result<Vec
         return Err(Error::TooLarge);
     }
     let mut buf = Vec::new();
-    let mut chunk = [0; 8192];
     loop {
         budget.check()?;
-        let amount = (limit.saturating_sub(buf.len()) + 1).min(chunk.len());
-        let n = resp
-            .read(&mut chunk[..amount])
-            .map_err(|_| Error::Transport)?;
+        let data = resp.chunk().await.map_err(|_| Error::Transport)?;
         budget.check()?;
-        if n == 0 {
+        let Some(chunk) = data else {
             return Ok(buf);
-        }
-        budget.bytes += n;
-        if buf.len() + n > limit {
+        };
+        if chunk.len() > limit.saturating_sub(buf.len()) {
+            budget.bytes = budget.bytes.saturating_add(chunk.len());
             return Err(Error::TooLarge);
         }
-        buf.extend_from_slice(&chunk[..n]);
+        budget.bytes += chunk.len();
+        buf.extend_from_slice(&chunk);
     }
 }
 

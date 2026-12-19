@@ -7,7 +7,7 @@ const FIRST: &str = "/articles/katakage.html";
 const SECOND: &str = "/articles/second.html";
 const HEADING: &str = "Reading Lab: Lunar Cartography";
 const LOCAL: &str = "Separate local fixture text";
-const HOLD: Duration = Duration::from_millis(1000);
+const HOLD: Duration = Duration::from_millis(1350);
 
 fn enter(u: &ShellWindow, s: &str) -> Result<(), String> {
     chord(
@@ -151,6 +151,7 @@ impl Flow {
         let kept = || {
             let a = app.borrow();
             expect(a.browser.active().address() == first
+                && u.get_address().as_str() == first
                 && a.browser.active().can_back() && a.browser.active().can_forward()
                 && !u.get_game_visible()
                 && a.scene.as_ref().is_some_and(|s| !s.find(HEADING, 1).is_empty() && s.find(LOCAL,1).is_empty()),
@@ -348,20 +349,31 @@ impl Flow {
                     "the slow real response did not remain pending during ordinary input",
                 )?;
                 chord(u, Key::Control, "t");
+                {
+                    let b = app.borrow();
+                    expect(
+                        b.browser.active().id != self.old_tab
+                            && b.browser.active().place() == &model::Place::New
+                            && b.view.is_none(),
+                        "opening another tab must not wait for or reuse the outstanding document",
+                    )?;
+                }
+                enter(u, &second)?;
+                expect(
+                    app.borrow().https_pending(),
+                    "replacement tab did not submit the new approved HTTPS address",
+                )?;
                 self.hold = Instant::now() + HOLD;
             }
             17 => {
                 if Instant::now() < self.hold {
                     return Ok(false);
                 }
-                let active = app.borrow();
+                page(u, app, &second, "Inland contour lines")?;
                 expect(
-                    active.browser.active().id != self.old_tab
-                        && active.browser.active().place() == &model::Place::New
-                        && active.view.is_none(),
-                    "a superseded HTTPS request replaced the new tab",
+                    app.borrow().browser.active().id != self.old_tab,
+                    "the completed replacement belonged to the wrong tab",
                 )?;
-                drop(active);
                 chord(u, Key::Control, "w");
             }
             18 => {

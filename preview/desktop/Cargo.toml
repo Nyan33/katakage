@@ -8,12 +8,13 @@ description = "Native local-fixture shell for the Katakage engine"
 
 [features]
 default = []
-https-lab = ["dep:reqwest", "dep:url"]
+https-lab = ["dep:reqwest", "dep:tokio", "dep:url"]
 qa-local-apps = ["dep:raw-window-handle"]
 
 [dependencies]
 # The opt-in fixture browser uses Rustls for ordinary certificate and name validation.
-reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-manual-roots"], optional = true }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-manual-roots"], optional = true }
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }
 url = { version = "=2.5.9", optional = true }
 katakage = { path = "../.." }
 slint = { version = "=1.13.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "raw-window-handle-06", "accessibility", "unstable-winit-030"] }

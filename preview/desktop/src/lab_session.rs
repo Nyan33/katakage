@@ -17,12 +17,14 @@ use std::{
     thread,
     time::Duration,
 };
+use tokio::sync::oneshot;
 use url::Url;
 
 type LoadResult = Result<Article, Error>;
 struct Job {
     target: Url,
     canceled: Arc<AtomicBool>,
+    cancel_request: oneshot::Receiver<()>,
     reply: Sender<LoadResult>,
 }
 #[derive(Default)]
@@ -38,6 +40,12 @@ struct Worker {
 impl Worker {
     fn new(transport: Transport) -> Result<Self, String> {
         let origin = transport.origin();
+        // Owned I/O runtime driven on this single background worker, not by
+        // the UI. No task or runtime is created in the ordinary browser.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Cannot prepare HTTPS lab I/O.")?;
         let queue: Shared = Default::default();
         let shared = queue.clone();
         thread::Builder::new()
@@ -56,8 +64,23 @@ impl Worker {
                 };
                 drop(guard);
                 if !job.canceled.load(Ordering::Acquire) {
-                    let result = transport.load(job.target, &job.canceled);
-                    let _ = job.reply.send(result);
+                    let Job {
+                        target,
+                        canceled,
+                        mut cancel_request,
+                        reply,
+                    } = job;
+                    let result = runtime.block_on(async {
+                        tokio::select! {
+                            // Drop the outstanding HTTP future as soon as the
+                            // user leaves its route. No need to wait for the
+                            // remote machine to send headers or body data.
+                            biased;
+                            _ = &mut cancel_request => Err(Error::Superseded),
+                            result = transport.load(target, &canceled) => result,
+                        }
+                    });
+                    let _ = reply.send(result);
                 }
             })
             .map_err(|_| "Cannot start the HTTPS lab worker.")?;
@@ -82,11 +105,15 @@ struct Pending {
     tab: model::Id,
     container: model::Id,
     canceled: Arc<AtomicBool>,
+    cancel_request: Option<oneshot::Sender<()>>,
     response: Receiver<LoadResult>,
 }
 impl Drop for Pending {
     fn drop(&mut self) {
         self.canceled.store(true, Ordering::Release);
+        if let Some(cancel) = self.cancel_request.take() {
+            let _ = cancel.send(());
+        }
     }
 }
 #[derive(Default)]
@@ -212,17 +239,20 @@ impl App {
             return;
         };
         let (reply, response) = mpsc::channel();
+        let (signal_cancel, cancel_request) = oneshot::channel();
         let canceled = Arc::new(AtomicBool::new(false));
         let tab = self.browser.active();
         self.lab.pending = Some(Pending {
             tab: tab.id,
             container: tab.container,
             canceled: canceled.clone(),
+            cancel_request: Some(signal_cancel),
             response,
         });
         worker.enqueue(Job {
             target,
             canceled,
+            cancel_request,
             reply,
         });
         let owner = self.lab.owner.clone();

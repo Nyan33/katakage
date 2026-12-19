@@ -50,11 +50,34 @@ chain and server-name checks still apply.
   network worker receives no filesystem roots or profile data. This is
   source/capability separation in the supported code paths, not a claim of
   a hardened OS renderer sandbox.
+- Leaving an in-flight route drops its HTTP future so a replacement tab can load
+  without waiting for the old server. The old server may finish work it already
+  accepted; no stale results are mounted. Only one job runs at a time and only
+  the newest queued navigation is retained.
 - Remote content remains in bounded session memory, and only the active
   container can reuse its cached articles. Back/Forward can reuse up to
   eight cached articles across the lab session without parsing their HTML again; an older evicted document
   can be typed again. No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab.
+
+## Repeatable measurements
+
+Run the development performance fixture with the separately built lab binary:
+
+```text
+python3 preview/desktop/tests/https_benchmark.py PATH_TO_KATAKAGE_DESKTOP EMPTY_OUTPUT_DIR --count 9
+```
+
+This profiles fresh processes on the same host, not a cold-rebooted operating
+system, and uses the exact offscreen UI at 900 by 620 pixels. It reports
+process-start-to-render, address Return to the first real article frame,
+Reload, cached Back, time to paint a new tab during a held response, and time
+to draw a replacement article after cancelling that response. The fixture
+holds one TLS response for 1.25 seconds and can tell whether the new request
+started before the hold finished. Timings are local loopback with fresh
+sessions and bounded resources; they are not public-web or Wikipedia timings.
+Working set measures the browser child only; it does not include the Python
+fixture. The Windows check also reports the process private committed memory.
 
 ## Next milestone: real Wikipedia
 
