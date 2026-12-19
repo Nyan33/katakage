@@ -5,6 +5,8 @@ mod docsem;
 mod findbar;
 mod frame;
 #[cfg(feature = "https-lab")]
+mod lab_error;
+#[cfg(feature = "https-lab")]
 mod lab_session;
 #[cfg(feature = "https-lab")]
 mod lab_transport;
@@ -409,7 +411,10 @@ impl App {
     }
     fn reset_view(&mut self, mut v: Option<View>) {
         #[cfg(feature = "https-lab")]
-        self.cancel_https();
+        {
+            self.cancel_https();
+            self.clear_https_error();
+        }
         self.reset_completions();
         self.wheel_fraction = 0.;
         self.remember_disclosures();
@@ -473,12 +478,27 @@ impl App {
         }
         self.refresh_corner_dpi();
         self.sync_game(&u);
+        #[cfg(feature = "https-lab")]
+        {
+            u.set_https_lab_enabled(self.https_enabled());
+            self.sync_https_error(&u);
+        }
         let t = self.browser.active();
+        let interstitial = u.get_error_visible();
         u.set_window_title(
             self.standalone_name
                 .as_ref()
                 .map(|name| name.clone())
-                .unwrap_or_else(|| format!("{} | Katakage", t.title))
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} | Katakage",
+                        if interstitial {
+                            u.get_error_title().to_string()
+                        } else {
+                            t.title.clone()
+                        }
+                    )
+                })
                 .into(),
         );
         u.set_workspace_title(self.browser.workspace().name.clone().into());
@@ -493,18 +513,23 @@ impl App {
                 .into(),
         );
         self.sync_find();
-        u.set_is_new(t.place() == &Place::New);
-        #[cfg(feature = "https-lab")]
-        u.set_https_lab_enabled(self.https_enabled());
-        u.set_web_preview(t.place().web_address().is_some());
+        u.set_is_new(t.place() == &Place::New && !interstitial);
+        u.set_web_preview(t.place().web_address().is_some() || u.get_error_visible());
         u.set_missing_file(t.place().path().is_some() && self.view.is_none());
         u.set_collapsed(self.compact);
         u.set_classic(self.classic);
         u.set_bookmarked(self.browser.marked());
-        u.set_back_enabled(t.can_back());
-        u.set_forward_enabled(t.can_forward());
+        u.set_back_enabled(t.can_back() || interstitial);
+        u.set_forward_enabled(t.can_forward() && !interstitial);
         u.set_notice(self.notice.as_str().into());
         if reset_address {
+            #[cfg(feature = "https-lab")]
+            if let Some(address) = self.https_error_address() {
+                u.set_address(address.into());
+            } else {
+                u.set_address(t.address().into());
+            }
+            #[cfg(not(feature = "https-lab"))]
             u.set_address(t.address().into());
         }
         u.set_query(self.query.as_str().into());
@@ -520,10 +545,14 @@ impl App {
                     let icon = docbadge::make(&p.title, &p.address());
                     TabItem {
                         id: p.id as i32,
-                        title: p.title.clone().into(),
+                        title: if interstitial && p.id == t.id {
+                            u.get_error_title()
+                        } else {
+                            p.title.clone().into()
+                        },
                         active: p.id == t.id,
                         icon: self.image_for(p.place()),
-                        is_new: p.place() == &Place::New,
+                        is_new: p.place() == &Place::New && !(interstitial && p.id == t.id),
                         pinned: p.pinned,
                         below_divider: gap && i >= pinned,
                         starts_group: gap && i == pinned,
@@ -560,7 +589,9 @@ impl App {
     }
     fn restore_content_focus(&self) {
         if let Some(u) = self.ui.upgrade() {
-            if self.find.opened {
+            if u.get_error_visible() {
+                u.invoke_focus_error();
+            } else if self.find.opened {
                 u.invoke_focus_find();
             } else if self.game_active() {
                 u.invoke_focus_game();
@@ -1101,7 +1132,9 @@ impl App {
             }
             "back" | "forward" => {
                 #[cfg(feature = "https-lab")]
-                self.cancel_https();
+                if self.leave_https_error(act == "back") {
+                    return Ok(());
+                }
                 let v = self.browser.travel(if act == "back" { -1 } else { 1 })?;
                 self.reset_view(v);
                 sync_addr = true;
@@ -1254,6 +1287,11 @@ fn wire_with_picker(
     let game = a.clone();
     u.on_game_play(move |i| game.borrow_mut().play_game(i));
     let game = a.clone();
+    #[cfg(feature = "https-lab")]
+    {
+        let owner = a.clone();
+        u.on_error_command(move |command| owner.borrow_mut().https_error_command(command.as_str()));
+    }
     u.on_game_reset(move || {
         let mut a = game.borrow_mut();
         if let Some(u) = a.ui.upgrade() {
@@ -1672,7 +1710,10 @@ fn run() -> Result<(), String> {
     }
     #[cfg(feature = "https-lab")]
     if let Some(
-        mode @ ("--https-lab-smoke" | "--https-lab-native-smoke" | "--https-lab-certificate-smoke"),
+        mode @ ("--https-lab-smoke"
+        | "--https-lab-native-smoke"
+        | "--https-lab-certificate-smoke"
+        | "--https-lab-network-smoke"),
     ) = first.as_deref().and_then(|s| s.to_str())
     {
         let port = args
@@ -1689,7 +1730,11 @@ fn run() -> Result<(), String> {
             &ca,
             &out,
             mode == "--https-lab-native-smoke",
-            mode == "--https-lab-certificate-smoke",
+            match mode {
+                "--https-lab-certificate-smoke" => smoke::https_lab::Scenario::Certificate,
+                "--https-lab-network-smoke" => smoke::https_lab::Scenario::Network,
+                _ => smoke::https_lab::Scenario::Article,
+            },
         );
     }
     #[cfg(feature = "https-lab")]

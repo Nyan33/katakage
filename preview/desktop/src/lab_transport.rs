@@ -32,6 +32,7 @@ pub(super) enum Error {
     DeniedOrigin,
     InvalidTrust,
     Transport,
+    CertificateRejected,
     Http(u16),
     Redirect,
     Format,
@@ -45,7 +46,8 @@ impl fmt::Display for Error {
             Self::InvalidUrl => f.write_str("Enter an explicit HTTPS address for the local test server."),
             Self::DeniedOrigin => f.write_str("Only this session's approved HTTPS test origin is allowed. Local files and other origins are blocked."),
             Self::InvalidTrust => f.write_str("The test CA could not be loaded."),
-            Self::Transport => f.write_str("Secure connection to the test server failed. Check the server and its certificate."),
+            Self::Transport => f.write_str("The test server could not be reached or the response was interrupted."),
+            Self::CertificateRejected => f.write_str("The test server certificate was rejected."),
             Self::Http(code) => write!(f, "The test server returned HTTP {code}."),
             Self::Redirect => f.write_str("The test server sent an invalid or repeated redirect."),
             Self::Format => f.write_str("This test response is not a supported UTF-8 HTML document."),
@@ -115,6 +117,34 @@ fn strict_reference(s: &str) -> Result<(), Error> {
         return Err(Error::DeniedOrigin);
     }
     Ok(())
+}
+
+/// The approved URL at which a request failed, after any validated redirects.
+pub(super) struct Failure {
+    pub(super) reason: Error,
+    pub(super) at: Url,
+}
+
+fn request_failure(e: reqwest::Error) -> Error {
+    // Match a verifier error type, not words in an error message. Some
+    // platforms wrap the actual Rustls error inside std::io::Error, whose
+    // source() may skip the wrapped value itself.
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+    for _ in 0..24 {
+        let Some(cause) = next else { break };
+        if matches!(
+            cause.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented)
+        ) {
+            return Error::CertificateRejected;
+        }
+        next = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static))
+            .or_else(|| cause.source());
+    }
+    Error::Transport
 }
 
 pub(super) struct Transport {
@@ -207,14 +237,21 @@ impl Transport {
         start: Url,
         accept: &'static str,
         budget: &mut Budget<'_>,
-    ) -> Result<(Url, Response), Error> {
-        let mut current = self.origin.approve(start)?;
+    ) -> Result<(Url, Response), Failure> {
+        let mut current = self
+            .origin
+            .approve(start.clone())
+            .map_err(|reason| Failure { reason, at: start })?;
         for hop in 0..=3 {
             let mut network = current.clone();
             network.set_fragment(None);
-            let timeout = budget.request()?;
+            let fail = |reason| Failure {
+                reason,
+                at: current.clone(),
+            };
+            let timeout = budget.request().map_err(fail)?;
             if timeout.is_zero() {
-                return Err(Error::Limit);
+                return Err(fail(Error::Limit));
             }
             let response = self
                 .client
@@ -224,47 +261,54 @@ impl Transport {
                 .timeout(timeout)
                 .send()
                 .await
-                .map_err(|_| Error::Transport)?;
-            budget.check()?;
+                .map_err(|e| fail(request_failure(e)))?;
+            budget.check().map_err(fail)?;
             if response.remote_addr() != Some(self.origin.socket()) {
-                return Err(Error::DeniedOrigin);
+                return Err(fail(Error::DeniedOrigin));
             }
             match response.status().as_u16() {
                 301 | 302 | 303 | 307 | 308 => {
                     let mut locations = response.headers().get_all(LOCATION).iter();
                     let reference = locations
                         .next()
-                        .ok_or(Error::Redirect)?
+                        .ok_or_else(|| fail(Error::Redirect))?
                         .to_str()
-                        .map_err(|_| Error::Redirect)?;
+                        .map_err(|_| fail(Error::Redirect))?;
                     if hop == 3 || locations.next().is_some() {
-                        return Err(Error::Redirect);
+                        return Err(fail(Error::Redirect));
                     }
                     // Only the validated next URL can result in a new request.
-                    let mut next = self.origin.follow(&current, reference)?;
+                    let mut next = self.origin.follow(&current, reference).map_err(fail)?;
                     if next.fragment().is_none() {
                         next.set_fragment(current.fragment());
                     }
                     if next == current {
-                        return Err(Error::Redirect);
+                        return Err(fail(Error::Redirect));
                     }
                     current = next;
                 }
                 200 => return Ok((current, response)),
-                code => return Err(Error::Http(code)),
+                code => return Err(fail(Error::Http(code))),
             }
         }
-        Err(Error::Redirect)
+        Err(Failure {
+            reason: Error::Redirect,
+            at: current,
+        })
     }
-    pub(super) async fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Error> {
+    pub(super) async fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Failure> {
         let mut budget = Budget::new(canceled);
         let (url, html) = self.get(start, "text/html", &mut budget).await?;
+        let fail = |reason| Failure {
+            reason,
+            at: url.clone(),
+        };
         if media(&html).as_deref() != Some("text/html") {
-            return Err(Error::Format);
+            return Err(fail(Error::Format));
         }
-        let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await?)
-            .map_err(|_| Error::Format)?;
-        let markup = WebMarkup::parse(&source).map_err(|_| Error::Format)?;
+        let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await.map_err(fail)?)
+            .map_err(|_| fail(Error::Format))?;
+        let markup = WebMarkup::parse(&source).map_err(|_| fail(Error::Format))?;
         drop(source);
         let list = markup.asset_references();
         let mut assets = StaticResources::default();
@@ -273,7 +317,7 @@ impl Transport {
         for (kind, raw) in list {
             match budget.check() {
                 Ok(()) => {}
-                Err(Error::Superseded) => return Err(Error::Superseded),
+                Err(Error::Superseded) => return Err(fail(Error::Superseded)),
                 _ => {
                     missing += 1;
                     continue;
@@ -302,7 +346,7 @@ impl Transport {
             missing += usize::from(!installed);
         }
         if canceled.load(Ordering::Acquire) {
-            return Err(Error::Superseded);
+            return Err(fail(Error::Superseded));
         }
         Ok(Article {
             url,
@@ -319,7 +363,10 @@ impl Transport {
     ) -> Result<Payload, Error> {
         match kind {
             Kind::Stylesheet => {
-                let (_, response) = self.get(target, "text/css", budget).await?;
+                let (_, response) = self
+                    .get(target, "text/css", budget)
+                    .await
+                    .map_err(|f| f.reason)?;
                 if media(&response).as_deref() != Some("text/css") {
                     return Err(Error::Format);
                 }
@@ -330,7 +377,8 @@ impl Transport {
             Kind::Image => {
                 let (_, response) = self
                     .get(target, "image/png, image/jpeg, image/svg+xml", budget)
-                    .await?;
+                    .await
+                    .map_err(|f| f.reason)?;
                 let kind = match media(&response).as_deref() {
                     Some("image/png") => ImageMedia::Png,
                     Some("image/jpeg") => ImageMedia::Jpeg,

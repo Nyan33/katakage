@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import struct
 import subprocess
@@ -46,7 +47,7 @@ SECOND = """<!doctype html><meta charset=utf-8><title>Second Lab Article</title>
 CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{color:#ffd6e5}"
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
-            "/unsupported", "/oversize"}
+            "/unsupported", "/oversize", "/missing-redirect"}
 
 
 def png():
@@ -187,6 +188,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(302, "text/plain", b"", foreign + "/redirected.html")
             case "/downgrade":
                 self.send(302, "text/plain", b"", origin.replace("https:", "http:") + "/downgraded.html")
+            case "/missing-redirect":
+                self.send(302, "text/plain", b"", "/articles/notes.html")
             case "/unsupported":
                 self.send(200, "text/plain", b"<title>Not an HTML document</title>")
             case "/oversize":
@@ -252,6 +255,17 @@ def main():
             after = len(fixture.events) + len(wrong_host.events)
             if before != after or peer.connections <= connections_before or peer.handshake_errors <= tls_fail_before:
                 raise RuntimeError("Expected a genuine failed TLS handshake before any HTTP request")
+        # A port that is correctly assigned but not listening creates an actual
+        # transport failure. It does not imitate an unavailable DNS resolver.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                closed.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            closed.bind(("127.0.0.1", 0))
+            subprocess.run([str(binary), "--https-lab-network-smoke", str(closed.getsockname()[1]),
+                            str(work / "trusted.pem"), str(out / "connection-refused")],
+                           cwd=work, timeout=40, check=True)
+        if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
+            raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
         expected_tls = {"TLSv1.2", "TLSv1.3"}
         if not all(e["loopback"] and e["host_ok"] and e["tls"] in expected_tls
                    and not (e["has_cookie"] or e["has_auth"] or e["has_referer"]) for e in rows):
@@ -265,6 +279,9 @@ def main():
             "cross_origin_http_requests": 0,
             "unknown_ca_http_requests": 0,
             "wrong_hostname_http_requests": 0,
+            "connection_refused": "real reserved but non-listening loopback port",
+            "not_found_requests": 3,
+            "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")

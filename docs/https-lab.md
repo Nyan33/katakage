@@ -27,6 +27,17 @@ HTTP/format/size error handling, cancellation during a live transfer, no cross-o
 address entry and rejection of an unknown CA and wrong hostname. Only
 browser-owned frames and sanitized receipts go into the output directory.
 
+Browser-owned error views distinguish HTTP 404/410, a connection that did not
+complete, and a rejected certificate. This does not use a server error body.
+The failed approved address is shown, including an approved redirect target
+where applicable, while Back restores the last successful page and its
+history. Retry always revalidates the original approved address; certificate
+warnings have no override or retry action. “HTTPS connection verified” refers
+to the connection only and doesn't say anything broader about site safety.
+The lab cannot produce DNS-not-found: its IPv4 loopback address is pinned, and
+an out-of-scope address, refusal or timeout is not classified as a negative DNS
+result.
+
 To open a manually launched fixture session with the special build, use
 `katakage-desktop --https-lab PORT ABSOLUTE_CA_PEM`, then type
 `https://localhost:PORT/…` into the normal address bar. This opens a window,

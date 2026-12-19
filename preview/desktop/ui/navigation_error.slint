@@ -1,0 +1,136 @@
+// Trusted browser surface. Never instantiate HTML from a failed response here.
+component ErrorButton inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-name: label;
+    in property <string> description;
+    in property <bool> primary;
+    in property <bool> interactive: true;
+    callback activated;
+    callback shortcut(KeyEvent) -> EventResult;
+    public function activate() { k.focus(); }
+    height: 36px;
+    border-radius: 6px;
+    background: primary ? (area.has-hover ? #e4a5b7 : #efb4c5) : (area.has-hover ? #353037 : #2a252b);
+    border-width: k.has-focus ? 2px : 1px;
+    border-color: k.has-focus ? #fff2f7 : (primary ? #efb4c5 : #69616b);
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-description: root.description;
+    accessible-enabled: root.interactive;
+    accessible-action-default => { if root.interactive { root.activated(); } }
+    forward-focus: k;
+    Text {
+        width: parent.width; height: parent.height;
+        text: root.label; font-weight: 600; font-size: 13px;
+        horizontal-alignment: center; vertical-alignment: center;
+        color: root.primary ? #251820 : #f1e9ee;
+    }
+    k := FocusScope {
+        enabled: root.interactive;
+        key-pressed(ev) => {
+            if ev.text == Key.Return || ev.text == " " { root.activated(); return accept; }
+            return root.shortcut(ev);
+        }
+    }
+    area := TouchArea {
+        enabled: root.interactive; mouse-cursor: pointer;
+        clicked => { k.focus(); root.activated(); }
+    }
+}
+
+export component NavigationError inherits Rectangle {
+    in property <string> state;
+    in property <string> heading;
+    in property <string> explanation;
+    in property <string> details;
+    in property <string> address;
+    in property <bool> expanded;
+    in property <bool> untrusted;
+    in property <bool> retry-allowed;
+    in property <bool> interactive;
+    out property <length> details-x: content.x + actions.x + details-button.x + details-button.width / 2;
+    out property <length> details-y: content.y + actions.y + details-button.y + details-button.height / 2 + scroll.viewport-y;
+    out property <length> back-x: content.x + actions.x + back.x + back.width / 2;
+    out property <length> retry-x: content.x + actions.x + retry.x + retry.width / 2;
+    callback command(string);
+    callback shortcut(KeyEvent) -> EventResult;
+    public function activate() { back.activate(); }
+    function error-keys(ev: KeyEvent) -> EventResult {
+        if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+            if ev.text == Key.PageDown || ev.text == Key.PageUp {
+                scroll.viewport-y = max(scroll.height - scroll.viewport-height, min(0px, scroll.viewport-y + (ev.text == Key.PageDown ? -scroll.height * 0.8 : scroll.height * 0.8)));
+                return accept;
+            }
+        }
+        return root.shortcut(ev);
+    }
+    changed address => { scroll.viewport-y = 0px; }
+    background: #211f23;
+    accessible-role: none;
+    scroll := Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: self.width;
+        viewport-height: max(self.height, content.y + content.preferred-height + 22px);
+        content := VerticalLayout {
+            x: (root.width - self.width) / 2;
+            y: max(16px, min(55px, root.height*0.095));
+            width: min(568px, max(1px, root.width - 36px));
+            height: self.preferred-height;
+            spacing: 10px;
+            Rectangle {
+                height: 24px;
+                background: transparent;
+                Rectangle { x: 0px; width: 3px; height: 19px; y: 2px; border-radius: 1.5px; background: root.untrusted ? #fb9cb5 : #b8afa9; }
+                Text {
+                    x: 12px; width: max(1px, parent.width - 12px); height: parent.height;
+                    text: root.state; color: root.untrusted ? #fcb4c8 : #e1d3d9;
+                    vertical-alignment: center; font-weight: 680; font-size: 12px;
+                    accessible-role: text; accessible-label: root.state;
+                }
+            }
+            Text {
+                text: root.heading; color: #fbf5f8; font-weight: 700;
+                font-size: root.width < 440px ? 22px : 29px; wrap: word-wrap;
+                accessible-role: text; accessible-label: root.heading;
+            }
+            Text {
+                text: root.explanation; color: #dfd4dd; font-size: 14px; wrap: word-wrap;
+                accessible-role: text; accessible-label: root.explanation;
+            }
+            Rectangle {
+                height: 32px;
+                background: #2a272c; border-radius: 5px;
+                Text {
+                    x: 10px; height: parent.height; width: max(1px, parent.width - 20px);
+                    text: root.address; color: #e0d4da; font-size: 12px;
+                    vertical-alignment: center; overflow: elide;
+                    accessible-role: text; accessible-label: "Address: " + root.address;
+                }
+            }
+            actions := HorizontalLayout {
+                height: 36px; spacing: 6px; alignment: start;
+                back := ErrorButton {
+                    width: 76px; label: "Back"; accessible-name: "Back to the previous page"; primary: true; interactive: root.interactive;
+                    activated => { root.command("back"); } shortcut(ev) => { root.error-keys(ev) }
+                }
+                retry := ErrorButton {
+                    visible: root.retry-allowed;
+                    width: root.retry-allowed ? 76px : 0px;
+                    label: "Retry"; interactive: root.interactive && root.retry-allowed;
+                    activated => { root.command("retry"); } shortcut(ev) => { root.error-keys(ev) }
+                }
+                details-button := ErrorButton {
+                    width: 94px; label: root.expanded ? "Hide details" : "Details";
+                    description: root.expanded ? root.details : "Explain why this page was not loaded";
+                    interactive: root.interactive;
+                    activated => { root.command("details"); } shortcut(ev) => { root.error-keys(ev) }
+                }
+            }
+            if root.expanded : Text {
+                text: root.details; color: #dfd4dd; font-size: 13px; wrap: word-wrap;
+                accessible-role: text; accessible-label: root.details;
+            }
+        }
+    }
+}

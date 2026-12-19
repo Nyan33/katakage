@@ -8,12 +8,14 @@ description = "Native local-fixture shell for the Katakage engine"
 
 [features]
 default = []
-https-lab = ["dep:reqwest", "dep:tokio", "dep:url"]
+https-lab = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:url"]
 qa-local-apps = ["dep:raw-window-handle"]
 
 [dependencies]
 # The opt-in fixture browser uses Rustls for ordinary certificate and name validation.
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-manual-roots"], optional = true }
+# Used only to identify a typed certificate error reported by the existing verifier.
+rustls = { version = "=0.23.49", default-features = false, optional = true }
 tokio = { version = "=1.54.2", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }
 url = { version = "=2.5.9", optional = true }
 katakage = { path = "../.." }

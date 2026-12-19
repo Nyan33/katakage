@@ -1,6 +1,7 @@
 //! Coordinates the optional lab without performing network I/O on the UI thread.
 use super::{
-    lab_transport::{Article, Error, Origin, Transport},
+    lab_error::ErrorPage,
+    lab_transport::{Article, Error, Failure, Origin, Transport},
     model, App, ComponentHandle, Profile, Timer,
 };
 use std::{
@@ -20,7 +21,7 @@ use std::{
 use tokio::sync::oneshot;
 use url::Url;
 
-type LoadResult = Result<Article, Error>;
+type LoadResult = Result<Article, Failure>;
 struct Job {
     target: Url,
     canceled: Arc<AtomicBool>,
@@ -76,8 +77,8 @@ impl Worker {
                             // user leaves its route. No need to wait for the
                             // remote machine to send headers or body data.
                             biased;
-                            _ = &mut cancel_request => Err(Error::Superseded),
-                            result = transport.load(target, &canceled) => result,
+                            _ = &mut cancel_request => Err(Failure {reason: Error::Superseded, at: target.clone()}),
+                            result = transport.load(target.clone(), &canceled) => result,
                         }
                     });
                     let _ = reply.send(result);
@@ -102,6 +103,7 @@ impl Drop for Worker {
     }
 }
 struct Pending {
+    target: Url,
     tab: model::Id,
     container: model::Id,
     canceled: Arc<AtomicBool>,
@@ -119,6 +121,7 @@ impl Drop for Pending {
 #[derive(Default)]
 pub(super) struct Lab {
     pending: Option<Pending>, // A new address invalidates any queued/in-flight result.
+    error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
     worker: Option<Worker>,
     poll: Timer,
     owner: Weak<RefCell<App>>,
@@ -214,6 +217,10 @@ impl App {
         true
     }
     pub(super) fn reload_https(&mut self) -> bool {
+        if self.lab.error_page.is_some() {
+            self.https_error_command("retry");
+            return true;
+        }
         let Some(current) = self.browser.active().place().web_address() else {
             return false;
         };
@@ -228,6 +235,7 @@ impl App {
     }
     fn start_https(&mut self, target: Result<Url, Error>) {
         self.cancel_https();
+        self.clear_https_error();
         let target = match target {
             Ok(v) => v,
             Err(e) => {
@@ -243,6 +251,7 @@ impl App {
         let canceled = Arc::new(AtomicBool::new(false));
         let tab = self.browser.active();
         self.lab.pending = Some(Pending {
+            target: target.clone(),
             tab: tab.id,
             container: tab.container,
             canceled: canceled.clone(),
@@ -270,7 +279,7 @@ impl App {
         self.https_notice("Loading test article…".into());
     }
     pub(super) fn poll_https(&mut self) {
-        let result = match self.lab.pending.as_ref() {
+        let (original, result) = match self.lab.pending.as_ref() {
             None => return,
             Some(p)
                 if p.tab != self.browser.active().id
@@ -280,9 +289,15 @@ impl App {
                 return;
             }
             Some(p) => match p.response.try_recv() {
-                Ok(v) => v,
+                Ok(v) => (p.target.clone(), v),
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err(Error::Transport),
+                Err(TryRecvError::Disconnected) => (
+                    p.target.clone(),
+                    Err(Failure {
+                        reason: Error::Transport,
+                        at: p.target.clone(),
+                    }),
+                ),
             },
         };
         self.cancel_https();
@@ -292,8 +307,84 @@ impl App {
                 let prepared = self.browser.open_web(article);
                 self.commit_https_view(prepared, skipped);
             }
-            Err(Error::Superseded) => {}
-            Err(e) => self.https_notice(e.to_string()),
+            Err(ref f) if f.reason == Error::Superseded => {}
+            Err(Failure { reason, at }) => {
+                if let Some(page) = ErrorPage::from_failure(reason, at, original) {
+                    self.show_https_error(page);
+                } else {
+                    self.https_notice(reason.to_string());
+                }
+            }
+        }
+    }
+    pub(super) fn show_https_error(&mut self, page: ErrorPage) {
+        self.lab.error_page = Some(page);
+        self.panel.clear();
+        self.find = Default::default();
+        self.notice.clear();
+        self.sync_views(true);
+        self.restore_content_focus();
+    }
+    pub(super) fn clear_https_error(&mut self) {
+        self.lab.error_page = None;
+    }
+    pub(super) fn https_error_address(&self) -> Option<&str> {
+        self.lab.error_page.as_ref().map(ErrorPage::address)
+    }
+    pub(super) fn sync_https_error(&self, u: &super::ShellWindow) {
+        let Some(page) = &self.lab.error_page else {
+            u.set_error_visible(false);
+            return;
+        };
+        let (state, title, explanation, details) = page.copy();
+        u.set_error_state(state.into());
+        u.set_error_title(title.into());
+        u.set_error_explanation(explanation.into());
+        u.set_error_details(details.into());
+        u.set_error_expanded(page.expanded);
+        u.set_error_address(page.address().into());
+        u.set_error_untrusted(page.unsafe_connection());
+        u.set_error_can_retry(page.retry().is_some());
+        u.set_error_visible(true);
+    }
+    pub(super) fn leave_https_error(&mut self, back: bool) -> bool {
+        self.cancel_https();
+        if self.lab.error_page.is_none() {
+            return false;
+        }
+        if back {
+            self.clear_https_error();
+            self.sync_views(true);
+            self.restore_content_focus();
+        }
+        true
+    }
+    pub(super) fn https_error_command(&mut self, command: &str) {
+        let Some(page) = self.lab.error_page.as_mut() else {
+            return;
+        };
+        match command {
+            "details" => {
+                page.expanded = !page.expanded;
+                if let Some(u) = self.ui.upgrade() {
+                    u.set_error_expanded(page.expanded);
+                }
+            }
+            "back" => {
+                self.leave_https_error(true);
+            }
+            "retry" => {
+                if let Some(address) = page.retry() {
+                    let result = self
+                        .lab
+                        .worker
+                        .as_ref()
+                        .ok_or(Error::DeniedOrigin)
+                        .and_then(|worker| worker.origin.typed(address.as_str()));
+                    self.start_https(result);
+                }
+            }
+            _ => {}
         }
     }
     fn commit_https_view(

@@ -525,6 +525,11 @@ impl Browser {
         rows.into_iter()
     }
     fn resolve(&self, raw: &str, link: bool) -> Result<Place, String> {
+        // Every entry to the local resolver, including background-tab
+        // navigation, requires a local document or explicit browser UI action.
+        if link && self.active().place().web_address().is_some() {
+            return Err("Web links require an approved HTTPS origin, never a local file.".into());
+        }
         let s = raw.trim();
         if !link {
             match s {
@@ -615,9 +620,6 @@ impl Browser {
         Ok(Some(v))
     }
     pub fn go(&mut self, input: &str, link: bool) -> Result<Option<View>, String> {
-        if link && self.active().place().web_address().is_some() {
-            return Err("Web links require an approved HTTPS origin, never a local file.".into());
-        }
         let p = self.resolve(input, link)?;
         self.open_place(p)
     }

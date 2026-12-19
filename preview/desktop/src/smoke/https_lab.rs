@@ -39,7 +39,11 @@ fn native_back(u: &ShellWindow, forward: bool) {
     };
     click(u, x, y);
 }
-fn click_label(u: &ShellWindow, a: &Rc<RefCell<App>>, name: &str) -> Result<(), String> {
+fn link_point(
+    u: &ShellWindow,
+    a: &Rc<RefCell<App>>,
+    name: &str,
+) -> Result<LogicalPosition, String> {
     let (x, y) = {
         let b = a.borrow();
         let s = b.scene.as_ref().ok_or("no article scene")?;
@@ -59,7 +63,25 @@ fn click_label(u: &ShellWindow, a: &Rc<RefCell<App>>, name: &str) -> Result<(), 
             u.get_page_origin_y() + (y - b.browser.active().scroll) as f32,
         )
     };
-    click(u, x, y);
+    Ok(LogicalPosition::new(x, y))
+}
+fn click_label(u: &ShellWindow, a: &Rc<RefCell<App>>, name: &str) -> Result<(), String> {
+    let point = link_point(u, a, name)?;
+    click(u, point.x, point.y);
+    Ok(())
+}
+fn middle_label(u: &ShellWindow, a: &Rc<RefCell<App>>, name: &str) -> Result<(), String> {
+    let point = link_point(u, a, name)?;
+    u.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: point });
+    u.window().dispatch_event(WindowEvent::PointerPressed {
+        position: point,
+        button: PointerEventButton::Middle,
+    });
+    u.window().dispatch_event(WindowEvent::PointerReleased {
+        position: point,
+        button: PointerEventButton::Middle,
+    });
     Ok(())
 }
 fn page(u: &ShellWindow, a: &Rc<RefCell<App>>, url: &str, phrase: &str) -> Result<(), String> {
@@ -79,6 +101,95 @@ fn page(u: &ShellWindow, a: &Rc<RefCell<App>>, url: &str, phrase: &str) -> Resul
         &format!("first-party text renderer did not paint only the HTTPS article: {phrase}"),
     )
 }
+#[test]
+fn compact_error_panel_owns_focus_and_provider_nodes() {
+    use crate::{lab_error::ErrorPage, lab_transport::Error};
+    use i_slint_core::accessibility::{
+        accessible_descendents, AccessibilityAction, AccessibleStringProperty as Attr,
+    };
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use i_slint_core::window::WindowInner;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path().join("notes.html");
+    fs::write(
+        &seed,
+        "<title>Notes</title><p><a href='#receipt'>Previous document link</a></p>",
+    )
+    .unwrap();
+    let u = ShellWindow::new().unwrap();
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true).unwrap()));
+    wire(&u, &app);
+    u.show().unwrap();
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    u.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    u.window().set_size(LogicalSize::new(350., 320.));
+    app.borrow_mut().nav("notes.html", false);
+    scene(&off, &u, &app, tmp.path(), "previous.png").unwrap();
+    let named = || {
+        let mut pending = vec![ItemRc::new(
+            WindowInner::from_pub(u.window()).component(),
+            0,
+        )];
+        let mut named = Vec::new();
+        while let Some(node) = pending.pop() {
+            if !node.is_visible() {
+                continue;
+            }
+            pending.extend(accessible_descendents(&node));
+            if let Some(n) = node.accessible_string_property(Attr::Label) {
+                named.push((n.to_string(), node));
+            }
+        }
+        named
+    };
+    assert!(named().iter().any(|(l, _)| l == "Previous document link"));
+    let url = url::Url::parse("https://localhost:8449/article").unwrap();
+    app.borrow_mut().show_https_error(
+        ErrorPage::from_failure(Error::CertificateRejected, url.clone(), url.clone()).unwrap(),
+    );
+    scene(&off, &u, &app, tmp.path(), "compact-certificate.png").unwrap();
+    let nodes = named();
+    assert!(!nodes
+        .iter()
+        .any(|(l, _)| l == "Retry" || l == "Previous document link"));
+    assert!(
+        nodes
+            .iter()
+            .any(|(l, n)| l == "CONNECTION NOT TRUSTED"
+                && n.accessible_role() == AccessibleRole::Text)
+    );
+    let details = &nodes.iter().find(|(l, _)| l == "Details").unwrap().1;
+    assert_eq!(details.accessible_role(), AccessibleRole::Button);
+    assert!(details.geometry().size.width > 84. && details.geometry().size.height > 32.);
+    assert!(u.get_error_action_y() < 320. && u.get_error_details_x() < 350.);
+    details.accessible_action(&AccessibilityAction::Default);
+    assert!(u.get_error_expanded());
+    drop(nodes);
+    key(&u, Key::PageDown.into());
+    let nodes = named();
+    assert!(
+        nodes
+            .iter()
+            .any(|(l, n)| l.contains("No HTTP request")
+                && n.accessible_role() == AccessibleRole::Text)
+    );
+    let back = &nodes
+        .iter()
+        .find(|(l, _)| l == "Back to the previous page")
+        .unwrap()
+        .1;
+    assert_eq!(back.accessible_role(), AccessibleRole::Button);
+    back.accessible_action(&AccessibilityAction::Default);
+    scene(&off, &u, &app, tmp.path(), "restored.png").unwrap();
+    assert!(!u.get_error_visible());
+    assert!(named().iter().any(|(l, _)| l == "Previous document link"));
+}
+
 fn pixels(out: &Path) -> Result<(), String> {
     let px = image::open(out).map_err(|e| e.to_string())?.to_rgb8();
     for color in [[25, 54, 83], [51, 173, 116]] {
@@ -88,23 +199,54 @@ fn pixels(out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum Scenario {
+    Article,
+    Certificate,
+    Network,
+}
+
+fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
+    expect(
+        u.get_error_visible()
+            && u.get_error_address().as_str() == at
+            && u.get_address().as_str() == at
+            && u.get_error_state().as_str() == state
+            && u.get_error_can_retry() == retry
+            && u.get_back_enabled()
+            && !u.get_forward_enabled(),
+        &format!(
+            "Browser-owned error did not match address/state: {state}, actual {:?} at {:?}.",
+            u.get_error_state(),
+            u.get_address()
+        ),
+    )
+}
+fn error_details(u: &ShellWindow) {
+    click(u, u.get_error_details_x(), u.get_error_action_y());
+}
+fn error_back(u: &ShellWindow) {
+    click(u, u.get_error_back_x(), u.get_error_action_y());
+}
 struct Flow {
     phase: u8,
     began: Instant,
     hold: Instant,
     origin: String,
-    certificate_fail: bool,
+    scenario: Scenario,
+    retried: bool,
     tabs_before: usize,
     old_tab: model::Id,
 }
 impl Flow {
-    fn new(port: u16, certificate_fail: bool) -> Self {
+    fn new(port: u16, scenario: Scenario) -> Self {
         Self {
             phase: 0,
             began: Instant::now(),
             hold: Instant::now(),
             origin: format!("https://localhost:{port}"),
-            certificate_fail,
+            scenario,
+            retried: false,
             tabs_before: 0,
             old_tab: 0,
         }
@@ -130,21 +272,76 @@ impl Flow {
         if self.phase > 0 && self.phase != 16 && app.borrow().https_pending() {
             return Ok(false);
         }
-        if self.certificate_fail && self.phase == 1 {
-            let a = app.borrow();
+        if self.scenario != Scenario::Article && self.phase == 1 {
+            let cert = self.scenario == Scenario::Certificate;
+            let state = if cert {
+                "CONNECTION NOT TRUSTED"
+            } else {
+                "PAGE NOT LOADED"
+            };
+            error_visible(u, &format!("{}/start", self.origin), state, !cert)?;
             expect(
-                a.browser.active().place() == &model::Place::New
-                    && a.view.is_none()
-                    && a.notice.contains("Secure connection")
-                    && u.get_address().is_empty(),
-                "TLS failure did not leave the original tab with a clear error",
+                app.borrow().browser.active().place() == &model::Place::New
+                    && app.borrow().view.is_none()
+                    && u.get_error_untrusted() == cert,
+                "Connection error mounted a document or reported the wrong trust state",
+            )?;
+            if !self.retried {
+                frame(if cert {
+                    "01-certificate-rejected.png"
+                } else {
+                    "01-network-unavailable.png"
+                })?;
+                // Back is focused on first appearance. Tab to Details; the
+                // network case has a Retry button in between. Space operates it.
+                key(u, Key::Tab.into());
+                if !cert {
+                    key(u, Key::Tab.into());
+                }
+                key(u, " ".into());
+                expect(
+                    u.get_error_expanded(),
+                    "keyboard Details action did not expand",
+                )?;
+                frame("02-details.png")?;
+                error_details(u);
+                expect(!u.get_error_expanded(), "pointer could not close Details")?;
+                if !cert {
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                    expect(
+                        app.borrow().https_pending(),
+                        "network Retry did not begin request",
+                    )?;
+                    self.retried = true;
+                    return Ok(false);
+                }
+                key(u, Key::F5.into());
+                expect(
+                    !app.borrow().https_pending(),
+                    "Reload should not offer retry or bypass an untrusted connection",
+                )?;
+            }
+            error_back(u);
+            expect(
+                !u.get_error_visible()
+                    && u.get_address().is_empty()
+                    && app.borrow().browser.active().place() == &model::Place::New,
+                "Back did not restore the original empty tab",
             )?;
             fs::write(
-                out.join("certificate-rejected.json"),
-                r#"{"rejected":true,"entry":"real address field","new_tab_unchanged":true}"#,
+                out.join("browser-error.json"),
+                serde_json::json!({
+                    "entry": "real address field",
+                    "state": state,
+                    "keyboard_details": true,
+                    "back_restored_original": true,
+                    "retry_permitted": !cert,
+                    "document_mounted": false,
+                })
+                .to_string(),
             )
             .map_err(|e| e.to_string())?;
-            println!("PASS bad certificate: rejected before mounting any document; browser displayed secure-connection error.");
+            println!("PASS {state}: accurate address, browser-owned Details and Back; no document mounted.");
             return Ok(true);
         }
         let note = || app.borrow().notice.clone();
@@ -215,15 +412,41 @@ impl Flow {
             5 => {
                 page(u, app, &first, HEADING)?;
                 self.tabs_before = app.borrow().browser.tabs.len();
+                middle_label(u, app, "Open an unavailable title")?;
+                expect(
+                    app.borrow().browser.tabs.len() == self.tabs_before
+                        && !app.borrow().https_pending()
+                        && note().contains("require an approved HTTPS origin"),
+                    "Opening a background tab did not preserve the website/local-document boundary",
+                )?;
                 click_label(u, app, "Open an unavailable title")?;
             }
             6 => {
-                kept()?;
+                let missing = format!("{}/articles/notes.html", self.origin);
+                error_visible(u, &missing, "HTTPS CONNECTION VERIFIED", true)?;
                 expect(
-                    note().contains("HTTP 404"),
-                    "missing article did not show the actual server error",
+                    u.get_error_details().contains("HTTP 404"),
+                    "Incorrect HTTP error details",
                 )?;
-                frame("03-article-missing-link.png")?;
+                expect(
+                    app.borrow().browser.active().address() == first,
+                    "A failed response entered history",
+                )?;
+                if !self.retried {
+                    frame("03-article-missing-link.png")?;
+                    error_details(u);
+                    expect(u.get_error_expanded(), "404 Details did not expand")?;
+                    frame("04-article-details.png")?;
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                    expect(
+                        app.borrow().https_pending(),
+                        "404 Retry did not begin an approved HTTPS request",
+                    )?;
+                    self.retried = true;
+                    return Ok(false);
+                }
+                error_back(u);
+                kept()?;
                 click_label(u, app, "Open local browser document")?;
             }
             7 => {
@@ -281,18 +504,23 @@ impl Flow {
                         && note().contains("explicit HTTPS"),
                     "attempted typed scheme remained above the displayed article",
                 )?;
-                enter(u, &format!("{}/articles/notes.html", self.origin))?;
+                enter(u, &format!("{}/missing-redirect", self.origin))?;
                 expect(
                     app.borrow().https_pending() && u.get_address().as_str() == first,
                     "pending typed URL replaced the address of the last verified document",
                 )?;
             }
             12 => {
-                kept()?;
-                expect(
-                    note().contains("HTTP 404") && u.get_address().as_str() == first,
-                    "failed typed HTTPS URL replaced the current article's address",
+                error_visible(
+                    u,
+                    &format!("{}/articles/notes.html", self.origin),
+                    "HTTPS CONNECTION VERIFIED",
+                    true,
                 )?;
+                // Toolbar Back dismisses rather than traveling past the last
+                // successfully committed location/history entry.
+                native_back(u, false);
+                kept()?;
                 enter(u, &format!("{}/unsupported", self.origin))?;
                 expect(
                     app.borrow().https_pending(),
@@ -398,7 +626,7 @@ pub(crate) fn run(
     ca: &Path,
     out: &Path,
     native: bool,
-    wrong_cert: bool,
+    scenario: Scenario,
 ) -> Result<(), String> {
     if out.exists()
         && fs::read_dir(out)
@@ -417,7 +645,7 @@ pub(crate) fn run(
         format!("<title>Separate Local Fixture</title><p>{LOCAL}</p>"),
     )
     .map_err(|e| e.to_string())?;
-    let mut flow = Flow::new(port, wrong_cert);
+    let mut flow = Flow::new(port, scenario);
     if native {
         let (u, a) = crate::open_native(&seed, Some(profile.clone()), false)?;
         crate::lab_session::configure(&a, port, ca)?;
