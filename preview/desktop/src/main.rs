@@ -1803,7 +1803,8 @@ fn run() -> Result<(), String> {
         | "--https-lab-network-smoke"
         | "--https-lab-timeout-smoke"
         | "--https-lab-http-smoke"
-        | "--https-lab-native-http-smoke"),
+        | "--https-lab-native-http-smoke"
+        | "--https-lab-large-smoke"),
     ) = first.as_deref().and_then(|s| s.to_str())
     {
         let port = args
@@ -1830,6 +1831,7 @@ fn run() -> Result<(), String> {
                 "--https-lab-http-smoke" | "--https-lab-native-http-smoke" => {
                     smoke::https_lab::Scenario::Http
                 }
+                "--https-lab-large-smoke" => smoke::https_lab::Scenario::Large,
                 _ => smoke::https_lab::Scenario::Article,
             },
         );

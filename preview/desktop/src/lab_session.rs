@@ -191,6 +191,7 @@ pub(super) struct Lab {
     error_page: Option<ErrorPage>, // Ephemeral; never stored as document or history.
     error_history: Option<model::WebHistory>,
     mounted_prepared: u32,
+    mounted_prepared_bitmaps: u32,
     geometry_retries: u32,
     network_epoch: u64,
     deferred: std::collections::BTreeMap<model::Id, (Partition, Url)>,
@@ -726,18 +727,22 @@ impl App {
         match view {
             Ok(v) => {
                 self.reset_view(v);
-                let mut ready = false;
+                let mut prepared = false;
                 if let Some(done) = layout {
                     if self.ui.upgrade().and_then(|u| Target::screen(self, &u)) == Some(done.target)
                     {
                         self.scene = Some(done.scene);
+                        if done.surface.is_some() {
+                            self.lab.mounted_prepared_bitmaps =
+                                self.lab.mounted_prepared_bitmaps.saturating_add(1);
+                        }
                         self.clean_frame = done.surface;
                         self.size = (done.target.w, done.target.h);
                         self.paint_scale = done.target.scale;
                         self.semantic_generation = self.semantic_generation.wrapping_add(1);
                         self.semantic_viewport = None;
                         self.lab.mounted_prepared = self.lab.mounted_prepared.saturating_add(1);
-                        ready = true;
+                        prepared = true;
                     }
                 }
                 if skipped > 0 {
@@ -747,9 +752,15 @@ impl App {
                 }
                 self.save();
                 self.sync_views(!draft_edited);
-                if ready {
-                    // The prepared scene already has this viewport; force the
-                    // publication pass while retaining its precomputed pixels.
+                // With matching geometry, sync_views leaves the prepared
+                // scene intact. Publish it explicitly only if the new
+                // document has not already presented its pixels.
+                if prepared
+                    && self
+                        .ui
+                        .upgrade()
+                        .is_some_and(|u| !u.get_page_surface_ready())
+                {
                     self.paint(true);
                 }
                 if !draft_edited {
@@ -758,6 +769,9 @@ impl App {
             }
             Err(msg) => self.https_notice(msg),
         }
+    }
+    pub(super) fn https_bitmap_count(&self) -> u32 {
+        self.lab.mounted_prepared_bitmaps
     }
     pub(super) fn https_layout_counts(&self) -> (u32, u32) {
         (self.lab.mounted_prepared, self.lab.geometry_retries)

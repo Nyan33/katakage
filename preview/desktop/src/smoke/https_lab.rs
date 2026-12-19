@@ -216,6 +216,7 @@ pub(crate) enum Scenario {
     Network,
     Timeout,
     Http,
+    Large,
 }
 
 fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
@@ -342,6 +343,42 @@ impl Flow {
             && app.borrow().https_pending()
         {
             return Ok(false);
+        }
+        if self.scenario == Scenario::Large {
+            if self.phase == 0 {
+                enter(u, &format!("{}/start", self.origin))?;
+                self.phase = 1;
+                self.phase_began = Instant::now();
+                return Ok(false);
+            }
+            page(u, app, &first, HEADING)?;
+            let app = app.borrow();
+            let rendered = u.get_page_image().size();
+            let area = u64::from(rendered.width) * u64::from(rendered.height);
+            expect(
+                app.https_bitmap_count() == 1
+                    && app.last_row_update == Some(katakage::paint::ScrollPaint::Unchanged)
+                    && app.clean_frame.is_none()
+                    && (2_500_001..6_000_000).contains(&area),
+                "Large viewport fell back to the UI renderer, retained a duplicate, or did not publish the expected dimensions",
+            )?;
+            let proof = serde_json::json!({
+                "width": rendered.width,
+                "height": rendered.height,
+                "physical_pixels": area,
+                "worker_frames": app.https_bitmap_count(),
+                "last_paint_reused_exact_background_frame": true,
+                "large_duplicate_rgb_buffer_not_retained": true,
+                "entry": "ordinary address field (typing and Return)",
+                "surface": "exact Slint component, offscreen",
+            });
+            fs::write(out.join("large-frame.json"), proof.to_string())
+                .map_err(|e| e.to_string())?;
+            drop(app);
+            frame("large-prepared.png")?;
+            pixels(&out.join("large-prepared.png"))?;
+            println!("PASS more than 2.5 million physical pixels were prepared by the broker after the ordinary HTTPS address entry.");
+            return Ok(true);
         }
         if self.scenario == Scenario::Http {
             let at = format!("{}/service-reading", self.origin);
@@ -1632,7 +1669,13 @@ pub(crate) fn run(
         a.borrow_mut().bind_profile(profile.clone(), false);
         wire(&u, &a);
         u.show().map_err(|e| e.to_string())?;
-        u.window().set_size(LogicalSize::new(900., 620.));
+        if scenario == Scenario::Large {
+            u.window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+            u.window().set_size(LogicalSize::new(1700., 1200.));
+        } else {
+            u.window().set_size(LogicalSize::new(900., 620.));
+        }
         u.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
         crate::lab_session::configure(&a, port, ca)?;

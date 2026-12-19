@@ -407,6 +407,12 @@ def main():
             raise RuntimeError("The service fixture missed explicit Retry or tried an automatic/exhausted replay")
         if any(e["has_auth"] or e["has_cookie"] or e["has_referer"] for e in service.events):
             raise RuntimeError("The controlled browser sent credentials, cookies or referrers")
+        large = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        subprocess.run([str(binary), "--https-lab-large-smoke", str(large.server_port),
+                        str(work / "trusted.pem"), str(out / "large-viewport")], cwd=work, timeout=40, check=True)
+        large_proof = json.loads((out / "large-viewport" / "large-frame.json").read_text(encoding="utf-8"))
+        if large_proof["physical_pixels"] <= 2_500_000 or large_proof["worker_frames"] != 1 or foreign.connections:
+            raise RuntimeError("Large first paint did not stay in the background and inside its allowed origin")
         archive_counts = [sum(e["path"] == f"/history/{i}" for e in rows) for i in range(9)]
         if archive_counts != [2,3,1,1,1,1,1,1,1]:
             raise RuntimeError(f"History did not refetch only the two evicted entries and retry the failed response: {archive_counts}")
@@ -438,7 +444,7 @@ def main():
             raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
-        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout", "http-status"):
+        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout", "http-status", "large-viewport"):
             proof = json.loads((out / name / "transport-reaped.json").read_text(encoding="utf-8"))
             if proof != {"distinct_verified_process": True, "joined_and_reaped": True}:
                 raise RuntimeError(f"No reaped per-session transport child for {name}")
@@ -465,7 +471,8 @@ def main():
             "not_found_requests": 3,
             "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
-            "distinct_transport_processes_reaped": 8,
+            "distinct_transport_processes_reaped": 9,
+            "large_verified_worker_bitmap": large_proof,
             "verified_http_service_and_sign_in_responses_distinct": True,
             "owned_transport_restarted_only_on_explicit_action_and_bounded": True,
             "known_certificate_reasons_rendered": True,

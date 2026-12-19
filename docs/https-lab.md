@@ -112,8 +112,10 @@ use verification mode instead of opening the interactive window.
 - New web articles are laid out and painted on the broker thread, including
   large viewports. The initial renderer checks cancellation during display
   operations and has a separate visible-overdraw budget. There is no
-  partial-frame fallback to the UI thread after this limit. Its prepared
-  scene and viewport bitmap are accepted only for the still-active tab,
+  partial-frame fallback to the UI thread after this limit. Separate
+  verification exercises the real address field with an offscreen frame
+  above 2.5 million physical pixels and records that the broker painted it.
+  The prepared scene and viewport bitmap are accepted only for the still-active tab,
   container, viewport and scale. The broker regenerates a resized result
   from the same verified bytes, with no second HTTP request. Switching away
   cancels its CPU layout cooperatively, discarding partial scenes.
