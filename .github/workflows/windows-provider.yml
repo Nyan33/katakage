@@ -29,6 +29,13 @@ jobs:
         run: |
           $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
           & ./preview/desktop/tests/native_choice_provider_windows.ps1 -Binary $bin -Out 'out/native-choice'
+      - name: Choose an explicit local directory through the native folder picker
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_folder_windows.ps1 -Binary $bin -Out 'out/native-folder'
       - name: Check responsive page zoom and scoped scroll presentation
         if: ${{ always() && steps.build.outcome == 'success' }}
         shell: powershell

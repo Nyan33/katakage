@@ -2052,6 +2052,10 @@ pub fn folders(out: &Path) -> Result<(), String> {
             "old page projection survived the root change",
         )?;
     }
+    expect(
+        native_folder_probe::blank_scope(&u, &a.borrow(), &fresh.canonicalize().unwrap()),
+        "native receipt disagreed with the rendered blank scope and focus",
+    )?;
     key(&u, "r".into());
     expect(
         u.get_address() == "r",
@@ -2069,6 +2073,17 @@ pub fn folders(out: &Path) -> Result<(), String> {
     expect(
         a.borrow().browser.active().title == "Second sketchbook",
         "same-named file in the selected folder was not loaded",
+    )?;
+    expect(
+        native_folder_probe::new_document(
+            &u,
+            &a.borrow(),
+            &second.canonicalize().unwrap(),
+            "Second sketchbook",
+            "New folder",
+            "Private first folder",
+        ),
+        "native receipt did not identify precisely the rendered second-folder document",
     )?;
     scene(&off, &u, &a, out, "03-open-second.png")?;
     // A previous callback must not consume or overwrite a NEW root's valid pending dialog.
@@ -2176,6 +2191,21 @@ pub fn local_apps(out: &Path) -> Result<(), String> {
         expect(u.get_panel() == "menu", "app test ellipsis")?;
         select("apps")
     };
+    // Switching the page must dismiss an unfinished save, rather than silently
+    // associating its name with the next page. Use the same typed address path.
+    open_list()?;
+    select("install-app")?;
+    u.invoke_open_address("chapter.html".into());
+    expect(
+        u.get_panel() != "install-app" && u.get_window_title().contains("Second chapter"),
+        "navigation left a stale save action",
+    )?;
+    u.invoke_action("confirm-app".into());
+    expect(
+        a.borrow().browser.apps.is_empty(),
+        "stale save registered the wrong document",
+    )?;
+    u.invoke_open_address("notes.html".into());
     open_list()?;
     select("install-app")?;
     expect(

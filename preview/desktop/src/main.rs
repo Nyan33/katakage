@@ -8,6 +8,7 @@ mod model;
 #[cfg(feature = "qa-local-apps")]
 mod native_apps_probe;
 mod native_choice_probe;
+mod native_folder_probe;
 mod native_probe;
 mod newtab;
 mod omnibox;
@@ -556,13 +557,13 @@ impl App {
         let (title,note,items)=match self.panel.as_str(){
  "menu"=>("Katakage","",{let mut items=vec![menu("choose-document","Open local document…",false),menu("choose-folder","Open local folder…",false),menu("favorites","Bookmarks",false),menu("containers","Open in another container",false),menu("move-list","Move tab to workspace",false),menu("settings","New tab settings",false),menu("about","About Katakage",false)];if cfg!(feature="qa-local-apps"){items.insert(3,menu("apps","Local apps",false));}if !self.explicit_folder {items.insert(2,menu("index","Open fixture index",false));}if self.browser.can_reopen(){items.insert(2,menu("reopen","Reopen closed tab",false));}if self.view.is_some(){items.push(menu("zoom-menu",&format!("Page zoom · {}%",self.zoom.percent(self.browser.active().id)),false));}items}),
  "zoom-menu"=>("Page zoom","",vec![menu("zoom-out","Smaller",false),menu("zoom-reset","Actual size · 100%",self.zoom.percent(self.browser.active().id)==100),menu("zoom-in","Larger",false)]),
- "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a trusted local page to install it as an app."}else{""},{
+ "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a local page to save it here."}else{""},{
     let mut list=Vec::new();
-    if self.view.is_some(){list.push(menu("install-app","Install this page as an app…",false));}
+    if self.view.is_some(){list.push(menu("install-app","Save as local app…",false));}
     list.extend(self.browser.apps.iter().map(|a|menu(&format!("app-info:{}",a.id),&a.name,false)));list}),
- "install-app"=>("Install local app","Local pages only. No account data is shared.",vec![
+ "install-app"=>("Save local app","Local files only. No system shortcut is created.",vec![
     menu("app-identity:isolated","Separate app space",self.app_dedicated),menu("app-identity:shared","Current container",!self.app_dedicated),
-    menu("confirm-app","Install app",false)]),
+    menu("confirm-app","Save app",false)]),
  p if p.starts_with("app-info:")=>{
     let app=p[9..].parse::<model::Id>().ok().and_then(|id|self.browser.apps.iter().find(|a|a.id==id));
     if let Some(a)=app{(a.name.as_str(),if a.shared_container.is_some(){"Uses this browser container. Local files only."}else{"Separate local app space."},vec![
@@ -1350,6 +1351,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-folder-driver")) {
+        return native_folder_probe::run(&PathBuf::from(
+            args.next()
+                .ok_or("--native-folder-driver requires an empty output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-choice-provider")) {
         return native_choice_probe::run(&PathBuf::from(
