@@ -215,6 +215,7 @@ pub(crate) enum Scenario {
     Certificate,
     Network,
     Timeout,
+    Http,
 }
 
 fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
@@ -337,6 +338,53 @@ impl Flow {
             && !matches!(self.phase, 16 | 20 | 22 | 32 | 34)
             && app.borrow().https_pending()
         {
+            return Ok(false);
+        }
+        if self.scenario == Scenario::Http {
+            let at = format!("{}/service-reading", self.origin);
+            let login = format!("{}/identity-wall", self.origin);
+            match self.phase {
+                0 => enter(u, &at)?,
+                1 => {
+                    error_visible(u, &at, "HTTPS CONNECTION VERIFIED", true)?;
+                    expect(u.get_error_title() == "The server is temporarily unavailable"
+                        && !u.get_error_untrusted() && app.borrow().view.is_none(),
+                        "A real 503 did not explain service availability without a certificate warning")?;
+                    error_details(u);
+                    expect(
+                        u.get_error_expanded() && u.get_error_details().contains("HTTP 503"),
+                        "The actual server status was missing from browser-owned Details",
+                    )?;
+                    frame("01-verified-server-unavailable.png")?;
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                }
+                2 => {
+                    page(u, app, &at, "Service reading recovered")?;
+                    enter(u, &login)?;
+                }
+                _ => {
+                    error_visible(u, &login, "HTTPS CONNECTION VERIFIED", false)?;
+                    expect(
+                        u.get_error_title() == "This page requires a sign-in"
+                            && app.borrow().browser.active().address() == at
+                            && !u.get_error_untrusted()
+                            && u.get_error_details().contains("HTTP 401"),
+                        "A real 401 did not explain that credentials were never requested or sent",
+                    )?;
+                    key(u, Key::F5.into());
+                    expect(
+                        !app.borrow().https_pending(),
+                        "F5 tried to repeat the no-login response",
+                    )?;
+                    frame("02-no-credential-prompt.png")?;
+                    error_back(u);
+                    page(u, app, &at, "Service reading recovered")?;
+                    println!("PASS owned HTTP 503 Details and Retry, accurate 401 without a credential prompt, and Back to the verified page.");
+                    return Ok(true);
+                }
+            }
+            self.phase += 1;
+            self.phase_began = Instant::now();
             return Ok(false);
         }
         if self.scenario != Scenario::Article && self.phase == 1 {

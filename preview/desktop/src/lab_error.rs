@@ -9,6 +9,7 @@ enum Kind {
     #[allow(dead_code)]
     DnsNotFound,
     PageNotFound(u16),
+    HttpResponse(u16),
     NetworkFailure,
     WorkerUnavailable,
     CertificateRejected(CertIssue),
@@ -25,6 +26,7 @@ impl ErrorPage {
     pub(super) fn from_failure(reason: Error, at: Url, original: Url) -> Option<Self> {
         let kind = match reason {
             Error::Http(code @ (404 | 410)) => Kind::PageNotFound(code),
+            Error::Http(code @ (204 | 400..=599)) => Kind::HttpResponse(code),
             Error::Transport => Kind::NetworkFailure,
             Error::WorkerUnavailable => Kind::WorkerUnavailable,
             Error::CertificateRejected(issue) => Kind::CertificateRejected(issue),
@@ -45,8 +47,12 @@ impl ErrorPage {
     pub(super) fn retry(&self) -> Option<Url> {
         // Deliberately no click-through, exception, or retry action for an
         // untrusted connection. A new typed address uses the same verifier.
-        (!self.unsafe_connection() && self.kind != Kind::WorkerUnavailable)
-            .then(|| self.original.clone())
+        let allowed = match self.kind {
+            Kind::CertificateRejected(_) | Kind::WorkerUnavailable => false,
+            Kind::HttpResponse(code) => matches!(code, 408 | 425 | 429 | 500..=599),
+            _ => true,
+        };
+        allowed.then(|| self.original.clone())
     }
     pub(super) fn unsafe_connection(&self) -> bool {
         matches!(self.kind, Kind::CertificateRejected(_))
@@ -65,6 +71,21 @@ impl ErrorPage {
                 if code == 410 { "The server reported that this page is no longer available." } else { "The server responded, but did not find a page at this address." },
                 format!("HTTP {code}. The server's certificate was verified for this address. This does not say whether any other content is safe."),
             ),
+            Kind::HttpResponse(code) => {
+                let (title, body) = match code {
+                    204 => ("There is no page content", "The server completed the request without sending a page."),
+                    401 => ("This page requires a sign-in", "The server requires credentials. This test browser does not send logins."),
+                    403 => ("This page is not accessible", "The server refused access to this page."),
+                    408 => ("The server timed out", "The server reported that it did not receive the request in time."),
+                    425 => ("The server asked to try again", "The server did not process this request."),
+                    429 => ("The server is receiving too many requests", "Wait a moment before trying this page again."),
+                    503 => ("The server is temporarily unavailable", "The server could not serve this page right now."),
+                    500..=599 => ("The server could not complete the request", "The server encountered a problem while preparing this page."),
+                    _ => ("The server did not provide this page", "The server did not accept the request for this page."),
+                };
+                ("HTTPS CONNECTION VERIFIED", title, body,
+                    format!("HTTP {code}. The server responded over verified HTTPS. This does not say whether any other content is safe."))
+            }
             Kind::NetworkFailure => (
                 "PAGE NOT LOADED",
                 "The connection did not complete",
@@ -135,6 +156,12 @@ mod tests {
         assert_eq!(c.copy().0, "ADDRESS NOT FOUND");
         let d = ErrorPage::from_failure(Error::Transport, v.clone(), v.clone()).unwrap();
         assert_eq!(d.copy().0, "PAGE NOT LOADED");
+        let service = ErrorPage::from_failure(Error::Http(503), v.clone(), v.clone()).unwrap();
+        assert_eq!(service.copy().1, "The server is temporarily unavailable");
+        assert_eq!(service.retry(), Some(v.clone()));
+        let identity = ErrorPage::from_failure(Error::Http(401), v.clone(), v.clone()).unwrap();
+        assert_eq!(identity.copy().1, "This page requires a sign-in");
+        assert!(identity.retry().is_none() && !identity.unsafe_connection());
         assert!(ErrorPage::from_failure(Error::DeniedOrigin, v.clone(), v).is_none());
     }
 }

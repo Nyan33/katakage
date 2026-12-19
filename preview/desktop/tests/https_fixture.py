@@ -188,6 +188,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.server.mode == "timeout":
             time.sleep(4.7)
             return self.send(200, "text/html", b"<title>Too late</title>")
+        if self.server.mode == "http-status":
+            if self.path == "/service-reading":
+                if sum(e["path"] == self.path for e in self.server.events) == 1:
+                    return self.send(503, "text/html", b"<title>Server content must not load</title>")
+                return self.send(200, "text/html", b"<title>Service Reading</title><h1>Service reading recovered</h1>")
+            if self.path == "/identity-wall":
+                return self.send(401, "text/html", b"<title>Sign-in content must not load</title>")
+            return self.send(404, "text/html", b"Unexpected fixture target")
         if self.server.mode != "fixture":
             return self.send(200, "text/html", b"<title>Unexpected responder</title><p>Foreign content must not load.</p>")
         match self.path:
@@ -344,6 +352,14 @@ def main():
                         str(work / "trusted.pem"), str(out / "response-timeout")], cwd=work, timeout=40, check=True)
         if len(timed_out.events) != 2 or not all(e["path"] == "/start" for e in timed_out.events):
             raise RuntimeError("The live request and one Retry must both time out at the owned TLS server")
+        service = stack.enter_context(OwnedServer(work, "normal", "http-status"))
+        mode = "--https-lab-native-http-smoke" if opts.native else "--https-lab-http-smoke"
+        subprocess.run([str(binary), mode, str(service.server_port), str(work / "trusted.pem"),
+                        str(out / "http-status")], cwd=work, timeout=40, check=True)
+        if [e["path"] for e in service.events] != ["/service-reading", "/service-reading", "/identity-wall"]:
+            raise RuntimeError("The live 503/401 fixture received extra traffic or missed Retry")
+        if any(e["has_auth"] or e["has_cookie"] or e["has_referer"] for e in service.events):
+            raise RuntimeError("The controlled browser sent credentials, cookies or referrers")
         archive_counts = [sum(e["path"] == f"/history/{i}" for e in rows) for i in range(9)]
         if archive_counts != [2,3,1,1,1,1,1,1,1]:
             raise RuntimeError(f"History did not refetch only the two evicted entries and retry the failed response: {archive_counts}")
@@ -363,7 +379,7 @@ def main():
             raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
-        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout"):
+        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout", "http-status"):
             proof = json.loads((out / name / "transport-reaped.json").read_text(encoding="utf-8"))
             if proof != {"distinct_verified_process": True, "joined_and_reaped": True}:
                 raise RuntimeError(f"No reaped per-session transport child for {name}")
@@ -390,7 +406,8 @@ def main():
             "not_found_requests": 3,
             "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
-            "distinct_transport_processes_reaped": 5,
+            "distinct_transport_processes_reaped": 6,
+            "verified_http_service_and_sign_in_responses_distinct": True,
             "known_certificate_reasons_rendered": True,
             "verified_response_timeout": True,
             "decoded_gzip_html_and_css_and_enforced_representation_limit": True,

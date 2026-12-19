@@ -1766,7 +1766,9 @@ fn run() -> Result<(), String> {
         | "--https-lab-native-smoke"
         | "--https-lab-certificate-smoke"
         | "--https-lab-network-smoke"
-        | "--https-lab-timeout-smoke"),
+        | "--https-lab-timeout-smoke"
+        | "--https-lab-http-smoke"
+        | "--https-lab-native-http-smoke"),
     ) = first.as_deref().and_then(|s| s.to_str())
     {
         let port = args
@@ -1782,11 +1784,17 @@ fn run() -> Result<(), String> {
             port,
             &ca,
             &out,
-            mode == "--https-lab-native-smoke",
+            matches!(
+                mode,
+                "--https-lab-native-smoke" | "--https-lab-native-http-smoke"
+            ),
             match mode {
                 "--https-lab-certificate-smoke" => smoke::https_lab::Scenario::Certificate,
                 "--https-lab-network-smoke" => smoke::https_lab::Scenario::Network,
                 "--https-lab-timeout-smoke" => smoke::https_lab::Scenario::Timeout,
+                "--https-lab-http-smoke" | "--https-lab-native-http-smoke" => {
+                    smoke::https_lab::Scenario::Http
+                }
                 _ => smoke::https_lab::Scenario::Article,
             },
         );

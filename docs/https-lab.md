@@ -96,7 +96,9 @@ chain and server-name checks still apply.
   Back or Forward to an evicted entry reloads its approved address without
   inserting another entry; the previously saved offset is restored if the
   final location is the same. If this request fails, Retry targets the original
-  history step, not a new navigation. Selecting an evicted tab reloads its own page;
+  history step, not a new navigation. Verified HTTP server/access errors are
+  distinct from connection and certificate failures: Details reports the real
+  status, and a 401 does not trigger a credential prompt. Selecting an evicted tab reloads its own page;
   the previous tab's frame and accessibility tree are cleared before it loads.
   If an accepted document or retained resource declares `Cache-Control:
   no-store`, it is retained only for live rendering of the active tab and
