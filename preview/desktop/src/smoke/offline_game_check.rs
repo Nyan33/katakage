@@ -1,0 +1,80 @@
+//! Exercise the real compiled address field and an unmodified, passive OS hint.
+//! --require-offline fails rather than fabricating a disconnected machine.
+use super::*;
+use crate::offline_game::{observed, Connectivity};
+pub(crate) fn run(out: &Path, require_offline: bool) -> Result<(), String> {
+    let initial = observed();
+    if require_offline && initial != Connectivity::Offline {
+        return Err(format!("System did not verify an offline state ({initial:?}); this run is NOT an offline acceptance result."));
+    }
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let profile = Profile(dir.path().join("profile"));
+    let seed = profile.built_in()?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    app.borrow_mut().bind_profile(profile, true);
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(960., 640.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    let enter = |s: &str| {
+        chord(&u, Key::Control, "l");
+        for c in s.chars() {
+            key(&u, c.to_string().into());
+        }
+        key(&u, Key::Return.into());
+    };
+    let prior = app.borrow().browser.active().address();
+    enter("absent-fixture.html");
+    expect(
+        !u.get_game_visible() && app.borrow().browser.active().address() == prior,
+        "A missing local document was misrepresented as a loss of connectivity",
+    )?;
+    enter("https://example.org/katakage-offline-qa");
+    let after = observed();
+    if after != initial {
+        return Err(
+            "System connectivity changed mid-check; cannot certify an ambiguous observation."
+                .into(),
+        );
+    }
+    if initial == Connectivity::Offline {
+        expect(
+            u.get_game_visible()
+                && app.borrow().browser.active().address() == model::TIC_TAC_TOE
+                && u.get_address() == model::TIC_TAC_TOE,
+            "Real OS offline hint + address + Enter did not show the internal game",
+        )?;
+        scene(&off, &u, &app, out, "01-system-offline-game.png")?;
+        chord(&u, Key::Alt, SharedString::from(Key::LeftArrow).as_str());
+        expect(
+            !u.get_game_visible() && app.borrow().browser.active().address() == prior,
+            "Back did not restore the genuine local page",
+        )?;
+    } else {
+        expect(
+            !u.get_game_visible() && app.borrow().browser.active().address() == prior,
+            "Online or indeterminate connectivity incorrectly opened an offline game",
+        )?;
+        scene(&off, &u, &app, out, "01-no-false-offline.png")?;
+    }
+    enter(model::TIC_TAC_TOE);
+    expect(
+        u.get_game_visible() && app.borrow().browser.active().address() == model::TIC_TAC_TOE,
+        "Manual built-in address failed independently of connectivity",
+    )?;
+    scene(&off, &u, &app, out, "02-direct-game.png")?;
+    let history =
+        serde_json::to_string(&app.borrow().browser.snapshot()).map_err(|e| e.to_string())?;
+    expect(
+        !history.contains("example.org") && !history.contains("katakage-offline-qa"),
+        "Example HTTP target was retained in local history",
+    )?;
+    println!("PASS operating system observation: {initial:?}; {}. Direct typed game works. No profile from outside this fixture, internet probe or network change.",if initial==Connectivity::Offline{"actual offline address-bar fallback verified"}else{"negative branch verified; actual offline fallback NOT verified by this run"});
+    Ok(())
+}
