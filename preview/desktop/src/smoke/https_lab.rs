@@ -128,7 +128,7 @@ impl Flow {
         }
         let first = format!("{}{}", self.origin, FIRST);
         let second = format!("{}{}", self.origin, SECOND);
-        if self.phase > 0 && app.borrow().https_pending() {
+        if self.phase > 0 && self.phase != 16 && app.borrow().https_pending() {
             return Ok(false);
         }
         if self.certificate_fail && self.phase == 1 {
@@ -177,6 +177,14 @@ impl Flow {
                 )?;
                 frame("01-article.png")?;
                 pixels(&out.join("01-article.png"))?;
+                click_label(u, app, "Jump to source note")?;
+                expect(
+                    !app.borrow().https_pending(),
+                    "fragment navigation made a network request",
+                )?;
+                page(u, app, &format!("{first}#source-note"), "Source note")?;
+                native_back(u, false);
+                page(u, app, &first, HEADING)?;
                 click_label(u, app, "Read the second article")?;
                 expect(
                     app.borrow().https_pending(),
@@ -281,13 +289,37 @@ impl Flow {
                     note().contains("HTTP 404") && u.get_address().as_str() == first,
                     "failed typed HTTPS URL replaced the current article's address",
                 )?;
+                enter(u, &format!("{}/unsupported", self.origin))?;
+                expect(
+                    app.borrow().https_pending(),
+                    "wrong-content-type fixture did not start",
+                )?;
+            }
+            13 => {
+                kept()?;
+                expect(
+                    note().contains("supported UTF-8 HTML"),
+                    "non-HTML response was rendered",
+                )?;
+                enter(u, &format!("{}/oversize", self.origin))?;
+                expect(
+                    app.borrow().https_pending(),
+                    "oversize fixture did not start",
+                )?;
+            }
+            14 => {
+                kept()?;
+                expect(
+                    note().contains("page size limit"),
+                    "oversized article was not refused",
+                )?;
                 key(u, Key::F5.into());
                 expect(
                     app.borrow().https_pending(),
                     "real Reload action did not request the lab article again",
                 )?;
             }
-            13 => {
+            15 => {
                 page(u, app, &first, HEADING)?;
                 let saved =
                     serde_json::to_string(&profile.read()?.ok_or("missing disposable profile")?)
@@ -302,10 +334,20 @@ impl Flow {
                     app.borrow().https_pending(),
                     "slow fixture was not enqueued",
                 )?;
+                self.hold = Instant::now() + Duration::from_millis(240);
+            }
+            16 => {
+                if Instant::now() < self.hold {
+                    return Ok(false);
+                }
+                expect(
+                    app.borrow().https_pending(),
+                    "the slow real response did not remain pending during ordinary input",
+                )?;
                 chord(u, Key::Control, "t");
                 self.hold = Instant::now() + HOLD;
             }
-            14 => {
+            17 => {
                 if Instant::now() < self.hold {
                     return Ok(false);
                 }
@@ -319,7 +361,7 @@ impl Flow {
                 drop(active);
                 chord(u, Key::Control, "w");
             }
-            15 => {
+            18 => {
                 page(u, app, &first, HEADING)?;
                 enter(u, "notes.html")?;
             }
@@ -328,7 +370,7 @@ impl Flow {
                 expect(b.view.as_ref().and_then(|v| v.local_path()).is_some()
                     && b.scene.as_ref().is_some_and(|s| !s.find(LOCAL, 1).is_empty()),
                     "an explicit user-entered local file no longer works independently of the lab's web pages")?;
-                println!("PASS same component: HTTPS address, relative link, Back and Forward clicks, explicit Reload, origin errors, intact history, no persistent web title or URL, no late tab overwrite.");
+                println!("PASS same component: HTTPS address, in-page fragment and relative link, Back and Forward clicks, Reload, origin/format/size errors, intact history, no persistent web title or URL, canceled in-flight request.");
                 return Ok(true);
             }
         }

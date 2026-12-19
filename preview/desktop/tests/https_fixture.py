@@ -30,13 +30,14 @@ ARTICLE = """
 <img src="../assets/map.png" width=132 height=64 alt="Mint lunar map">
 <img src="{foreign}/foreign.png" alt="Blocked external picture">
 <img src="file:///not-a-fixture-map.png" alt="Blocked local picture">
-<p><a href="second.html">Read the second article</a></p>
+<p><a href="second.html">Read the second article</a> · <a href="#source-note">Jump to source note</a></p>
 <p><a href="notes.html">Open an unavailable title</a></p>
 <p><a href="katakage://local/notes.html">Open local browser document</a></p>
 <p><a href="file:///not-a-fixture.txt">Open local file URL</a></p>
 <p><a href="{foreign}/forbidden.html">Open other HTTPS origin</a></p>
 <p><a href="../cross">Follow cross-origin redirect</a></p>
 <p><a href="../downgrade">Follow HTTP redirect</a></p>
+<h2 id="source-note">Source note</h2>
 """
 SECOND = """<!doctype html><meta charset=utf-8><title>Second Lab Article</title>
 <link rel=stylesheet href="../assets/article.css"><h1>Inland contour lines</h1>
@@ -44,7 +45,8 @@ SECOND = """<!doctype html><meta charset=utf-8><title>Second Lab Article</title>
 <a href="katakage.html">Return to the first reading</a>"""
 CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{color:#ffd6e5}"
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
-            "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade"}
+            "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
+            "/unsupported", "/oversize"}
 
 
 def png():
@@ -100,6 +102,8 @@ class OwnedServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, work, cert, mode, foreign=None):
         self.events = []
+        self.connections = 0
+        self.handshake_errors = 0
         self.mode = mode
         self.foreign = foreign
         super().__init__(("127.0.0.1", 0), Handler)
@@ -115,10 +119,12 @@ class OwnedServer(http.server.ThreadingHTTPServer):
 
     def get_request(self):
         conn, peer = super().get_request()
+        self.connections += 1
         conn.settimeout(2.0)
         try:
             tls = self.ssl.wrap_socket(conn, server_side=True)
         except (ssl.SSLError, OSError):
+            self.handshake_errors += 1
             conn.close()
             raise
         return tls, peer
@@ -144,6 +150,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(bytes_)))
         self.send_header("Connection", "close")
+        if self.path == "/start":
+            self.send_header("Set-Cookie", "katakage_fixture=ephemeral; Path=/; Secure")
         if location:
             self.send_header("Location", location)
         self.end_headers()
@@ -177,8 +185,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(302, "text/plain", b"", foreign + "/redirected.html")
             case "/downgrade":
                 self.send(302, "text/plain", b"", origin.replace("https:", "http:") + "/downgraded.html")
+            case "/unsupported":
+                self.send(200, "text/plain", b"<title>Not an HTML document</title>")
+            case "/oversize":
+                self.send(200, "text/html", b" " * 2_000_001)
             case "/slow":
-                time.sleep(0.5)
+                time.sleep(1.0)
                 self.send(200, "text/html", b"<title>Late page</title><p>Must not replace another tab.</p>")
             case _:
                 self.send(404, "text/html", b"<title>Not found</title><p>Unsuccessful response is not a document.</p>")
@@ -211,19 +223,21 @@ def main():
         if code:
             raise RuntimeError(f"Own address and article test failed: {code}")
         reqs = set(e["path"] for e in fixture.events)
-        if not EXPECTED <= reqs or not reqs <= EXPECTED | {"/slow"}:
+        if reqs != EXPECTED:
             raise RuntimeError(f"Unexpected controlled traffic {sorted(reqs)}")
         rows = list(fixture.events)
-        if foreign.events:
+        if foreign.connections or foreign.events:
             raise RuntimeError("Cross-origin address, redirect or asset reached the other server")
-        for port, ca, suffix in ((fixture.server_port, "untrusted.pem", "unknown-ca"),
-                                 (wrong_host.server_port, "trusted.pem", "wrong-hostname")):
+        for peer, ca, suffix in ((fixture, "untrusted.pem", "unknown-ca"),
+                                 (wrong_host, "trusted.pem", "wrong-hostname")):
             before = len(fixture.events) + len(wrong_host.events)
-            subprocess.run([str(binary), "--https-lab-certificate-smoke", str(port),
+            connections_before = peer.connections
+            tls_fail_before = peer.handshake_errors
+            subprocess.run([str(binary), "--https-lab-certificate-smoke", str(peer.server_port),
                             str(work / ca), str(out / suffix)], cwd=work, timeout=40, check=True)
             after = len(fixture.events) + len(wrong_host.events)
-            if before != after:
-                raise RuntimeError("Invalid certificate nevertheless produced an HTTP request")
+            if before != after or peer.connections <= connections_before or peer.handshake_errors <= tls_fail_before:
+                raise RuntimeError("Expected a genuine failed TLS handshake before any HTTP request")
         expected_tls = {"TLSv1.2", "TLSv1.3"}
         if not all(e["loopback"] and e["host_ok"] and e["tls"] in expected_tls
                    and not (e["has_cookie"] or e["has_auth"] or e["has_referer"]) for e in rows):
@@ -232,6 +246,7 @@ def main():
             "entry": "ordinary address field (typing and Return)",
             "surface": "own Winit surface" if opts.native else "offscreen exact desktop component",
             "requests": sorted(reqs),
+            "cross_origin_tcp_connections": 0,
             "cross_origin_http_requests": 0,
             "unknown_ca_http_requests": 0,
             "wrong_hostname_http_requests": 0,

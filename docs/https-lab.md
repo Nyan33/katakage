@@ -12,7 +12,7 @@ The default desktop binary does not include the HTTPS transport. Build a
 separate test binary with `cargo build --manifest-path preview/desktop/Cargo.toml
 --locked --features https-lab`. The QA runner uses Python 3.10+ and an installed
 OpenSSL executable to create a disposable test CA, certificates and two test
-origins. It never writes to the system trust store.
+origins plus a wrong-hostname fixture. It never writes to the system trust store.
 
 ```text
 python3 preview/desktop/tests/https_fixture.py PATH_TO_KATAKAGE_DESKTOP EMPTY_OUTPUT_DIR
@@ -23,7 +23,7 @@ own test window, appropriate only on a disposable hosted desktop or a
 separately designated test desktop. The tester types an HTTPS URL into the
 real address field, follows a genuine relative link, uses Back and Forward,
 and verifies that a loaded stylesheet and image are in the frame. It checks
-error handling, cancellation, no cross-origin requests, independent local
+HTTP/format/size error handling, cancellation during a live transfer, no cross-origin connections, independent local
 address entry and rejection of an unknown CA and wrong hostname. Only
 browser-owned frames and sanitized receipts go into the output directory.
 
