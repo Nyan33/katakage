@@ -230,3 +230,6 @@ mod tests {
         assert!(b.board().iter().all(Option::is_none));
     }
 }
+
+#[cfg(test)]
+mod oracle;
