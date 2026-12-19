@@ -2027,6 +2027,19 @@ fn run() -> Result<(), String> {
             },
         );
     }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-isolated-lab-bench")) {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("Isolated HTTPS benchmark needs PORT ABSOLUTE_CA_PEM FRESH_OUTPUT_DIR")?;
+        let ca = PathBuf::from(args.next().ok_or("Missing test CA.")?);
+        let out = PathBuf::from(args.next().ok_or("Missing test output folder.")?);
+        if args.next().is_some() {
+            return Err("Isolated HTTPS benchmark needs three arguments.".into());
+        }
+        return smoke::https_bench::run_isolated(port, &ca, &out);
+    }
     #[cfg(feature = "https-lab")]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-lab-bench")) {
         let port = args

@@ -222,6 +222,14 @@ the browser and its own transport child separately, plus their summed resident
 and private committed memory. Summed working sets can count shared pages twice.
 The transport process is joined and reaped at the end of each run.
 
+Use `--isolated-linux` on a supported Linux host to measure the fixed socket
+and confined renderer on the same fixtures. In addition to snapshots of the
+browser and transport RSS, the one-shot renderer reports its own Linux
+high-water resident memory up to first paint. The snapshots are taken after
+that worker exits; its separate peak is not added as if all three peaks were
+simultaneous. Compare equivalent builds on the same host, not these local
+numbers against public-web timings.
+
 ## Static article rendering
 
 An owned synthetic article in the engine tests asserts a heading/section outline,

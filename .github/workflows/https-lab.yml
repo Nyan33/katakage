@@ -44,6 +44,11 @@ jobs:
         name: Verify the real Linux address field presents only the confined renderer output
         run: |
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/linux-isolated-browser --native --isolated-browser
+      - if: runner.os == 'Linux'
+        name: Compare portable and fully confined local reading on the same host
+        run: |
+          python3 preview/desktop/tests/https_benchmark.py preview/desktop/target/debug/katakage-desktop out/linux-performance/portable --count 3 --build-label "CI dev portable"
+          python3 preview/desktop/tests/https_benchmark.py preview/desktop/target/debug/katakage-desktop out/linux-performance/isolated --count 3 --build-label "CI dev isolated" --isolated-linux
       - if: runner.os == 'macOS'
         name: Verify the actual address field on the hosted macOS window
         run: |
@@ -72,5 +77,6 @@ jobs:
             out/linux-renderer/**/*.json
             out/linux-isolated-browser/**/*.png
             out/linux-isolated-browser/**/*.json
+            out/linux-performance/**/benchmark.json
           if-no-files-found: error
           retention-days: 7

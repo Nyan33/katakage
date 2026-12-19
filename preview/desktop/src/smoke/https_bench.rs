@@ -79,7 +79,11 @@ fn arrived(u: &ShellWindow, app: &Rc<RefCell<App>>, url: &str, text: &str) -> Re
     expect(
         a.scene
             .as_ref()
-            .is_some_and(|s| !s.find(text, 1).is_empty()),
+            .is_some_and(|s| !s.find(text, 1).is_empty())
+            || a.view
+                .as_ref()
+                .and_then(|v| v.projected_text())
+                .is_some_and(|s| s.contains(text)),
         "benchmark found no completed article text",
     )?;
     Ok(true)
@@ -88,6 +92,13 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.
 }
 pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
+    run_mode(port, ca, out, false)
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn run_isolated(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
+    run_mode(port, ca, out, true)
+}
+fn run_mode(port: u16, ca: &Path, out: &Path, isolated: bool) -> Result<(), String> {
     if !out.is_dir()
         || fs::read_dir(out)
             .map_err(|e| e.to_string())?
@@ -110,6 +121,13 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
     ui.window().set_size(LogicalSize::new(900., 620.));
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    #[cfg(target_os = "linux")]
+    if isolated {
+        crate::lab_session::configure_isolated(&a, port, ca)?;
+    } else {
+        crate::lab_session::configure(&a, port, ca)?;
+    }
+    #[cfg(not(target_os = "linux"))]
     crate::lab_session::configure(&a, port, ca)?;
     let size = ui.window().size();
     let mut px = vec![Rgb8Pixel::default(); size.width as usize * size.height as usize];
@@ -132,6 +150,10 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
     render(&off, &ui, &a, &mut px, true)?;
     let first_paint_ms = ms(began);
     let loaded_process = a.borrow().https_worker_memory();
+    #[cfg(target_os = "linux")]
+    let renderer_rss_at_first_paint = a.borrow().isolated_renderer_peak();
+    #[cfg(not(target_os = "linux"))]
+    let renderer_rss_at_first_paint: Option<usize> = None;
     marker(out, "first-paint", b"verified external CSS and PNG")?;
     tick_until(Duration::from_secs(8), || {
         Ok(out.join("continue").is_file())
@@ -200,6 +222,8 @@ pub(crate) fn run(port: u16, ca: &Path, out: &Path) -> Result<(), String> {
         "late request changed the original tab identity",
     )?;
     let metrics = serde_json::json!({
+        "isolated_linux_lane":isolated,
+        "renderer_peak_rss_at_first_paint_bytes":renderer_rss_at_first_paint,
         "internal_init_and_first_shell_frame_ms":internal_ready_ms,
         "initial_article_css_image_paint_ms":first_paint_ms,
         "reload_article_css_image_paint_ms":reload_paint_ms,

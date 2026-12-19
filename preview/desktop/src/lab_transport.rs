@@ -331,6 +331,7 @@ enum Content {
         /// in the desktop process when this lane was selected.
         packet: Arc<Packet>,
         abi: u32,
+        renderer_peak: Option<usize>,
     },
 }
 #[derive(Clone)]
@@ -391,6 +392,7 @@ impl Article {
         projection: katakage::remote_projection::RemoteProjection,
         abi: u32,
         missing_assets: usize,
+        renderer_peak: Option<usize>,
     ) -> Self {
         Self {
             url: packet.url.clone(),
@@ -401,7 +403,15 @@ impl Article {
                 projection: Arc::new(projection),
                 packet,
                 abi,
+                renderer_peak,
             },
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn renderer_peak(&self) -> Option<usize> {
+        match &self.content {
+            Content::Projected { renderer_peak, .. } => *renderer_peak,
+            Content::Parsed { .. } => None,
         }
     }
     #[cfg(target_os = "linux")]
@@ -417,6 +427,7 @@ impl Article {
                 packet,
                 projection,
                 abi,
+                ..
             } => Some((packet, projection.as_ref(), *abi)),
             Content::Parsed { .. } => None,
         }

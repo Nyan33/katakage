@@ -79,12 +79,13 @@ def wait_for(child, path, seconds=18):
     raise RuntimeError(f"Own test child didn't produce {path.name}")
 
 
-def sample(binary, root, work, fixture, i):
+def sample(binary, root, work, fixture, i, isolated):
     out = root / f"sample-{i:02d}"
     out.mkdir()
     fixture.benchmark_path = out
     before = len(fixture.events)
-    command = [str(binary), "--https-lab-bench", str(fixture.server_port),
+    mode = "--https-isolated-lab-bench" if isolated else "--https-lab-bench"
+    command = [str(binary), mode, str(fixture.server_port),
                str(work / "trusted.pem"), str(out)]
     log_path = root / f"sample-{i:02d}.log"
     with log_path.open("w", encoding="utf-8") as log:
@@ -113,6 +114,8 @@ def sample(binary, root, work, fixture, i):
                 try: child.wait(timeout=3)
                 except subprocess.TimeoutExpired: child.kill(); child.wait(timeout=3)
     measured = json.loads((out / "measured.json").read_text(encoding="utf-8"))
+    if measured.get("isolated_linux_lane") != isolated:
+        raise RuntimeError("The benchmark did not use the requested process lane")
     requests = fixture.events[before:]
     if not any(r["path"] == "/benchmark-slow" for r in requests):
         raise RuntimeError("Sample did not reach the own slow TLS handler")
@@ -141,7 +144,10 @@ def main():
     p.add_argument("--count", type=int, default=9, choices=range(3, 21), metavar="3..20")
     p.add_argument("--build-label", default="local")
     p.add_argument("--size", choices=("small","medium"), default="small")
+    p.add_argument("--isolated-linux", action="store_true")
     opt = p.parse_args()
+    if opt.isolated_linux and platform.system() != "Linux":
+        p.error("--isolated-linux requires Linux")
     tool = opt.openssl or (Path(path) if (path := shutil.which("openssl")) else None)
     if tool is None:
         raise RuntimeError("Benchmark requires the installed OpenSSL executable")
@@ -161,7 +167,7 @@ def main():
             ) + "</section>"
             fixture.extra_css = "".join(f".reading{i}{{color:#f4eef5;line-height:1.55}}"
                                         for i in range(3100)).encode("ascii")
-        results = [sample(binary, out, work, fixture, i) for i in range(1, opt.count+1)]
+        results = [sample(binary, out, work, fixture, i, opt.isolated_linux) for i in range(1, opt.count+1)]
         if foreign.connections != 0:
             raise RuntimeError("Measurement contacted the disallowed loopback origin")
     names = [name for name in results[0] if name.endswith("_ms")]
@@ -182,7 +188,11 @@ def main():
                 key: summarize([row[key]/(1024*1024) for row in raw]) for key in raw[0]}
             all_stats[stage + "_sum_processes_MiB"] = {
                 key: summarize([(r[stage][key]+w[key])/(1024*1024) for r,w in zip(results,raw)])
-                for key in ("rss_bytes", "private_commit_bytes")}
+                for key in ("rss_bytes", "private_commit_bytes")
+                if all(key in r[stage] and key in w for r, w in zip(results, raw))}
+    transient_renderer = [r["renderer_peak_rss_at_first_paint_bytes"] for r in results]
+    if all(transient_renderer):
+        all_stats["renderer_process_peak_rss_at_first_paint_MiB"] = summarize([n/(1024*1024) for n in transient_renderer])
     report = {
         "build_label": opt.build_label,
         "host": {"platform": platform.platform(), "architecture": platform.machine(),
@@ -190,6 +200,8 @@ def main():
         "conditions": {"runs": opt.count, "process_cold": True, "OS_caches_not_cleared": True,
                        "offscreen_first_party_software": True, "public_web_requests": 0,
                        "connection_is_local_TLS": True,
+                       "isolated_linux_lane": opt.isolated_linux,
+                       "memory_snapshots_exclude_reaped_one_shot_renderer": opt.isolated_linux,
                        "working_set_sum_can_double_count_shared_pages": True, "test_server_connection_close": True,
                        "page_size": opt.size,
                        "document_bytes": len((ARTICLE.format(foreign=foreign.origin) + fixture.extra_article).encode()),

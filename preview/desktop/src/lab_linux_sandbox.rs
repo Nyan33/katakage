@@ -180,6 +180,10 @@ pub(super) fn restrict_renderer_only() -> io::Result<u32> {
     let mut rules = BTreeMap::new();
     rules.insert(libc::SYS_read, vec![one_arg(exact(0, 0)?)?]);
     rules.insert(
+        libc::SYS_getrusage,
+        vec![one_arg(exact(0, libc::RUSAGE_SELF as u64)?)?],
+    );
+    rules.insert(
         libc::SYS_write,
         vec![one_arg(exact(0, 1)?)?, one_arg(exact(0, 2)?)?],
     );

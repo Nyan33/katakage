@@ -208,6 +208,7 @@ pub(super) fn project_article(
         h: r.h,
     };
     let missing_assets = usize::from(frame.meta.missing_assets);
+    let paint_peak_rss_bytes = frame.meta.paint_peak_rss_bytes;
     let raster = RemoteRaster {
         css_width: spec.width,
         css_height: spec.height,
@@ -251,6 +252,7 @@ pub(super) fn project_article(
         projection,
         receipt.abi,
         missing_assets,
+        paint_peak_rss_bytes,
     ))
 }
 
@@ -387,6 +389,18 @@ pub(super) fn owned_verification(
     Ok(())
 }
 
+// Process-self only, and the renderer is not granted usage data for any
+// other process. Linux reports ru_maxrss in KiB. Sample before serializing
+// pieces into the output pipe, so it is not a full IPC peak.
+fn paint_peak_rss_bytes() -> Option<usize> {
+    let mut store = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, store.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let kb = usize::try_from(unsafe { store.assume_init() }.ru_maxrss).ok()?;
+    kb.checked_mul(1024)
+}
+
 fn paint(spec: Spec, packet: Packet, origin: Origin) -> Result<Frame, Rejection> {
     let article = packet
         .mount(origin)
@@ -469,6 +483,7 @@ fn paint(spec: Spec, packet: Packet, origin: Origin) -> Result<Frame, Rejection>
             headings,
             image_ops,
             missing_assets: article.missing_assets.min(u16::MAX as usize) as u16,
+            paint_peak_rss_bytes: paint_peak_rss_bytes(),
         },
     })
 }

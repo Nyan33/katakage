@@ -35,7 +35,8 @@ enum Mode {
 pub(crate) struct ProcessMemory {
     rss_bytes: usize,
     peak_rss_bytes: usize,
-    private_commit_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_commit_bytes: Option<usize>,
 }
 
 pub(super) struct TransportProcess {
@@ -205,10 +206,29 @@ impl TransportProcess {
             ok.then_some(ProcessMemory {
                 rss_bytes: counters.WorkingSetSize,
                 peak_rss_bytes: counters.PeakWorkingSetSize,
-                private_commit_bytes: counters.PrivateUsage,
+                private_commit_bytes: Some(counters.PrivateUsage),
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            // This guard only owns the exact direct child. Once it is reaped
+            // the pipes are gone and that numeric PID is not used again.
+            self.output.as_ref()?;
+            let stat = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).ok()?;
+            let field = |key| {
+                stat.lines()
+                    .find_map(|line| line.strip_prefix(key))
+                    .and_then(|value| value.split_ascii_whitespace().next())
+                    .and_then(|kb| kb.parse::<usize>().ok())
+                    .and_then(|kb| kb.checked_mul(1024))
+            };
+            Some(ProcessMemory {
+                rss_bytes: field("VmRSS:")?,
+                peak_rss_bytes: field("VmHWM:")?,
+                private_commit_bytes: None,
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         None
     }
 

@@ -456,6 +456,11 @@ impl App {
         self.lab.stopped_projection = None;
     }
     #[cfg(target_os = "linux")]
+    pub(super) fn isolated_renderer_peak(&self) -> Option<usize> {
+        let address = self.browser.active().place().web_address()?;
+        self.browser.cached_isolated(address)?.renderer_peak()
+    }
+    #[cfg(target_os = "linux")]
     pub(super) fn isolated_projection_abi(&self) -> Option<u32> {
         if self.lab.worker.as_ref()?.lane != Lane::Isolated {
             return None;

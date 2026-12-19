@@ -112,6 +112,7 @@ pub(super) struct Meta {
     pub(super) headings: Vec<Heading>,
     pub(super) image_ops: u16,
     pub(super) missing_assets: u16,
+    pub(super) paint_peak_rss_bytes: Option<usize>,
 }
 pub(super) struct Frame {
     pub(super) width: usize,
@@ -184,6 +185,9 @@ fn valid(meta: &Meta, spec: Spec, origin: Origin) -> bool {
         && meta.links.iter().all(link)
         && meta.headings.len() <= HEAD_MAX
         && meta.headings.iter().all(head)
+        && meta
+            .paint_peak_rss_bytes
+            .is_none_or(|n| (1..=640 * 1024 * 1024).contains(&n))
         && valid_text(&meta.title, LABEL_MAX)
         && valid_text(&meta.text, TEXT_MAX)
 }
