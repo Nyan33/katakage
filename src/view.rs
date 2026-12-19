@@ -201,6 +201,49 @@ impl View {
             && state.source_fingerprint == self.page.source_fingerprint
             && self.page.choices.restore(&state.changes)
     }
+    /// Next keyboard choice in the same form + named radio group. Only controls
+    /// actually laid out by this same document are eligible (not display:none
+    /// or inside a closed disclosure). The returned key grants no file access.
+    pub fn adjacent_radio(
+        &self,
+        scene: &Scene,
+        current: ChoiceKey,
+        backward: bool,
+    ) -> Option<ChoiceKey> {
+        if current.page != self.page.instance
+            || !self
+                .page
+                .choices
+                .same_named_radio_group(current.node, current.node)
+        {
+            return None;
+        }
+        let mut group: Vec<_> = scene
+            .choices()
+            .iter()
+            .filter(|v| {
+                v.key.page == current.page
+                    && !v.disabled
+                    && self
+                        .page
+                        .choices
+                        .same_named_radio_group(current.node, v.key.node)
+            })
+            .map(|v| v.key)
+            .collect();
+        group.sort_by_key(|v| v.node);
+        let i = group.iter().position(|v| *v == current)?;
+        let n = if backward {
+            if i == 0 {
+                group.len() - 1
+            } else {
+                i - 1
+            }
+        } else {
+            (i + 1) % group.len()
+        };
+        Some(group[n])
+    }
     /// Edit a single, in-memory checkbox/radio choice. No form is submitted.
     pub fn toggle_choice(&mut self, key: ChoiceKey) -> Result<bool, String> {
         if key.page != self.page.instance {

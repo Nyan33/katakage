@@ -123,3 +123,77 @@ fn checkmark_is_a_rounded_scaled_vector_not_a_character_or_radio() {
         assert!(mask.iter().any(|&v| v > 235), "insufficient contrast");
     }
 }
+
+#[test]
+fn radio_arrows_stay_in_the_laid_out_enabled_group_and_current_document() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workbench");
+    let v = View::open_in(&root, Path::new("choices.html")).unwrap();
+    let other = View::open_in(&root, Path::new("choices.html")).unwrap();
+    let sc = v.layout(400);
+    let p = input(&sc, "Plain").key;
+    let c = input(&sc, "Cream").key;
+    assert_eq!(v.adjacent_radio(&sc, c, false), Some(p));
+    assert_eq!(v.adjacent_radio(&sc, p, true), Some(c));
+    assert_eq!(
+        v.adjacent_radio(&sc, input(&sc, "Unavailable").key, true),
+        None
+    );
+    assert_eq!(
+        v.adjacent_radio(&sc, input(&sc, "Include sketches").key, false),
+        None
+    );
+    assert_eq!(other.adjacent_radio(&sc, p, true), None);
+    assert_eq!(v.adjacent_radio(&other.layout(400), p, true), None);
+}
+
+#[test]
+fn checkbox_has_a_single_inline_gap_without_changing_label_or_hit_box() {
+    use katakage::{dom::Document, layout::layout_viewport};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workbench");
+    for (html, before) in [
+        (
+            "<label><input type='checkbox' checked>Selected</label>",
+            false,
+        ),
+        ("<label><input type='checkbox'> Selected</label>", false),
+        (
+            "<label>Selected<input type='checkbox' disabled checked></label>",
+            true,
+        ),
+    ] {
+        let doc = Document::parse(html).unwrap();
+        let sc = layout_viewport(&doc, 220, 85, &root, &root.join("choices.html"));
+        let c = &sc.choices()[0];
+        let r = sc.find("Selected", 1)[0].bounds[0];
+        let one = if before {
+            c.rect.x - (r.x + r.w)
+        } else {
+            r.x - (c.rect.x + c.rect.w)
+        };
+        assert_eq!(one, 6);
+        let gutter_x = if before {
+            r.x + r.w + 2
+        } else {
+            c.rect.x + c.rect.w + 2
+        };
+        assert_eq!(
+            sc.interactive_at(gutter_x, c.rect.y + 8),
+            Some(Interaction::Choice(c.key))
+        );
+        assert_eq!((c.rect.w, c.rect.h), (18, 18));
+        assert_eq!(c.label.as_deref(), Some("Selected"));
+        let no_label = Document::parse("<input type='checkbox'>Unrelated").unwrap();
+        let other = layout_viewport(&no_label, 220, 85, &root, &root.join("choices.html"));
+        let dest = &other.choices()[0];
+        assert_eq!(
+            other.interactive_at(dest.rect.x + dest.rect.w + 2, dest.rect.y + 8),
+            None
+        );
+        if !c.disabled {
+            assert_eq!(
+                sc.interactive_at(r.x + 1, r.y + 4),
+                Some(Interaction::Choice(c.key))
+            );
+        }
+    }
+}

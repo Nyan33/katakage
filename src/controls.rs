@@ -105,6 +105,13 @@ fn first_choice_under(doc: &Document, items: &BTreeMap<Id, Spec>, label: Id) -> 
     None
 }
 impl Book {
+    pub(crate) fn same_named_radio_group(&self, a: Id, b: Id) -> bool {
+        self.items
+            .get(&a)
+            .and_then(|v| v.group.as_ref())
+            .zip(self.items.get(&b).and_then(|v| v.group.as_ref()))
+            .is_some_and(|(x, y)| x == y)
+    }
     pub(crate) fn new(doc: &Document) -> Self {
         if !doc.nodes.iter().any(|n| kind(n).is_some()) {
             return Self {
@@ -224,6 +231,8 @@ mod tests {
                 .unwrap()
         };
         let mut b = Book::new(&d);
+        assert!(b.same_named_radio_group(node("remote"), node("one")));
+        assert!(!b.same_named_radio_group(node("remote"), node("independent")));
         assert!(!b.get(node("one")).unwrap().checked);
         assert!(b.get(node("two")).unwrap().checked);
         assert!(b.toggle(node("remote")).unwrap());

@@ -90,7 +90,7 @@ A website should be installable as a named app even if it supplies no manifest. 
 
 ### Local document interactions and accessibility
 
-Middle-click or Ctrl/Cmd-click opens a local link in a background tab with the same workspace and container. Ctrl/Cmd+Enter does the same for a focused link. Ordinary clicks stay in the current tab. Local checkbox and radio controls accept label clicks and Tab/Space; they retain their in-memory state when switching tabs, restore document defaults on reload, and never submit any data.
+Middle-click or Ctrl/Cmd-click opens a local link in a background tab with the same workspace and container. Ctrl/Cmd+Enter does the same for a focused link. Ordinary clicks stay in the current tab. On a focused named radio button, arrow keys select and focus the previous or next enabled, laid-out option in that same form group; either end wraps. Local checkbox and radio controls accept label clicks and Tab/Space; they retain their in-memory state when switching tabs, restore document defaults on reload, and never submit any data.
 
 The native accessibility build enables Slint/Winit's AccessKit backend. The document exposes its visible headings as named text with a heading-level description and links as named actionable buttons. They are not native HTML heading/link roles or a complete web accessibility tree. `--semantic-smoke` exercises the component; `tests/native_accessibility_windows.ps1` separately requires the operating system UI Automation provider to locate and invoke actual shell controls. A passing component test is not a screen-reader or physical IME test.
 
@@ -121,3 +121,5 @@ This prototype does not install a system shortcut, access public websites, run m
 Use **Menu → Page zoom** or **Ctrl/Cmd +**, **−** and **0** to enlarge, reduce or reset the current document. Available levels are 75, 90, 100, 110, 125, 150, 175 and 200 percent. The document lays itself out again at the new reading width; the tab strip and toolbar keep the same size. Links and accessibility targets follow the document. Zoom applies just to this tab for its lifetime, not other tabs, system scaling or saved website preferences.
 
 Double-click a word in the document to highlight its original text. A split inline style does not break the word; whitespace outside text does not select a neighbouring line. Only an explicit Copy writes the selected text to the clipboard. The engine uses Unicode word boundaries, not a language-specific dictionary.
+
+When the document has focus, Home/End (or Ctrl+Home/End) goes to the first/last part of that page. In the address or Find field, those keys continue to edit the text instead. Hold Shift to leave selection commands to the text control.

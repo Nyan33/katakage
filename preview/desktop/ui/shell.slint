@@ -152,7 +152,7 @@ export component ShellWindow inherits Window {
     changed viewport-width => {root.resize-page();}
     changed viewport-height => {root.resize-page();}
     callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);
-    callback filter-tabs(string); callback open-address(string); callback auxiliary-link(bool,float,float); callback background-focused()->bool; callback page-pointer(int,float,float); callback select-document-text()->bool; callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
+    callback filter-tabs(string); callback open-address(string); callback auxiliary-link(bool,float,float); callback background-focused()->bool; callback page-pointer(int,float,float); callback select-document-text()->bool; callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float); callback document-edge(bool); callback radio-arrow(bool)->bool;
     public function clear-classic-input(){classic-search.value="";}
     out property<string> classic-query:classic-search.value;
     public function focus-address() { address-box.select-text(); }
@@ -297,6 +297,7 @@ export component ShellWindow inherits Window {
                 clip-proxy:=TextInput { visible:false; width:0px;height:0px; read-only:true; }
                 doc-input := FocusScope {enabled: !root.is-new && !root.missing-file;
                   key-pressed(ev)=>{
+                    if !ev.modifiers.alt && !ev.modifiers.shift && root.panel=="" && !root.finding && (ev.text==Key.Home || ev.text==Key.End) {root.document-edge(ev.text==Key.End);return accept;}
                     if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && !ev.modifiers.shift && (ev.text=="a" || ev.text=="A") && root.panel=="" && root.select-document-text() {return accept;}
                     if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && (ev.text=="c" || ev.text=="C") {
                         if root.selection-text()!="" {
@@ -309,6 +310,9 @@ export component ShellWindow inherits Window {
                         if ev.text==Key.Tab {if root.focus-step(ev.modifiers.shift){return accept;} return reject;}
                         if ev.text==Key.Return && root.follow-focus(false){return accept;}
                         if ev.text==" " && !ev.modifiers.shift && root.follow-focus(true){return accept;}
+                        if !ev.modifiers.shift && root.panel=="" && !root.finding && (ev.text==Key.LeftArrow || ev.text==Key.UpArrow || ev.text==Key.RightArrow || ev.text==Key.DownArrow) {
+                            if root.radio-arrow(ev.text==Key.LeftArrow || ev.text==Key.UpArrow){return accept;}
+                        }
                         if ev.text==Key.PageDown || (ev.text==" " && !ev.modifiers.shift) {root.scroll-document(-root.viewport-height*0.9);return accept;}
                         if ev.text==Key.PageUp || (ev.text==" " && ev.modifiers.shift) {root.scroll-document(root.viewport-height*0.9);return accept;}
                         if ev.text==Key.DownArrow {root.scroll-document(-42);return accept;}

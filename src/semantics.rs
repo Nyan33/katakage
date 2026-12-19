@@ -258,6 +258,12 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
     let mut headings = BTreeMap::<Id, Label>::new();
     let mut links = HashMap::<Id, Label>::new();
     let mut choice_labels = HashMap::<Id, Label>::new();
+    let checkbox_bounds: HashMap<_, _> = sc
+        .choices
+        .iter()
+        .filter(|c| c.kind == crate::controls::ChoiceKind::Checkbox)
+        .map(|c| (c.node_id(), c.rect))
+        .collect();
     let mut text = sc.text_fragments.iter().peekable();
     let mut image = sc.image_fragments.iter().peekable();
     while text.peek().is_some() || image.peek().is_some() {
@@ -284,6 +290,29 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
                     .entry(c)
                     .or_default()
                     .push(word, separator, rect, take_img);
+            }
+            // The six-pixel gutter is clickable only for a genuinely associated
+            // label sharing the row. It does not enlarge the visual checkbox,
+            // intercept another link or turn unrelated neighbouring text into a label.
+            if let Some(b) = checkbox_bounds.get(&c) {
+                let (left, right) = if rect.x >= b.x + b.w {
+                    (b.x + b.w, rect.x)
+                } else {
+                    (rect.x + rect.w, b.x)
+                };
+                let top = b.y.max(rect.y);
+                let bottom = (b.y + b.h).min(rect.y + rect.h);
+                if (1..=6).contains(&(right - left)) && bottom > top {
+                    sc.choice_aliases.push((
+                        Rect {
+                            x: left,
+                            y: top,
+                            w: right - left,
+                            h: bottom - top,
+                        },
+                        c,
+                    ));
+                }
             }
             sc.choice_aliases.push((rect, c));
         }

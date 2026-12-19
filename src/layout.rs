@@ -581,6 +581,19 @@ impl<'m> Flow<'m> {
             Join::Tight
         };
         let mut gap = if self.space && self.x > 0 { space } else { 0 };
+        // An inline checkbox needs breathing room beside its accompanying text even
+        // when there is no literal source whitespace. This is layout, not a glyph:
+        // do not insert a text character, pad the hit box or double an existing space.
+        let previous = self.items.last().map(|(_, i, _, _)| i);
+        let check_text = match (previous, &item) {
+            (Some(Item::Choice(c, _)), Item::Word(..))
+            | (Some(Item::Word(..)), Item::Choice(c, _)) => c.kind == ChoiceKind::Checkbox,
+            _ => false,
+        };
+        if check_text {
+            gap = gap.max(6);
+        }
+
         let wrap = match &item {
             Item::Word(_, s, _, _) => {
                 matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap)

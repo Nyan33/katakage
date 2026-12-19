@@ -777,6 +777,38 @@ impl App {
             });
         href.is_some_and(|href| self.background_link(&href))
     }
+    fn radio_arrow(&mut self, back: bool) -> bool {
+        let Some(scene) = self.scene.as_ref() else {
+            return false;
+        };
+        let Some(item) = self.page_focus.target(scene) else {
+            return false;
+        };
+        let katakage::layout::Interaction::Choice(from) = item.interaction else {
+            return false;
+        };
+        let Some(to) = self
+            .view
+            .as_ref()
+            .and_then(|v| v.adjacent_radio(scene, from, back))
+        else {
+            return false;
+        };
+        let Some(node) = scene
+            .choices()
+            .iter()
+            .find(|v| v.key == to)
+            .map(|v| v.node_id())
+        else {
+            return false;
+        };
+        self.page_focus.id = Some(node);
+        let off = self
+            .page_focus
+            .reveal(scene, self.browser.active().scroll, self.size.1);
+        self.browser.active_mut().set_scroll(off);
+        self.activate_target(ActionTarget::Choice(to))
+    }
     fn follow_focus(&mut self, only_summary: bool) -> bool {
         let Some(target) = self
             .scene
@@ -806,6 +838,23 @@ impl App {
         }
         self.sync_find();
         self.paint(true);
+    }
+    /// Page-only Home and End do not alter the focus or the address-field caret.
+    fn scroll_edge(&mut self, bottom: bool) {
+        let Some(sc) = self.scene.as_ref() else {
+            return;
+        };
+        let target = if bottom {
+            (sc.height - self.size.1).max(0)
+        } else {
+            0
+        };
+        self.wheel_fraction = 0.;
+        let t = self.browser.active_mut();
+        if t.scroll != target {
+            t.set_scroll(target);
+            self.paint(true);
+        }
     }
     fn scroll(&mut self, delta: f32) {
         let Some(u) = self.ui.upgrade() else {
@@ -1334,6 +1383,10 @@ fn wire_with_picker(
     });
     let s = a.clone();
     u.on_scroll_document(move |d| s.borrow_mut().scroll(d));
+    let s = a.clone();
+    u.on_document_edge(move |bottom| s.borrow_mut().scroll_edge(bottom));
+    let s = a.clone();
+    u.on_radio_arrow(move |back| s.borrow_mut().radio_arrow(back));
     let s = a.clone();
     u.on_resize_page(move || {
         let w = Rc::downgrade(&s);

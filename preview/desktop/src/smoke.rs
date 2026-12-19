@@ -1911,6 +1911,26 @@ pub fn choices(out: &Path) -> Result<(), String> {
         state("Cream")? && !state("Plain")?,
         "radio label did not exclusively select its group",
     )?;
+    for (direction, label) in [
+        (Key::RightArrow, "Plain"),
+        (Key::UpArrow, "Cream"),
+        (Key::DownArrow, "Plain"),
+        (Key::LeftArrow, "Cream"),
+    ] {
+        key(&u, direction.into());
+        let focused = {
+            let a = app.borrow();
+            let sc = a.scene.as_ref().ok_or("Missing page after radio key")?;
+            sc.choices()
+                .iter()
+                .find(|c| Some(c.node_id()) == a.page_focus.id)
+                .and_then(|c| c.label.clone())
+        };
+        expect(
+            state(label)? && focused.as_deref() == Some(label) && !state("Unavailable")?,
+            "Arrow key did not wrap to the next enabled radio and move the actual page focus",
+        )?;
+    }
     clicked("Unavailable")?;
     expect(!state("Unavailable")?, "disabled checkbox was modified")?;
     scene(&off, &u, &app, out, "02-chosen.png")?;
@@ -2585,15 +2605,51 @@ pub fn wheel_scroll(out: &Path) -> Result<(), String> {
         matches!(app.borrow().last_row_update, Some(ScrollPaint::Full)),
         "A fractional physical row must not reuse stale antialiasing",
     )?;
+    // Give the page focus the way a reader does, then check the normal key events.
+    click(
+        &u,
+        u.get_page_origin_x() + 300.,
+        u.get_page_origin_y() + 150.,
+    );
+    let limit = {
+        let a = app.borrow();
+        (a.scene.as_ref().unwrap().height - a.size.1).max(0)
+    };
+    expect(limit > 50, "Expected a long fixture document")?;
+    key(&u, Key::End.into());
+    expect(
+        app.borrow().browser.active().scroll == limit,
+        "End did not reach last document pixel",
+    )?;
+    reference()?;
+    key(&u, Key::Home.into());
+    expect(
+        app.borrow().browser.active().scroll == 0,
+        "Home did not reach document start",
+    )?;
+    reference()?;
+    chord(&u, Key::Control, SharedString::from(Key::End).as_str());
+    expect(
+        app.borrow().browser.active().scroll == limit,
+        "Ctrl+End did not reach document end",
+    )?;
     chord(&u, Key::Control, "l");
-    key(&u, "chapter.html".into());
+    key(&u, "hapter.htm".into());
+    key(&u, Key::Home.into());
+    key(&u, "c".into());
+    key(&u, Key::End.into());
+    key(&u, "l".into());
+    expect(
+        u.get_address() == "chapter.html" && app.borrow().browser.active().scroll == limit,
+        "Address Home/End changed document scroll or did not move the editing caret",
+    )?;
     key(&u, Key::Return.into());
     reference()?;
     expect(
         u.get_window_title().contains("Chapter"),
         "Changed page did not replace the previous cached frame",
     )?;
-    println!("PASS ordinary desktop wheel: copied only exposed rows, pixels matched a full independent paint; edited Find overlay and local page navigation left no stale pixels.");
+    println!("PASS ordinary desktop wheel and keyboard: Home/End, address caret isolation, exposed rows, full independent repaint; edited Find overlay and local page navigation left no stale pixels.");
     Ok(())
 }
 
