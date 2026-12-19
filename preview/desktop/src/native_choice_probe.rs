@@ -1,7 +1,7 @@
 //! Only an explicitly launched CI child gets this temporary local fixture.
 //! The Rust side reads the real engine state; it does not simulate UIA actions.
 use super::*;
-use slint::TimerMode;
+use slint::{LogicalSize, Model, TimerMode};
 use std::{fs, time::Instant};
 pub(super) fn run(out: &Path) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
@@ -21,6 +21,10 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let (u, app) = open_native(&seed, None, true)?;
+    // A real, explicitly sized document, not a model-only success. Let bars
+    // and the layout settle before an external UIA process begins its queries.
+    u.window().set_size(LogicalSize::new(900., 620.));
+    let presented = std::cell::Cell::new(false);
     let owner = u.as_weak();
     let start = Instant::now();
     let done = Rc::new(RefCell::new(None::<Result<(), String>>));
@@ -29,7 +33,22 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
     timer.start(TimerMode::Repeated,Duration::from_millis(150),move||{
         if state.borrow().is_some(){return;}
         let tick=(||->Result<bool,String>{
-            let _u=owner.upgrade().ok_or("Owned choice window closed.")?;
+            let u=owner.upgrade().ok_or("Owned choice window closed.")?;
+            if !presented.get() && u.window().is_visible() {
+                let v=u.get_page_semantics();
+                let control=|name:&str| (0..v.row_count()).filter_map(|i|v.row_data(i)).find(|r|r.name==name && r.w>0 && r.h>0);
+                let pin=control("Pin fixture").is_some_and(|r|r.kind=="checkbox"&&!r.disabled&&!r.checked);
+                let locked=control("Locked fixture").is_some_and(|r|r.kind=="checkbox"&&r.disabled&&r.checked);
+                let radio=control("Roomy fixture").is_some_and(|r|r.kind=="radio"&&!r.disabled&&!r.checked);
+                let title=u.get_window_title()=="Katakage private choice receipt | Katakage";
+                if pin && locked && radio && title {
+                    let r=serde_json::json!({"pid":std::process::id(),"model_ready":true,"title":true,"locked_checked":true,"locked_disabled":true,"width":u.get_viewport_width(),"height":u.get_viewport_height()});
+                    let t=out.join("presentation.writing");
+                    fs::write(&t,serde_json::to_vec(&r).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                    fs::rename(&t,out.join("presentation.json")).map_err(|e|e.to_string())?;
+                    presented.set(true);
+                }
+            }
             if start.elapsed()>Duration::from_secs(60){return Err("Timed out waiting for real platform choice actions.".into());}
             let marker=out.join("choice-actions-done.json");
             if !marker.is_file(){return Ok(false);}

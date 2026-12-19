@@ -12,20 +12,41 @@ $child=[Diagnostics.Process]::Start($i)
 function Known-Choice([string]$Name,$Role) {
   $until=[DateTime]::UtcNow.AddSeconds(12)
   $ae=[Windows.Automation.AutomationElement]
+  $diag=@{actualWindow=$false;titleByOS=$false;titleByProvider=$false;modelReady=$false;nameHits=0;roleHits=0;visibleUnique=0}
   while([DateTime]::UtcNow -lt $until -and -not $child.HasExited){
-    Start-Sleep -Milliseconds 100;$child.Refresh()
+    Start-Sleep -Milliseconds 110;$child.Refresh()
+    $ready=Join-Path $d 'presentation.json'
+    if(-not (Test-Path $ready)){continue}
+    $r=Get-Content $ready -Raw|ConvertFrom-Json
+    if([int]$r.pid -ne $child.Id -or $r.model_ready -ne $true -or $r.locked_checked -ne $true -or $r.locked_disabled -ne $true){throw 'Wrong or incomplete fixture presentation receipt.'}
+    $diag.modelReady=$true
     if($child.MainWindowHandle -eq [IntPtr]::Zero){continue}
     try {
       $root=$ae::FromHandle($child.MainWindowHandle)
-      if($root.Current.ProcessId -ne $child.Id -or $root.Current.Name -cne 'Katakage private choice receipt | Katakage'){continue}
-      $cond=[Windows.Automation.AndCondition]::new(
-        [Windows.Automation.PropertyCondition]::new($ae::NameProperty,$Name),
-        [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$Role))
-      $found=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$cond)
-      if($found.Count -eq 1 -and $found[0].Current.ProcessId -eq $child.Id -and -not $found[0].Current.IsOffscreen){return $found[0]}
+      if($root.Current.ProcessId -ne $child.Id -or [IntPtr]$root.Current.NativeWindowHandle -ne $child.MainWindowHandle){continue}
+      $diag.actualWindow=$true
+      $t='Katakage private choice receipt | Katakage'
+      $diag.titleByProvider=$root.Current.Name -ceq $t
+      $diag.titleByOS=$child.MainWindowTitle -ceq $t
+      # PID, HWND and the private disposable fixture receipt are all required.
+      # Either provider's root label or the actual OS title must also agree.
+      if(-not $diag.titleByProvider -and -not $diag.titleByOS){continue}
+      $n=[Windows.Automation.PropertyCondition]::new($ae::NameProperty,$Name)
+      $named=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$n)
+      $diag.nameHits=$named.Count;$diag.roleHits=0
+      $candidates=[Collections.Generic.List[object]]::new()
+      foreach($el in $named){
+        if($el.Current.ProcessId -ne $child.Id -or $el.Current.ControlType -ne $Role){continue}
+        $diag.roleHits++
+        if($el.Current.IsOffscreen){continue}
+        $dupe=$false;foreach($prior in $candidates){if([Windows.Automation.Automation]::Compare($prior,$el)){$dupe=$true;break}}
+        if(-not $dupe){$candidates.Add($el)}
+      }
+      $diag.visibleUnique=$candidates.Count
+      if($candidates.Count -eq 1){return $candidates[0]}
     }catch [Windows.Automation.ElementNotAvailableException]{}
   }
-  throw ("Missing expected own-window role for "+$Name)
+  throw ("Missing expected own-window role for "+$Name+": "+($diag|ConvertTo-Json -Compress))
 }
 try{
   $check=[Windows.Automation.ControlType]::CheckBox;$button=[Windows.Automation.ControlType]::Button
