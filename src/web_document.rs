@@ -18,6 +18,7 @@ pub enum ImageMedia {
     Png,
     Jpeg,
     Svg,
+    WebP,
 }
 
 /// Immutable, bounded DOM parsed from one received response. A revisited lab

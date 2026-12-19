@@ -1095,6 +1095,17 @@ impl Flow {
                 }
                 frame("07-approved-document-base.png")?;
                 pixels(&out.join("07-approved-document-base.png"))?;
+                let asset_frame = image::open(out.join("07-approved-document-base.png"))
+                    .map_err(|e| e.to_string())?
+                    .to_rgb8();
+                expect(
+                    asset_frame
+                        .pixels()
+                        .filter(|v| v.0 == [179, 109, 66])
+                        .count()
+                        > 350,
+                    "The received static WebP picture did not paint its owned pixel color",
+                )?;
                 click_label(u, app, "Read inline reference")?;
                 expect(
                     !app.borrow().https_pending(),

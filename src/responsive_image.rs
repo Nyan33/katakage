@@ -97,7 +97,14 @@ fn candidates<'a>(
         .find(|c| c.density >= d)
         .or_else(|| values.last().copied())
 }
-pub(crate) fn for_image(doc: &Document, id: Id, w: i32, h: Option<i32>, d: f32) -> Candidate<'_> {
+pub(crate) fn for_image(
+    doc: &Document,
+    id: Id,
+    w: i32,
+    h: Option<i32>,
+    d: f32,
+    web: bool,
+) -> Candidate<'_> {
     let img = &doc.nodes[id];
     let d = if d.is_finite() { d.clamp(0.5, 8.) } else { 1. };
     if let Some(p) = img
@@ -115,6 +122,7 @@ pub(crate) fn for_image(doc: &Document, id: Id, w: i32, h: Option<i32>, d: f32) 
             }
             if source.attr("type").map(str::trim).is_some_and(|t| {
                 !t.is_empty()
+                    && !(web && t.eq_ignore_ascii_case("image/webp"))
                     && ![
                         "image/png",
                         "image/jpeg",

@@ -701,13 +701,18 @@ impl Transport {
             }
             Kind::Image => {
                 let (_, response) = self
-                    .get(target, "image/png, image/jpeg, image/svg+xml", budget)
+                    .get(
+                        target,
+                        "image/png, image/jpeg, image/svg+xml, image/webp",
+                        budget,
+                    )
                     .await
                     .map_err(|f| f.reason)?;
                 let kind = match media(&response).as_deref() {
                     Some("image/png") => ImageMedia::Png,
                     Some("image/jpeg") => ImageMedia::Jpeg,
                     Some("image/svg+xml") => ImageMedia::Svg,
+                    Some("image/webp") => ImageMedia::WebP,
                     _ => return Err(Error::Format),
                 };
                 let transient = restrict_retention(response.headers());

@@ -135,6 +135,9 @@ impl Image {
             Png if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Self::png(bytes, 2048),
             Jpeg if bytes.starts_with(&[0xff, 0xd8]) => Self::jpeg(bytes),
             Svg => Self::svg(bytes, 2048),
+            WebP if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
+                Self::webp(bytes)
+            }
             _ => None,
         }
     }
@@ -148,6 +151,45 @@ impl Image {
         } else {
             None
         }
+    }
+    fn webp(data: &[u8]) -> Option<Self> {
+        // The core only accepts already received, static images. Do not
+        // ask the decoder for animation, ICC, EXIF, or other metadata.
+        let mut decoder = image_webp::WebPDecoder::new(Cursor::new(data)).ok()?;
+        decoder.set_memory_limit(24 * 1024 * 1024);
+        let (w, h) = decoder.dimensions();
+        if decoder.is_animated()
+            || !(1..=2048).contains(&w)
+            || !(1..=2048).contains(&h)
+            || w * h > 2_097_152
+        {
+            return None;
+        }
+        let count = (w * h) as usize;
+        let transparent = decoder.has_alpha();
+        let size = decoder.output_buffer_size()?;
+        if size != count * if transparent { 4 } else { 3 } {
+            return None;
+        }
+        let mut pixels = vec![0; size];
+        decoder.read_image(&mut pixels).ok()?;
+        let (rgb, alpha) = if transparent {
+            let mut rgb = Vec::with_capacity(count * 3);
+            let mut alpha = Vec::with_capacity(count);
+            for rgba in pixels.chunks_exact(4) {
+                rgb.extend_from_slice(&rgba[..3]);
+                alpha.push(rgba[3]);
+            }
+            (rgb, Some(alpha))
+        } else {
+            (pixels, None)
+        };
+        Some(Self {
+            width: w as usize,
+            height: h as usize,
+            rgb,
+            alpha,
+        })
     }
     fn jpeg(data: &[u8]) -> Option<Self> {
         use zune_jpeg::{
@@ -296,6 +338,35 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn webp_only_decodes_bounded_static_pixels_and_preserves_alpha() {
+        use crate::web_document::ImageMedia::WebP;
+        use image_webp::{ColorType, WebPEncoder};
+        let owned = [100, 160, 40, 128].repeat(35);
+        let mut encoded = Vec::new();
+        WebPEncoder::new(&mut encoded)
+            .encode(&owned, 7, 5, ColorType::Rgba8)
+            .unwrap();
+        let image = Image::from_web(WebP, &encoded).unwrap();
+        assert_eq!((image.width, image.height), (7, 5));
+        assert_eq!(image.rgb, [100, 160, 40].repeat(35));
+        assert_eq!(image.alpha.as_ref().unwrap(), &vec![128; 35]);
+        let mut too_wide = Vec::new();
+        WebPEncoder::new(&mut too_wide)
+            .encode(&vec![128; 2050 * 3], 2050, 1, ColorType::Rgb8)
+            .unwrap();
+        assert!(Image::from_web(WebP, &too_wide).is_none());
+        let ordinary_two_frame = "524946468800000057454250565038580a00000012000000060000040000414e494d06000000000000000000414e4d462a000000000000000000060000040000640000025650384c110000002f060001100750d09215a5808188e87f0000414e4d462a000000000000000000060000040000640000005650384c110000002f060001000750b2fe57a1ff8188e87f0000";
+        let animation: Vec<_> = (0..ordinary_two_frame.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&ordinary_two_frame[i..i + 2], 16).unwrap())
+            .collect();
+        assert!(image_webp::WebPDecoder::new(Cursor::new(&animation))
+            .unwrap()
+            .is_animated());
+        assert!(Image::from_web(WebP, &animation).is_none());
+    }
+
     #[test]
     fn ppm() {
         assert_eq!(

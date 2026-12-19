@@ -8,7 +8,7 @@ use katakage::web_document::{ImageMedia, MAX_STYLE_IMPORTS};
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH4";
+const MAGIC: [u8; 4] = *b"KTH5";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -207,6 +207,7 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
                             ImageMedia::Png => 1,
                             ImageMedia::Jpeg => 2,
                             ImageMedia::Svg => 3,
+                            ImageMedia::WebP => 4,
                         });
                         bytes(&mut out, reference.as_bytes());
                         bytes(&mut out, &data);
@@ -305,6 +306,7 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                     1 => Payload::Picture(ImageMedia::Png, b.into()),
                     2 => Payload::Picture(ImageMedia::Jpeg, b.into()),
                     3 => Payload::Picture(ImageMedia::Svg, b.into()),
+                    4 => Payload::Picture(ImageMedia::WebP, b.into()),
                     _ => return Err(invalid()),
                 };
                 assets.push((key, data));

@@ -54,7 +54,9 @@ chain and server-name checks still apply.
   substitute for lab errors. Static web layout has an independent operation
   and text-run budget; if it is exhausted Katakage displays no partial
   document. Local fixture layout is unchanged.
-- Static HTML, external CSS, PNG/JPEG and restricted SVG only. Standard
+- Static HTML, external CSS, PNG/JPEG, static WebP and restricted SVG only.
+  WebP is decoded from approved bytes and bounded before pixel allocation;
+  animated images are not enabled by this format support. Standard
   identity or a single gzip content coding is accepted, with independent
   on-wire and decoded byte budgets enforced before parsing. Asset refs are
   resolved at the checked final page URL or the first approved same-origin

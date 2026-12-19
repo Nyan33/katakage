@@ -8,6 +8,7 @@ description = "Independent local document rendering experiment"
 [dependencies]
 html5ever = "=0.35.0"
 png = "=0.17.16"
+image-webp = "=0.2.5"
 fontdue = "=0.9.3"
 rustybuzz = "=0.20.1"
 icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data"] }

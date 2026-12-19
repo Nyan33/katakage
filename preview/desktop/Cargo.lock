@@ -2237,6 +2237,7 @@ dependencies = [
  "fontdue",
  "html5ever",
  "icu_normalizer",
+ "image-webp",
  "png 0.17.16",
  "resvg",
  "rustybuzz",

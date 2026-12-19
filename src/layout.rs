@@ -990,6 +990,7 @@ impl Builder<'_> {
                 self.sc.width,
                 self.viewport_height,
                 self.density,
+                self.assets.is_web(),
             );
             let chosen_src = selected.path;
             let mut image_density = selected.density;

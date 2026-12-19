@@ -4,6 +4,7 @@ No public sites, persistent certificates, Windows network changes, or user profi
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import gzip
 import http.server
@@ -50,7 +51,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/queued-reading", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/queued-reading", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/plate.webp", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -184,6 +185,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
             "fixture_connection": self.connection.fixture_connection_number,
             "accepts_gzip": "gzip" in ua.get("Accept-Encoding", ""),
+            "accepts_webp": "image/webp" in ua.get("Accept", ""),
             "activation_proved": getattr(self.server, "activate_marker", None) is not None
                 and self.server.activate_marker.is_file(),
         })
@@ -222,7 +224,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
             case "/base/entry":
-                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' srcset='unavailable-large.png 1200w' sizes='600px' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p><section dir=ltr class=align-proof>Western article example</section><section dir=rtl class=align-proof>Eastern article example</section>")
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' srcset='unavailable-large.png 1200w' sizes='600px' width=132 height=64 alt='Coast map'><picture><source srcset='plate.webp' type='image/webp'><img src='map.png' width=90 height=48 alt='Survey plate'></picture><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p><section dir=ltr class=align-proof>Western article example</section><section dir=rtl class=align-proof>Eastern article example</section>")
             case "/articles/palette.css":
                 self.send(302, "text/plain", b"", location="/styles/window/article.css")
             case "/styles/window/article.css":
@@ -238,6 +240,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/css", b"@import 'unsupported-nested.css'; .import-proof{color:#55ae87} .main-wins{color:#dc373b}")
             case "/articles/map.png":
                 self.send(200, "image/png", png())
+            case "/articles/plate.webp":
+                # Owned lossless 90x48 solid RGB illustration. No Pillow needed by CI.
+                self.send(200, "image/webp", base64.b64decode("UklGRiQAAABXRUJQVlA4TBcAAAAvWcALAAfQts5WqP8BICH8ny9F9D/1AQA="))
             case "/evicted-tab":
                 self.send(200, "text/html", b"<title>Old tab receipt</title><h1>Old tab's own observation</h1>")
             case "/no-store":
@@ -394,6 +399,9 @@ def main():
         queued = [e for e in rows if e["path"] == "/queued-reading"]
         if len(queued) != 1 or not queued[0]["activation_proved"]:
             raise RuntimeError("The deferred tab made a request before the browser actually selected it")
+        webp = [e for e in rows if e["path"] == "/articles/plate.webp"]
+        if len(webp) != 1 or not webp[0]["accepts_webp"]:
+            raise RuntimeError("The live controlled request did not accept the authorized WebP illustration")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
@@ -446,6 +454,7 @@ def main():
             "verified_article_table_reserves_spanning_row_and_column": True,
             "direct_css_import_uses_final_approved_stylesheet_location": True,
             "remote_image_draws_plain_approved_src_when_srcset_variant_is_missing": True,
+            "verified_static_webp_illustration_in_real_frame": True,
             "middle_click_queues_only_approved_address_until_activating_same_identity_tab": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
