@@ -1,6 +1,6 @@
 //! OS boundary for one single-threaded Linux child, before input is interpreted.
 //! No path rule is added. Only anonymous private IPC and, for transport, one
-//! TCP destination port survive. Landlock checks a port, not an IP address;
+//! TCP destination port (plus a separate optional DNS fixture port) survive. Landlock checks a port, not an IP address;
 //! the transport still pins the approved endpoint to IPv4 loopback.
 use std::{
     fs::File,
@@ -74,9 +74,12 @@ pub(super) fn close_extra_handles() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn restrict_worker_only(port: Option<u16>) -> io::Result<u32> {
+pub(super) fn restrict_worker_only(ports: &[u16]) -> io::Result<u32> {
     let abi = abi()?;
-    if port.is_some_and(|p| p < 1024) {
+    if ports.len() > 2
+        || ports.iter().any(|&p| p < 1024)
+        || (ports.len() == 2 && ports[0] == ports[1])
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid fixture port",
@@ -93,7 +96,7 @@ pub(super) fn restrict_worker_only(port: Option<u16>) -> io::Result<u32> {
     })?;
     // The syscall returns a fresh owned descriptor on success.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
-    if let Some(port) = port {
+    for &port in ports {
         let rule = TcpPort {
             access: CONNECT_TCP,
             port: u64::from(port),
@@ -136,11 +139,95 @@ pub(super) fn require_denied<T>(result: io::Result<T>) -> io::Result<()> {
 // Real-process bootstrap guard, not a simulator. The same readable ordinary
 // path must become unreadable once restrictions have been applied. No bytes
 // from it are read and no arbitrary test path crosses the private pipe.
-pub(super) fn lock_down_transport(port: u16) -> io::Result<u32> {
+pub(super) fn lock_down_transport(port: u16, dns_port: Option<u16>) -> io::Result<u32> {
     let own_exe = std::env::current_exe()?;
     drop(File::open(&own_exe)?);
-    let abi = restrict_worker_only(Some(port))?;
+    let all = [port, dns_port.unwrap_or_default()];
+    let abi = restrict_worker_only(&all[..1 + usize::from(dns_port.is_some())])?;
     require_denied(File::open(&own_exe))?;
+    Ok(abi)
+}
+
+/// A stricter profile for the single-shot renderer. The empty Landlock
+/// allowlist denies path reads/writes; the seccomp allowlist additionally
+/// removes socket creation (including UDP/Unix), new processes, and all
+/// unneeded kernel services. The renderer uses built-in fonts only.
+pub(super) fn restrict_renderer_only() -> io::Result<u32> {
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, TargetArch,
+    };
+    use std::collections::BTreeMap;
+
+    let fail = |e| io::Error::other(format!("Cannot build renderer policy: {e}"));
+    let arch: TargetArch = std::env::consts::ARCH
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| fail(e.to_string()))?;
+    let exact = |index, value| {
+        SeccompCondition::new(index, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, value)
+            .map_err(|e| fail(e.to_string()))
+    };
+    let masked = |index, mask, value| {
+        SeccompCondition::new(
+            index,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::MaskedEq(mask),
+            value,
+        )
+        .map_err(|e| fail(e.to_string()))
+    };
+    let one_arg = |constraint| SeccompRule::new(vec![constraint]).map_err(|e| fail(e.to_string()));
+    let mut rules = BTreeMap::new();
+    rules.insert(libc::SYS_read, vec![one_arg(exact(0, 0)?)?]);
+    rules.insert(
+        libc::SYS_write,
+        vec![one_arg(exact(0, 1)?)?, one_arg(exact(0, 2)?)?],
+    );
+    rules.insert(
+        libc::SYS_mmap,
+        vec![SeccompRule::new(vec![
+            masked(3, libc::MAP_ANONYMOUS as u64, libc::MAP_ANONYMOUS as u64)?,
+            masked(2, libc::PROT_EXEC as u64, 0)?,
+        ])
+        .map_err(|e| fail(e.to_string()))?],
+    );
+    rules.insert(
+        libc::SYS_mprotect,
+        vec![one_arg(masked(2, libc::PROT_EXEC as u64, 0)?)?],
+    );
+    for syscall in [
+        libc::SYS_brk,
+        libc::SYS_munmap,
+        libc::SYS_mremap,
+        libc::SYS_madvise,
+        libc::SYS_futex,
+        libc::SYS_sched_yield,
+        libc::SYS_clock_gettime,
+        libc::SYS_getrandom,
+        libc::SYS_rt_sigaction,
+        libc::SYS_rt_sigprocmask,
+        libc::SYS_rt_sigreturn,
+        libc::SYS_sigaltstack,
+        libc::SYS_getpid,
+        libc::SYS_gettid,
+        libc::SYS_exit,
+        libc::SYS_exit_group,
+        libc::SYS_close,
+    ] {
+        rules.insert(syscall, Vec::new());
+    }
+    let abi = restrict_worker_only(&[])?;
+    let policy: BpfProgram = SeccompFilter::new(
+        rules,
+        SeccompAction::Errno(libc::EPERM as u32),
+        SeccompAction::Allow,
+        arch,
+    )
+    .map_err(|e| fail(e.to_string()))?
+    .try_into()
+    .map_err(|e: seccompiler::BackendError| fail(e.to_string()))?;
+    seccompiler::apply_filter(&policy)
+        .map_err(|e| io::Error::other(format!("Cannot apply renderer policy: {e}")))?;
     Ok(abi)
 }
 
@@ -165,7 +252,11 @@ pub(super) fn owned_policy_probe(
     // the boundary. Never read or log its contents, even in this test mode.
     drop(File::open(sentinel)?);
     drop(File::options().write(true).open(sentinel)?);
-    let abi = restrict_worker_only(transport.then_some(allowed))?;
+    let abi = if transport {
+        restrict_worker_only(std::slice::from_ref(&allowed))?
+    } else {
+        restrict_renderer_only()?
+    };
     require_denied(File::open(sentinel))?;
     require_denied(File::options().write(true).open(sentinel))?;
     require_denied(std::fs::read_dir(sentinel.parent().unwrap()))?;
@@ -182,17 +273,23 @@ pub(super) fn owned_policy_probe(
         require_denied(connect(allowed))?;
     }
     require_denied(connect(denied))?;
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                require_denied(File::open(sentinel))?;
-                require_denied(connect(denied))
-            })
-            .join()
-            .map_err(|_| io::Error::other("owned probe thread failed"))?
-    })?;
+    if transport {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    require_denied(File::open(sentinel))?;
+                    require_denied(connect(denied))
+                })
+                .join()
+                .map_err(|_| io::Error::other("owned probe thread failed"))?
+        })?;
+    } else {
+        require_denied(std::thread::Builder::new().spawn(|| {}))?;
+        require_denied(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))?;
+    }
+    let renderer = !transport;
     println!(
-        "{{\"landlock_abi\":{abi},\"private_read_denied\":true,\"private_write_denied\":true,\"directory_listing_denied\":true,\"tcp_bind_denied\":true,\"other_fixture_port_denied\":true,\"allowed_fixture_port_connected\":{transport},\"denial_inherited_by_thread\":true}}"
+        "{{\"landlock_abi\":{abi},\"private_read_denied\":true,\"private_write_denied\":true,\"directory_listing_denied\":true,\"tcp_bind_denied\":true,\"other_fixture_port_denied\":true,\"allowed_fixture_port_connected\":{transport},\"denial_inherited_by_thread\":{transport},\"new_thread_denied\":{renderer},\"udp_denied\":{renderer}}}"
     );
     Ok(())
 }

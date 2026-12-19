@@ -8,12 +8,14 @@ description = "Native local-fixture shell for the Katakage engine"
 
 [features]
 default = []
-https-lab = ["dep:flate2", "dep:reqwest", "dep:rustls", "dep:tokio", "dep:url"]
+https-lab = ["dep:flate2", "dep:hickory-resolver", "dep:reqwest", "dep:rustls", "dep:seccompiler", "dep:tokio", "dep:url"]
 qa-local-apps = ["dep:raw-window-handle"]
 
 [dependencies]
 # Both the on-wire bytes and the decoded representation are bounded before rendering.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"], optional = true }
+# A real resolver for the dedicated, owned loopback DNS test, with no system resolver fallback.
+hickory-resolver = { version = "=0.25.2", default-features = false, features = ["tokio"], optional = true }
 # The opt-in fixture browser uses Rustls for ordinary certificate and name validation.
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-manual-roots"], optional = true }
 # Used only to identify a typed certificate error reported by the existing verifier.
@@ -35,6 +37,9 @@ ab_glyph = { version = "=0.2.33", features = ["variable-fonts"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "=0.60.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_ProcessStatus"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler = { version = "=0.5.0", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = "=0.2.191"

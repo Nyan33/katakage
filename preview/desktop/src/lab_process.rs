@@ -1,6 +1,7 @@
 //! Separate process for the controlled network service. On Linux, startup
 //! requires the dedicated Landlock policy. No platform enables public routing.
 use super::{
+    lab_dns,
     lab_ipc::{self as wire, Command as Job},
     lab_transport::{Article, Error, Failure, Origin, Partition, TransportPool},
 };
@@ -193,6 +194,18 @@ impl TransportProcess {
                 Ok(receipt) => match wire::parse_reply(&receipt, id, self.origin) {
                     Ok(None) => continue,
                     Ok(Some(result)) => {
+                        let expected_dns = lab_dns::allowed_probe(self.origin, &target);
+                        let invalid_category = match &result {
+                            Ok(_) => expected_dns,
+                            Err(f) => {
+                                lab_dns::allowed_probe(self.origin, &f.at) != expected_dns
+                                    || (expected_dns && f.at != target)
+                            }
+                        };
+                        if invalid_category {
+                            self.stop();
+                            return Err(fail(Error::WorkerUnavailable));
+                        }
                         let packet = result?;
                         let at = packet.url.clone();
                         let article = packet
@@ -328,7 +341,8 @@ pub(super) fn run_worker() -> io::Result<()> {
     let hello = wire::read_frame(&mut input, wire::COMMAND_CAP)?.ok_or_else(wire::invalid)?;
     let (origin, ca) = wire::parse_hello(&hello)?;
     #[cfg(target_os = "linux")]
-    let sandbox_abi = super::lab_linux_sandbox::lock_down_transport(origin.port())?;
+    let sandbox_abi =
+        super::lab_linux_sandbox::lock_down_transport(origin.port(), origin.dns_port())?;
     #[cfg(not(target_os = "linux"))]
     let sandbox_abi = 0;
     let mut pool = TransportPool::new(origin, ca).map_err(|_| wire::invalid())?;
@@ -378,6 +392,12 @@ pub(super) fn run_worker() -> io::Result<()> {
             // message immediately drops the active socket future here.
             let flag = AtomicBool::new(false);
             let request = async {
+                if lab_dns::allowed_probe(origin, &target) {
+                    return Err(Failure {
+                        reason: lab_dns::check(origin, &target).await,
+                        at: target,
+                    });
+                }
                 let transport = pool.for_read(partition).map_err(|reason| Failure {
                     reason,
                     at: target.clone(),

@@ -8,7 +8,7 @@ use katakage::web_document::{ImageMedia, MAX_STYLE_IMPORTS};
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH6";
+const MAGIC: [u8; 4] = *b"KTH7";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -92,6 +92,11 @@ impl<'a> Fields<'a> {
     fn url(&mut self, origin: Origin) -> io::Result<Url> {
         origin.typed(self.text(MAX_URL)?).map_err(|_| invalid())
     }
+    fn navigation_url(&mut self, origin: Origin) -> io::Result<Url> {
+        origin
+            .navigation(self.text(MAX_URL)?)
+            .map_err(|_| invalid())
+    }
     fn end(&self) -> io::Result<()> {
         if self.0.is_empty() {
             Ok(())
@@ -104,6 +109,7 @@ impl<'a> Fields<'a> {
 pub(super) fn hello(origin: Origin, ca: &[u8]) -> Vec<u8> {
     let mut out = vec![b'H'];
     out.extend_from_slice(&origin.port().to_be_bytes());
+    out.extend_from_slice(&origin.dns_port().unwrap_or_default().to_be_bytes());
     bytes(&mut out, ca);
     out
 }
@@ -112,7 +118,11 @@ pub(super) fn parse_hello(raw: &[u8]) -> io::Result<(Origin, &[u8])> {
     if r.u8()? != b'H' {
         return Err(invalid());
     }
-    let origin = Origin::new(r.u16()?).map_err(|_| invalid())?;
+    let https_port = r.u16()?;
+    let dns_port = r.u16()?;
+    let origin = Origin::new(https_port)
+        .and_then(|origin| origin.with_dns_fixture((dns_port != 0).then_some(dns_port)))
+        .map_err(|_| invalid())?;
     let ca = r.bytes(CA_CAP)?;
     r.end()?;
     Ok((origin, ca))
@@ -164,7 +174,7 @@ impl Command {
                     epoch: r.u64()?,
                     container: r.u64()?,
                 },
-                r.url(origin)?,
+                r.navigation_url(origin)?,
             ),
             b'C' => Self::Cancel(id),
             _ => return Err(invalid()),
@@ -224,6 +234,10 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
                 Error::DeniedOrigin => (1, 0),
                 Error::InvalidTrust => (2, 0),
                 Error::Transport => (3, 0),
+                Error::DnsNotFound => (16, 0),
+                Error::DnsNoAddress => (17, 0),
+                Error::DnsUnavailable => (18, 0),
+                Error::DnsAddressFoundNoDocument => (19, 0),
                 Error::CertificateRejected(issue) => (4, issue as u16),
                 Error::Timeout => (12, 0),
                 Error::LayoutLimit => (13, 0),
@@ -257,7 +271,11 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
     if id < expected {
         return Ok(None);
     }
-    let at = r.url(origin)?;
+    let at = match status {
+        b'D' => r.url(origin)?,
+        b'E' => r.navigation_url(origin)?,
+        _ => return Err(invalid()),
+    };
     let result = match status {
         b'D' => {
             let source = r.text(HTML_LIMIT)?.to_owned();
@@ -329,6 +347,12 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                 (1, 0) => Error::DeniedOrigin,
                 (2, 0) => Error::InvalidTrust,
                 (3, 0) => Error::Transport,
+                (16, 0) if super::lab_dns::allowed_probe(origin, &at) => Error::DnsNotFound,
+                (17, 0) if super::lab_dns::allowed_probe(origin, &at) => Error::DnsNoAddress,
+                (18, 0) if super::lab_dns::allowed_probe(origin, &at) => Error::DnsUnavailable,
+                (19, 0) if super::lab_dns::allowed_probe(origin, &at) => {
+                    Error::DnsAddressFoundNoDocument
+                }
                 (4, issue) => {
                     Error::CertificateRejected(CertIssue::from_wire(issue).ok_or_else(invalid)?)
                 }

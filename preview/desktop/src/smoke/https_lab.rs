@@ -216,6 +216,7 @@ pub(crate) enum Scenario {
     Network,
     Timeout,
     Http,
+    Dns(u16),
     Large,
     Disabled,
 }
@@ -368,6 +369,78 @@ impl Flow {
                 .map_err(|e|e.to_string())?;
             println!("PASS the ordinary launch of the lab-capable binary does not grant network access to a typed HTTPS address.");
             return Ok(true);
+        }
+        if let Scenario::Dns(_) = self.scenario {
+            let at = |name| {
+                let port = self.origin.rsplit(':').next().unwrap();
+                format!("https://{name}.katakage.example:{port}/")
+            };
+            let current = match self.phase {
+                2 | 3 => Some((at("missing"), "ADDRESS NOT FOUND", true)),
+                5 => Some((at("no-address"), "NO ADDRESS IN DNS", true)),
+                6 => Some((at("failed"), "DNS UNAVAILABLE", true)),
+                7 => Some((at("found"), "DNS CHECK ONLY", false)),
+                _ => None,
+            };
+            if let Some((address, state, retry)) = &current {
+                error_visible(u, address, state, *retry)?;
+                let b = app.borrow();
+                expect(
+                    !u.get_error_untrusted()
+                        && b.view
+                            .as_ref()
+                            .is_some_and(|view| view.page.title == "Katakage Reading Lab")
+                        && b.browser.active().address() == first
+                        && b.https_error_address() == Some(address.as_str()),
+                    "DNS did not preserve the previous article and exact typed error address",
+                )?;
+            }
+            match self.phase {
+                0 => enter(u, &first)?,
+                1 => {
+                    page(u, app, &first, HEADING)?;
+                    enter(u, &at("missing"))?;
+                }
+                2 => {
+                    error_details(u);
+                    expect(
+                        u.get_error_expanded() && u.get_error_details().contains("does not exist"),
+                        "the DNS failure lacked its specific Details",
+                    )?;
+                    frame("dns-name-missing.png")?;
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                }
+                3 => error_back(u),
+                4 => {
+                    page(u, app, &first, HEADING)?;
+                    enter(u, &at("no-address"))?;
+                }
+                5 => enter(u, &at("failed"))?,
+                6 => enter(u, &at("found"))?,
+                7 => error_back(u),
+                8 => {
+                    page(u, app, &first, HEADING)?;
+                    expect(!u.get_error_visible(), "Back did not dismiss DNS status")?;
+                    fs::write(
+                        out.join("dns-ui-receipt.json"),
+                        serde_json::json!({
+                            "typed_real_address": true,
+                            "details_and_retry_used": true,
+                            "back_restored_previous_article": true,
+                            "nxdomain_distinct_from_nodata_servfail_and_positive_dns": true,
+                            "no_dns_answer_authorized_loading": true
+                        })
+                        .to_string(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    println!("PASS real address field displays separate DNS outcomes; Details, Retry and Back work.");
+                    return Ok(true);
+                }
+                _ => return Err("Invalid DNS test phase.".into()),
+            };
+            self.phase += 1;
+            self.phase_began = Instant::now();
+            return Ok(false);
         }
         if self.scenario == Scenario::Large {
             if self.phase == 0 {
@@ -1642,10 +1715,15 @@ pub(crate) fn run(
         format!("<title>Separate Local Fixture</title><p>{LOCAL}</p>"),
     )
     .map_err(|e| e.to_string())?;
+    let dns_port = if let Scenario::Dns(port) = scenario {
+        Some(port)
+    } else {
+        None
+    };
     let mut flow = Flow::new(port, scenario);
     if native {
         let (u, a) = crate::open_native(&seed, Some(profile.clone()), false)?;
-        crate::lab_session::configure(&a, port, ca)?;
+        crate::lab_session::configure_dns_fixture(&a, port, ca, dns_port)?;
         let weak = u.as_weak();
         let owner = a.clone();
         let od = out.to_owned();
@@ -1704,7 +1782,7 @@ pub(crate) fn run(
         u.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
         if scenario != Scenario::Disabled {
-            crate::lab_session::configure(&a, port, ca)?;
+            crate::lab_session::configure_dns_fixture(&a, port, ca, dns_port)?;
         }
         loop {
             slint::platform::update_timers_and_animations();

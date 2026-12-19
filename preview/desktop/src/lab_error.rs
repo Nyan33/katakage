@@ -4,10 +4,10 @@ use url::Url;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Kind {
-    // Requires an authoritative negative DNS result from a real resolver.
-    // The pinned loopback lab never resolves names, so this is not emitted here.
-    #[allow(dead_code)]
     DnsNotFound,
+    DnsNoAddress,
+    DnsUnavailable,
+    DnsAddressFoundNoDocument,
     PageNotFound(u16),
     HttpResponse(u16),
     NetworkFailure,
@@ -30,6 +30,10 @@ impl ErrorPage {
             Error::Http(code @ (404 | 410)) => Kind::PageNotFound(code),
             Error::Http(code @ (204 | 400..=599)) => Kind::HttpResponse(code),
             Error::Transport => Kind::NetworkFailure,
+            Error::DnsNotFound => Kind::DnsNotFound,
+            Error::DnsNoAddress => Kind::DnsNoAddress,
+            Error::DnsUnavailable => Kind::DnsUnavailable,
+            Error::DnsAddressFoundNoDocument => Kind::DnsAddressFoundNoDocument,
             Error::WorkerUnavailable => Kind::WorkerUnavailable,
             Error::WorkerStopped => Kind::WorkerStopped,
             Error::CertificateRejected(issue) => Kind::CertificateRejected(issue),
@@ -52,7 +56,9 @@ impl ErrorPage {
         // Deliberately no click-through, exception, or retry action for an
         // untrusted connection. A new typed address uses the same verifier.
         let allowed = match self.kind {
-            Kind::CertificateRejected(_) | Kind::WorkerStopped => false,
+            Kind::CertificateRejected(_)
+            | Kind::WorkerStopped
+            | Kind::DnsAddressFoundNoDocument => false,
             Kind::HttpResponse(code) => matches!(code, 408 | 425 | 429 | 500..=599),
             _ => true,
         };
@@ -68,6 +74,24 @@ impl ErrorPage {
                 "This address could not be found",
                 "The domain name could not be resolved. Check the spelling and try again.",
                 "DNS reported that this name does not exist. The browser did not connect to a server.".into(),
+            ),
+            Kind::DnsNoAddress => (
+                "NO ADDRESS IN DNS",
+                "This name has no IPv4 address",
+                "The resolver responded, but did not return an address the test browser can use.",
+                "DNS did not report that this name is missing. No HTTPS request was made.".into(),
+            ),
+            Kind::DnsUnavailable => (
+                "DNS UNAVAILABLE",
+                "The address lookup did not finish",
+                "The resolver failed to answer successfully. Try again.",
+                "There is no verified answer about whether this name exists. No HTTPS request was made.".into(),
+            ),
+            Kind::DnsAddressFoundNoDocument => (
+                "DNS CHECK ONLY",
+                "The lookup succeeded",
+                "This name is part of the resolver test, not the allowed HTTPS origin.",
+                "A DNS answer does not authorize another destination. No HTTPS request was made.".into(),
             ),
             Kind::PageNotFound(code) => (
                 "HTTPS CONNECTION VERIFIED",

@@ -21,6 +21,8 @@ import threading
 import time
 import zlib
 
+import dns_fixture
+
 ARTICLE = """
 <!doctype html><meta charset=utf-8><title>Katakage Reading Lab</title>
 <link rel=stylesheet href="../assets/article.css">
@@ -314,6 +316,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(404, "text/html", b"<title>Not found</title><p>Unsuccessful response is not a document.</p>")
 
 
+def verify_dns_only(binary, fixture, foreign, work, out, native):
+    before = len(fixture.events)
+    dns_fixture.verify(binary, fixture.server_port, work / "trusted.pem", out, work, native)
+    dns_http = [e["path"] for e in fixture.events[before:]]
+    if sorted(dns_http) != ["/articles/katakage.html", "/assets/article.css", "/assets/map.png"]:
+        raise RuntimeError(f"DNS results caused other HTTPS activity: {dns_http}")
+    if foreign.connections or foreign.events:
+        raise RuntimeError("DNS status page contacted the unrelated fixture")
+    print("PASS DNS outcomes caused no additional HTTPS traffic on either owned server.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -322,7 +335,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--native", action="store_true", help="use only on a disposable hosted desktop")
     mode.add_argument("--interactive", action="store_true", help="open a private lab only when manually requested on the intended desktop")
+    parser.add_argument("--dns-only", action="store_true", help="run only the owned browser/DNS verification")
     opts = parser.parse_args()
+    if opts.interactive and opts.dns_only:
+        parser.error("--dns-only cannot be combined with --interactive")
     tool = opts.openssl or (Path(cmd) if (cmd := shutil.which("openssl")) else None)
     if tool is None:
         raise RuntimeError("The test fixture needs the installed openssl executable")
@@ -337,6 +353,9 @@ def main():
         foreign = stack.enter_context(OwnedServer(work, "normal", "must-not-connect"))
         wrong_host = stack.enter_context(OwnedServer(work, "mismatch", "must-not-load"))
         fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        if opts.dns_only:
+            verify_dns_only(binary, fixture, foreign, work, out, opts.native)
+            return
         if opts.interactive:
             address = fixture.origin + "/start"
             print("Private loopback fixture. Paste this into Katakage's address field:", flush=True)
@@ -450,7 +469,8 @@ def main():
             raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
-        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout", "http-status", "large-viewport"):
+        verify_dns_only(binary, fixture, foreign, work, out, opts.native)
+        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout", "http-status", "large-viewport", "dns-states"):
             proof = json.loads((out / name / "transport-reaped.json").read_text(encoding="utf-8"))
             if proof != {"distinct_verified_process": True, "joined_and_reaped": True}:
                 raise RuntimeError(f"No reaped per-session transport child for {name}")

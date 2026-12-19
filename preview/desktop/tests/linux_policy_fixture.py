@@ -41,9 +41,12 @@ def run(binary, output):
             receipt = json.loads(result.stdout)
             assert receipt["landlock_abi"] >= 6, receipt
             for key in ("private_read_denied", "private_write_denied", "directory_listing_denied",
-                        "tcp_bind_denied", "other_fixture_port_denied", "denial_inherited_by_thread"):
+                        "tcp_bind_denied", "other_fixture_port_denied"):
                 assert receipt[key] is True, receipt
             assert receipt["allowed_fixture_port_connected"] == (mode == "transport"), receipt
+            assert receipt["denial_inherited_by_thread"] == (mode == "transport"), receipt
+            assert receipt["new_thread_denied"] == (mode == "no-tcp"), receipt
+            assert receipt["udp_denied"] == (mode == "no-tcp"), receipt
             if mode == "transport":
                 conn, endpoint = approved.accept()
                 with conn:

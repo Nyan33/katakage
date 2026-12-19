@@ -5,6 +5,8 @@ mod docsem;
 mod findbar;
 mod frame;
 #[cfg(feature = "https-lab")]
+mod lab_dns;
+#[cfg(feature = "https-lab")]
 mod lab_error;
 #[cfg(feature = "https-lab")]
 mod lab_ipc;
@@ -1827,6 +1829,8 @@ fn run() -> Result<(), String> {
         | "--https-lab-timeout-smoke"
         | "--https-lab-http-smoke"
         | "--https-lab-native-http-smoke"
+        | "--https-lab-dns-smoke"
+        | "--https-lab-native-dns-smoke"
         | "--https-lab-large-smoke"
         | "--https-lab-disabled-smoke"),
     ) = first.as_deref().and_then(|s| s.to_str())
@@ -1837,8 +1841,20 @@ fn run() -> Result<(), String> {
             .ok_or("HTTPS lab verification needs PORT ABSOLUTE_CA_PEM OUT")?;
         let ca = PathBuf::from(args.next().ok_or("Missing test CA.")?);
         let out = PathBuf::from(args.next().ok_or("Missing test output folder.")?);
+        let dns_port = if matches!(
+            mode,
+            "--https-lab-dns-smoke" | "--https-lab-native-dns-smoke"
+        ) {
+            Some(
+                args.next()
+                    .and_then(|v| v.to_str()?.parse::<u16>().ok())
+                    .ok_or("Missing owned DNS fixture port.")?,
+            )
+        } else {
+            None
+        };
         if args.next().is_some() {
-            return Err("HTTPS lab verification needs PORT ABSOLUTE_CA_PEM OUT".into());
+            return Err("HTTPS lab verification needs PORT ABSOLUTE_CA_PEM OUT and DNS_PORT only for the DNS scenario".into());
         }
         return smoke::https_lab::run(
             port,
@@ -1846,7 +1862,9 @@ fn run() -> Result<(), String> {
             &out,
             matches!(
                 mode,
-                "--https-lab-native-smoke" | "--https-lab-native-http-smoke"
+                "--https-lab-native-smoke"
+                    | "--https-lab-native-http-smoke"
+                    | "--https-lab-native-dns-smoke"
             ),
             match mode {
                 "--https-lab-certificate-smoke" => smoke::https_lab::Scenario::Certificate,
@@ -1854,6 +1872,11 @@ fn run() -> Result<(), String> {
                 "--https-lab-timeout-smoke" => smoke::https_lab::Scenario::Timeout,
                 "--https-lab-http-smoke" | "--https-lab-native-http-smoke" => {
                     smoke::https_lab::Scenario::Http
+                }
+                "--https-lab-dns-smoke" | "--https-lab-native-dns-smoke" => {
+                    smoke::https_lab::Scenario::Dns(
+                        dns_port.ok_or("Missing owned DNS fixture port.")?,
+                    )
                 }
                 "--https-lab-large-smoke" => smoke::https_lab::Scenario::Large,
                 "--https-lab-disabled-smoke" => smoke::https_lab::Scenario::Disabled,

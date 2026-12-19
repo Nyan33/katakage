@@ -40,6 +40,10 @@ pub(super) enum Error {
     InvalidUrl,
     DeniedOrigin,
     InvalidTrust,
+    DnsNotFound,
+    DnsNoAddress,
+    DnsUnavailable,
+    DnsAddressFoundNoDocument,
     Transport,
     WorkerUnavailable,
     WorkerStopped,
@@ -60,6 +64,10 @@ impl fmt::Display for Error {
             Self::InvalidUrl => f.write_str("Enter an explicit HTTPS address for the local test server."),
             Self::DeniedOrigin => f.write_str("Only this session's approved HTTPS test origin is allowed. Local files and other origins are blocked."),
             Self::InvalidTrust => f.write_str("The test CA could not be loaded."),
+            Self::DnsNotFound => f.write_str("The test resolver reported that this name does not exist."),
+            Self::DnsNoAddress => f.write_str("The name has no IPv4 address in the test reply."),
+            Self::DnsUnavailable => f.write_str("The test resolver did not finish the lookup."),
+            Self::DnsAddressFoundNoDocument => f.write_str("The lookup succeeded; this test name does not authorize an HTTPS request."),
             Self::Transport => f.write_str("The test server could not be reached or the response was interrupted."),
             Self::CertificateRejected(_) => f.write_str("The test server certificate was rejected."),
             Self::Timeout => f.write_str("The test request did not complete before its timeout."),
@@ -80,15 +88,28 @@ impl fmt::Display for Error {
 #[derive(Clone, Copy)]
 pub(super) struct Origin {
     port: u16,
+    dns_port: Option<u16>,
 }
 impl Origin {
     pub(super) fn new(port: u16) -> Result<Self, Error> {
         (port >= 1024)
-            .then_some(Self { port })
+            .then_some(Self {
+                port,
+                dns_port: None,
+            })
             .ok_or(Error::DeniedOrigin)
     }
     pub(super) fn port(self) -> u16 {
         self.port
+    }
+    pub(super) fn dns_port(self) -> Option<u16> {
+        self.dns_port
+    }
+    pub(super) fn with_dns_fixture(self, dns_port: Option<u16>) -> Result<Self, Error> {
+        if dns_port.is_some_and(|p| p < 1024 || p == self.port) {
+            return Err(Error::DeniedOrigin);
+        }
+        Ok(Self { dns_port, ..self })
     }
     fn socket(self) -> SocketAddr {
         (Ipv4Addr::LOCALHOST, self.port).into()
@@ -109,15 +130,15 @@ impl Origin {
         Ok(url)
     }
     pub(super) fn typed(self, raw: &str) -> Result<Url, Error> {
-        let raw = raw.trim();
-        strict_reference(raw)?;
-        if !raw
-            .get(..8)
-            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
-        {
-            return Err(Error::InvalidUrl);
+        self.approve(parse_https_address(raw)?)
+    }
+    pub(super) fn navigation(self, raw: &str) -> Result<Url, Error> {
+        let url = parse_https_address(raw)?;
+        if super::lab_dns::allowed_probe(self, &url) {
+            Ok(url)
+        } else {
+            self.approve(url)
         }
-        self.approve(Url::parse(raw).map_err(|_| Error::InvalidUrl)?)
     }
     fn document_base(self, actual: &Url, declared: Option<&str>) -> Url {
         let mut chosen = declared
@@ -134,6 +155,18 @@ impl Origin {
         self.approve(base.join(reference).map_err(|_| Error::InvalidUrl)?)
     }
 }
+fn parse_https_address(raw: &str) -> Result<Url, Error> {
+    let raw = raw.trim();
+    strict_reference(raw)?;
+    if !raw
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+    {
+        return Err(Error::InvalidUrl);
+    }
+    Url::parse(raw).map_err(|_| Error::InvalidUrl)
+}
+
 fn strict_reference(s: &str) -> Result<(), Error> {
     if s.is_empty() || s.len() > MAX_URL || s.contains('\\') || s.chars().any(|c| c.is_control()) {
         return Err(Error::InvalidUrl);

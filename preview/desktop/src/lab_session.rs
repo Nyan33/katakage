@@ -201,7 +201,18 @@ pub(super) struct Lab {
 }
 
 pub(super) fn configure(app: &Rc<RefCell<App>>, port: u16, ca: &Path) -> Result<(), String> {
-    let origin = Origin::new(port).map_err(|e| e.to_string())?;
+    configure_dns_fixture(app, port, ca, None)
+}
+
+pub(super) fn configure_dns_fixture(
+    app: &Rc<RefCell<App>>,
+    port: u16,
+    ca: &Path,
+    dns_port: Option<u16>,
+) -> Result<(), String> {
+    let origin = Origin::new(port)
+        .and_then(|o| o.with_dns_fixture(dns_port))
+        .map_err(|e| e.to_string())?;
     if !ca.is_absolute() || !fs::symlink_metadata(ca).is_ok_and(|m| m.is_file() && m.len() <= 65536)
     {
         return Err("Supply an absolute path to the small, regular HTTPS test CA file.".into());
@@ -327,7 +338,7 @@ impl App {
         if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
             return false;
         }
-        let target = worker.origin.typed(raw);
+        let target = worker.origin.navigation(raw);
         self.start_https(target);
         true
     }
@@ -709,7 +720,7 @@ impl App {
                         .worker
                         .as_ref()
                         .ok_or(Error::DeniedOrigin)
-                        .and_then(|worker| worker.origin.typed(address.as_str()));
+                        .and_then(|worker| worker.origin.navigation(address.as_str()));
                     let history = self.lab.error_history.clone();
                     self.start_https_in_history(result, history);
                 }
