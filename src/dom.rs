@@ -13,6 +13,10 @@ use std::{
 };
 
 pub type Id = usize;
+const MAX_DOCUMENT_BYTES: usize = 2_000_000;
+const MAX_RAW_NODES: usize = 65_536;
+const MAX_PROJECTED_NODES: usize = 50_000;
+const INPUT_CHUNK: usize = 4_096;
 #[derive(Debug, Clone)]
 pub enum Kind {
     Element {
@@ -26,6 +30,13 @@ pub struct Node {
     pub kind: Kind,
     pub children: Vec<Id>,
     pub parent: Option<Id>,
+    pub(crate) siblings: ElementSiblings,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ElementSiblings {
+    pub(crate) previous: Option<Id>,
+    pub(crate) ordinal: u32,
+    pub(crate) count: u32,
 }
 impl Node {
     pub fn tag(&self) -> &str {
@@ -47,13 +58,29 @@ pub struct Document {
 }
 impl Document {
     pub fn parse(html: &str) -> Result<Self, String> {
-        if html.len() > 2_000_000 {
-            return Err("Fixture exceeds 2 MB".into());
+        if html.len() > MAX_DOCUMENT_BYTES {
+            return Err("Document exceeds 2 MB".into());
         }
         let mut opts = ParseOpts::default();
         opts.tree_builder.scripting_enabled = false;
-        html5ever::parse_document(Collect::new(), opts)
-            .one(html.strip_prefix('\u{feff}').unwrap_or(html))
+        let mut parser = html5ever::parse_document(Collect::new(), opts);
+        let html = html.strip_prefix('\u{feff}').unwrap_or(html);
+        let mut first = 0;
+        while first < html.len() {
+            let mut last = (first + INPUT_CHUNK).min(html.len());
+            while !html.is_char_boundary(last) {
+                last -= 1;
+            }
+            parser.process(StrTendril::from(&html[first..last]));
+            // Keep the genuine HTML tokenizer and parser state between input
+            // chunks. Never invent/truncate the DOM silently, and count hidden
+            // nodes (comments and templates) before projection.
+            if parser.tokenizer.sink.sink.allocated.borrow().len() > MAX_RAW_NODES {
+                return Err("Document exceeds parser node budget".into());
+            }
+            first = last;
+        }
+        parser.finish()
     }
     pub fn text(&self, id: Id) -> String {
         let mut stack = vec![id];
@@ -141,6 +168,9 @@ impl Collect {
         kids.insert(pos, next);
     }
     fn finish_tree(&self) -> Result<Document, String> {
+        if self.allocated.borrow().len() > MAX_RAW_NODES {
+            return Err("Document exceeds parser node budget".into());
+        }
         let mut d = Document { nodes: Vec::new() };
         let mut queue = vec![(self.doc.clone(), None::<Id>, 0usize)];
         while let Some((src, parent, depth)) = queue.pop() {
@@ -172,13 +202,14 @@ impl Collect {
                 return Err("Fixture nesting exceeds 160".into());
             }
             let id = d.nodes.len();
-            if id >= 50_000 {
+            if id >= MAX_PROJECTED_NODES {
                 return Err("Fixture exceeds node budget".into());
             }
             d.nodes.push(Node {
                 kind,
                 children: vec![],
                 parent,
+                siblings: ElementSiblings::default(),
             });
             if let Some(p) = parent {
                 d.nodes[p].children.push(id);
@@ -190,6 +221,32 @@ impl Collect {
                     .rev()
                     .map(|n| (n.clone(), Some(id), depth + 1)),
             );
+        }
+        // IDs are parent-before-child after materialization. Precompute real
+        // element sibling positions once; whitespace and comments do not count.
+        for parent in 0..d.nodes.len() {
+            let (parents, descendants) = d.nodes.split_at_mut(parent + 1);
+            let children = &parents[parent].children;
+            let at = |i| i - (parent + 1);
+            let count = children
+                .iter()
+                .filter(|&&id| !descendants[at(id)].tag().is_empty())
+                .count() as u32;
+            let mut last = None;
+            let mut ordinal = 0;
+            for &id in children {
+                let child = &mut descendants[at(id)];
+                if child.tag().is_empty() {
+                    continue;
+                }
+                ordinal += 1;
+                child.siblings = ElementSiblings {
+                    previous: last,
+                    ordinal,
+                    count,
+                };
+                last = Some(id);
+            }
         }
         Ok(d)
     }
@@ -341,6 +398,33 @@ mod tests {
         let text = d.text(0);
         assert_eq!(text, "onetwostraycelltail");
     }
+    #[test]
+    fn stream_splits_utf8_and_html_tokens_without_a_visible_change() {
+        let spaces = " ".repeat(INPUT_CHUNK - 4);
+        let html = format!(
+            "{spaces}<p title='三月' data-way='north &amp; west'>春 &amp; river <em>note</em></p>"
+        );
+        let d = Document::parse(&html).unwrap();
+        assert_eq!(node(&d, "p").attr("title"), Some("三月"));
+        assert_eq!(node(&d, "p").attr("data-way"), Some("north & west"));
+        assert_eq!(d.text(0), "春 & river note");
+        let spaces = " ".repeat(INPUT_CHUNK - 6);
+        let html = format!("<pre>{spaces}春 river</pre>");
+        let d = Document::parse(&html).unwrap();
+        assert_eq!(d.text(0), format!("{spaces}春 river"));
+    }
+
+    #[test]
+    fn raw_budget_covers_nodes_not_visible_in_the_final_document() {
+        let ordinary = format!("{}<p>Notes</p>", "<!-- annotation -->".repeat(90));
+        assert_eq!(Document::parse(&ordinary).unwrap().text(0), "Notes");
+        let archive = format!("{}<p>Notes</p>", "<!-- note -->".repeat(MAX_RAW_NODES + 1));
+        assert!(archive.len() < MAX_DOCUMENT_BYTES);
+        assert!(Document::parse(&archive)
+            .unwrap_err()
+            .contains("parser node budget"));
+    }
+
     #[test]
     fn template_not_rendered_and_depth_is_bounded() {
         let d = Document::parse("<template>not visible</template><p>visible</p>").unwrap();

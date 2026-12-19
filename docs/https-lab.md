@@ -90,6 +90,18 @@ sessions and bounded resources; they are not public-web or Wikipedia timings.
 Working set measures the browser child only; it does not include the Python
 fixture. The Windows check also reports the process private committed memory.
 
+## Static article rendering
+
+An owned synthetic article in the engine tests asserts a heading/section outline,
+tables, figure geometry and pixels, and link destinations at narrow and wide
+viewports. It uses no Wikipedia content or public network. Common static
+adjacent/general sibling relationships and attribute prefix/suffix/substring
+queries now have coverage. The CSS candidate index preserves specificity and
+document order while avoiding a scan of unrelated rules for every element; the
+ignored `measure_article_selector_index` development test measures this stage
+alone. The HTML parser also bounds raw allocations during chunked parsing, before
+the final visible tree is built, including comments and template nodes.
+
 ## Next milestone: real Wikipedia
 
 The future acceptance is an actual article on `wikipedia.org`, with real

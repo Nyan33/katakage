@@ -9,10 +9,10 @@ use crate::font::{Family, Typeface};
 use crate::grid::{self, Grid};
 use crate::palette_vars::{self, Palette};
 use crate::{
-    dom::{Document, Id},
-    selector::Selector,
+    dom::{Document, Id, Node},
+    selector::{Selector, SelectorKey},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
@@ -141,7 +141,54 @@ struct Rule {
     when: Rc<[Rc<str>]>,
 }
 #[derive(Debug, Default)]
-pub struct Sheet(Vec<Rc<Rule>>);
+pub struct Sheet {
+    rules: Vec<Rc<Rule>>,
+    index: RuleIndex,
+}
+#[derive(Debug, Default)]
+struct RuleIndex {
+    id: BTreeMap<String, Vec<usize>>,
+    class: BTreeMap<String, Vec<usize>>,
+    tag: BTreeMap<String, Vec<usize>>,
+    other: Vec<usize>,
+}
+impl RuleIndex {
+    fn insert(&mut self, n: usize, key: SelectorKey<'_>) {
+        let bucket = match key {
+            SelectorKey::Id(s) => self.id.entry(s.into()).or_default(),
+            SelectorKey::Class(s) => self.class.entry(s.into()).or_default(),
+            SelectorKey::Tag(s) => self.tag.entry(s.into()).or_default(),
+            SelectorKey::Other => &mut self.other,
+        };
+        bucket.push(n);
+    }
+    fn candidates(&self, n: &Node) -> Vec<usize> {
+        if n.tag().is_empty() || n.tag() == "#document" {
+            return Vec::new();
+        }
+        let mut positions = self.other.clone();
+        if let Some(bucket) = self.tag.get(n.tag()) {
+            positions.extend_from_slice(bucket);
+        }
+        if let Some(bucket) = n.attr("id").and_then(|id| self.id.get(id)) {
+            positions.extend_from_slice(bucket);
+        }
+        if let Some(classes) = n.attr("class").filter(|_| !self.class.is_empty()) {
+            let mut seen = BTreeSet::new();
+            for class in classes.split_ascii_whitespace() {
+                if let Some(bucket) = self.class.get(class) {
+                    if seen.insert(class) {
+                        positions.extend_from_slice(bucket);
+                    }
+                }
+            }
+        }
+        // Rules can be found through different buckets; preserve authored
+        // source order exactly before cascade resolution. A rule has one key.
+        positions.sort_unstable();
+        positions
+    }
+}
 #[derive(Debug)]
 pub(crate) struct Program {
     bytes: usize,
@@ -201,7 +248,8 @@ impl Program {
                 prior = Some(&r.when);
             }
             if applies {
-                sheet.0.push(r.clone());
+                sheet.index.insert(sheet.rules.len(), r.selector.key());
+                sheet.rules.push(r.clone());
             }
         }
     }
@@ -833,7 +881,8 @@ impl Sheet {
         }
         let inline = n.attr("style").map(decls).unwrap_or_default();
         let mut matches = Vec::new();
-        for rule in &self.0 {
+        for i in self.index.candidates(n) {
+            let rule = &self.rules[i];
             if rule.selector.matches(doc, id) {
                 matches.push(rule);
             }
@@ -955,6 +1004,94 @@ mod tests {
         assert_eq!(s.color, Color(170, 187, 204));
         assert_eq!(s.box_model.block(200, 18).margin_t, 8);
     }
+    fn matching_positions(sheet: &Sheet, doc: &Document, id: Id, indexed: bool) -> Vec<usize> {
+        let matches = |i: &usize| sheet.rules[*i].selector.matches(doc, id);
+        if indexed {
+            sheet
+                .index
+                .candidates(&doc.nodes[id])
+                .into_iter()
+                .filter(matches)
+                .collect()
+        } else {
+            (0..sheet.rules.len()).filter(matches).collect()
+        }
+    }
+
+    #[test]
+    fn indexed_candidates_equal_full_scan_in_authored_order() {
+        let css = "*{color:#ebc} p{color:#abc} :root [data-ledger]{color:#eaf}
+                   .note, #marker{color:#123} main > P.note{color:#678 !important}
+                   [lang='en'] .note.featured{color:#fff} @media (max-width: 500px) { p.note{color:#ff0} }
+                   [data-ledger]{color:#fff} #marker.note{color:#efe} .Note{color:#000}";
+        let doc = Document::parse("<main lang=en><p class='note featured note' id=marker data-ledger>One</p><p class=Note>Two</p><aside>Three</aside></main>").unwrap();
+        for width in [360, 800] {
+            let sheet = Sheet::parse_at(css, width);
+            for (id, _) in doc.nodes.iter().enumerate() {
+                let wanted = matching_positions(&sheet, &doc, id, false);
+                assert_eq!(
+                    matching_positions(&sheet, &doc, id, true),
+                    wanted,
+                    "width {width}, node {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "development benchmark; selector matching only, not a whole page load"]
+    fn measure_article_selector_index() {
+        let mut css = String::new();
+        for i in 0..3400 {
+            use std::fmt::Write as _;
+            writeln!(&mut css, ".style{i}{{color:#223348}}").unwrap();
+        }
+        css.push_str("body { color:#eee } :root [data-caption]{color:#abc} p.reading > span{color:#445} .reading{margin:8px}");
+        let mut html = "<article><h1>Reading fixture</h1>".to_owned();
+        for i in 0..600 {
+            use std::fmt::Write as _;
+            writeln!(&mut html, "<p class='reading style{}' data-caption><span>Own synthetic article note {i}.</span></p>", i*5).unwrap();
+        }
+        html.push_str("</article>");
+        let d = Document::parse(&html).unwrap();
+        let sheet = Sheet::parse(&css);
+        let all: usize = d.nodes.len() * sheet.rules.len();
+        let candidates: usize = d
+            .nodes
+            .iter()
+            .map(|n| sheet.index.candidates(n).len())
+            .sum();
+        let checks = |indexed| {
+            d.nodes.iter().enumerate().fold(0usize, |acc, (id, _)| {
+                let v = matching_positions(
+                    std::hint::black_box(&sheet),
+                    std::hint::black_box(&d),
+                    id,
+                    indexed,
+                );
+                acc ^ v
+                    .iter()
+                    .fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b + 1))
+            })
+        };
+        let sum = checks(false);
+        assert_eq!(sum, checks(true));
+        let mut full = Vec::new();
+        let mut indexed = Vec::new();
+        for _ in 0..7 {
+            let started = std::time::Instant::now();
+            assert_eq!(std::hint::black_box(checks(false)), sum);
+            full.push(started.elapsed());
+            let started = std::time::Instant::now();
+            assert_eq!(std::hint::black_box(checks(true)), sum);
+            indexed.push(started.elapsed());
+        }
+        full.sort_unstable();
+        indexed.sort_unstable();
+        println!("owned selector benchmark: nodes={}, rules={}, full_candidates={}, indexed_candidates={}, full_median_ms={:.2}, indexed_median_ms={:.2}",
+                d.nodes.len(), sheet.rules.len(), all, candidates, full[3].as_secs_f64()*1000., indexed[3].as_secs_f64()*1000.);
+    }
+
     #[test]
     fn source_order() {
         let d = Document::parse("<a>link</a>").unwrap();
