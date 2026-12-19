@@ -1,5 +1,5 @@
-//! Separate process for the controlled network service. This is a process
-//! boundary, not a claim of operating-system sandboxing or public web support.
+//! Separate process for the controlled network service. On Linux, startup
+//! requires the dedicated Landlock policy. No platform enables public routing.
 use super::{
     lab_ipc::{self as wire, Command as Job},
     lab_transport::{Article, Error, Failure, Origin, Partition, TransportPool},
@@ -38,6 +38,12 @@ pub(super) struct TransportProcess {
 }
 impl TransportProcess {
     pub(super) fn spawn(origin: Origin, ca: &[u8]) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        let expected_sandbox = super::lab_linux_sandbox::abi().map_err(|e| {
+            format!("The Linux HTTPS test transport stays closed without Landlock ABI 6: {e}")
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        let expected_sandbox = 0;
         let executable = std::env::current_exe().map_err(|_| "Cannot locate the test browser.")?;
         let mut command = Command::new(&executable);
         if let Some(basedir) = executable.parent() {
@@ -102,7 +108,7 @@ impl TransportProcess {
             .map_err(|_| {
                 "The HTTPS fixture process could not initialize with the supplied test CA."
             })?;
-        wire::parse_ready(&ready, p.child.id())
+        wire::parse_ready(&ready, p.child.id(), expected_sandbox)
             .map_err(|_| "The HTTPS fixture process gave an invalid startup receipt.")?;
         Ok(p)
     }
@@ -314,11 +320,17 @@ impl TransportLifecycle {
 }
 
 pub(super) fn run_worker() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    super::lab_linux_sandbox::close_extra_handles()?;
     // Bootstrap sends only ephemeral trust bytes and one known port. It never
     // passes the CA path, browsing profile, or any user's local fixture path.
     let mut input = BufReader::new(io::stdin());
     let hello = wire::read_frame(&mut input, wire::COMMAND_CAP)?.ok_or_else(wire::invalid)?;
     let (origin, ca) = wire::parse_hello(&hello)?;
+    #[cfg(target_os = "linux")]
+    let sandbox_abi = super::lab_linux_sandbox::lock_down_transport(origin.port())?;
+    #[cfg(not(target_os = "linux"))]
+    let sandbox_abi = 0;
     let mut pool = TransportPool::new(origin, ca).map_err(|_| wire::invalid())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -341,7 +353,7 @@ pub(super) fn run_worker() -> io::Result<()> {
     let mut output = BufWriter::new(io::stdout().lock());
     wire::write_frame(
         &mut output,
-        &wire::ready(std::process::id()),
+        &wire::ready(std::process::id(), sandbox_abi),
         wire::RECEIPT_CAP,
     )?;
     runtime.block_on(async move {

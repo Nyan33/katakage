@@ -8,6 +8,8 @@ mod frame;
 mod lab_error;
 #[cfg(feature = "https-lab")]
 mod lab_ipc;
+#[cfg(all(feature = "https-lab", target_os = "linux"))]
+mod lab_linux_sandbox;
 #[cfg(feature = "https-lab")]
 mod lab_preparation;
 #[cfg(feature = "https-lab")]
@@ -1588,6 +1590,27 @@ fn wire_with_picker(
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-linux-policy-probe")) {
+        let role = args.next().ok_or("Missing owned policy probe role.")?;
+        let transport = match role.to_str() {
+            Some("transport") => true,
+            Some("no-tcp") => false,
+            _ => return Err("Invalid owned policy probe role.".into()),
+        };
+        let sentinel = PathBuf::from(args.next().ok_or("Missing owned policy fixture.")?);
+        let mut port = || {
+            args.next()
+                .and_then(|n| n.to_str().and_then(|s| s.parse::<u16>().ok()))
+                .ok_or("Invalid owned policy fixture port.")
+        };
+        let (allowed, denied) = (port()?, port()?);
+        if args.next().is_some() {
+            return Err("Unexpected owned policy probe argument.".into());
+        }
+        return lab_linux_sandbox::owned_policy_probe(&sentinel, allowed, denied, transport)
+            .map_err(|e| format!("The Linux OS policy probe did not pass: {e}"));
+    }
     #[cfg(feature = "https-lab")]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-fixture-transport")) {
         if args.next().is_some() {

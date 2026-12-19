@@ -24,6 +24,10 @@ jobs:
       - run: cargo test --manifest-path preview/desktop/Cargo.toml --locked --offline --features https-lab
       - run: cargo build --manifest-path preview/desktop/Cargo.toml --locked --offline --features https-lab
       - if: runner.os == 'Linux'
+        name: Verify the Linux kernel denies the worker access to our own private fixture
+        run: |
+          python3 preview/desktop/tests/linux_policy_fixture.py preview/desktop/target/debug/katakage-desktop out/https-native/linux-policy.json
+      - if: runner.os == 'Linux'
         name: Prepare disposable X display for the fixture
         run: |
           sudo apt-get -qq update

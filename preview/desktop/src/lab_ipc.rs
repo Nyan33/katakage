@@ -8,7 +8,7 @@ use katakage::web_document::{ImageMedia, MAX_STYLE_IMPORTS};
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH5";
+const MAGIC: [u8; 4] = *b"KTH6";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -117,14 +117,16 @@ pub(super) fn parse_hello(raw: &[u8]) -> io::Result<(Origin, &[u8])> {
     r.end()?;
     Ok((origin, ca))
 }
-pub(super) fn ready(id: u32) -> Vec<u8> {
+pub(super) fn ready(id: u32, sandbox_abi: u32) -> Vec<u8> {
     let mut out = vec![b'R'];
     out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&sandbox_abi.to_be_bytes());
     out
 }
-pub(super) fn parse_ready(frame: &[u8], id: u32) -> io::Result<()> {
+pub(super) fn parse_ready(frame: &[u8], id: u32, expected_sandbox: u32) -> io::Result<()> {
     let mut r = Fields(frame);
-    if r.u8()? != b'R' || r.u32()? != id || id == std::process::id() {
+    if r.u8()? != b'R' || r.u32()? != id || id == std::process::id() || r.u32()? != expected_sandbox
+    {
         return Err(invalid());
     }
     r.end()
