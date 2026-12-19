@@ -21,6 +21,15 @@ use url::Url;
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 const RESPONSE_LIMIT: Duration = Duration::from_secs(16);
 const CANCEL_POLL: Duration = Duration::from_millis(12);
+#[cfg(target_os = "linux")]
+const BROKERED_FLAG: u32 = 1 << 31;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Portable,
+    #[cfg(target_os = "linux")]
+    Brokered,
+}
 
 #[derive(serde::Serialize)]
 pub(crate) struct ProcessMemory {
@@ -35,14 +44,31 @@ pub(super) struct TransportProcess {
     output: Option<Receiver<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
     origin: Origin,
+    mode: Mode,
+    #[cfg(target_os = "linux")]
+    broker: Option<super::lab_socketbroker::Lease>,
     id: u64,
 }
 impl TransportProcess {
     pub(super) fn spawn(origin: Origin, ca: &[u8]) -> Result<Self, String> {
+        Self::spawn_lane(origin, ca, Mode::Portable)
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn spawn_brokered(origin: Origin, ca: &[u8]) -> Result<Self, String> {
+        Self::spawn_lane(origin, ca, Mode::Brokered)
+    }
+    fn spawn_lane(origin: Origin, ca: &[u8], mode: Mode) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         let expected_sandbox = super::lab_linux_sandbox::abi().map_err(|e| {
             format!("The Linux HTTPS test transport stays closed without Landlock ABI 6: {e}")
         })?;
+        #[cfg(target_os = "linux")]
+        let expected_sandbox = expected_sandbox
+            | if mode == Mode::Brokered {
+                BROKERED_FLAG
+            } else {
+                0
+            };
         #[cfg(not(target_os = "linux"))]
         let expected_sandbox = 0;
         let executable = std::env::current_exe().map_err(|_| "Cannot locate the test browser.")?;
@@ -50,8 +76,13 @@ impl TransportProcess {
         if let Some(basedir) = executable.parent() {
             command.current_dir(basedir);
         }
+        let entry = match mode {
+            Mode::Portable => "--https-fixture-transport",
+            #[cfg(target_os = "linux")]
+            Mode::Brokered => "--https-fixture-brokered-transport",
+        };
         command
-            .arg("--https-fixture-transport")
+            .arg(entry)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -65,6 +96,20 @@ impl TransportProcess {
                 command.env("SystemRoot", root);
             }
         }
+        #[cfg(target_os = "linux")]
+        let unlaunched = if mode == Mode::Brokered {
+            if origin.dns_port().is_some() {
+                return Err(
+                    "The fixed endpoint browser cannot enable the separate DNS fixture.".into(),
+                );
+            }
+            Some(
+                super::lab_socketbroker::Unlaunched::attach(&mut command, origin.port())
+                    .map_err(|_| "Cannot prepare the private endpoint channel.")?,
+            )
+        } else {
+            None
+        };
         let mut child = command
             .spawn()
             .map_err(|_| "Cannot start the HTTPS fixture process.")?;
@@ -73,12 +118,24 @@ impl TransportProcess {
             let _ = child.wait();
             return Err("Cannot attach private pipes to the HTTPS fixture process.".into());
         };
+        #[cfg(target_os = "linux")]
+        let broker = match unlaunched.map(|v| v.start()).transpose() {
+            Ok(broker) => broker,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Cannot start the fixed endpoint broker.".into());
+            }
+        };
         let mut p = Self {
             child,
             input: Some(BufWriter::new(stdin)),
             output: None,
             reader: None,
             origin,
+            mode,
+            #[cfg(target_os = "linux")]
+            broker,
             id: 0,
         };
         // At most one data frame can be buffered while the broker is preparing
@@ -231,6 +288,8 @@ impl TransportProcess {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
+        #[cfg(target_os = "linux")]
+        self.broker.take();
         reaped
     }
 }
@@ -245,6 +304,7 @@ impl Drop for TransportProcess {
 /// remain immutable for this entire browser session.
 pub(super) struct TransportLifecycle {
     origin: Origin,
+    mode: Mode,
     ca: Arc<[u8]>,
     current: Option<TransportProcess>,
     restarts_left: u8,
@@ -255,6 +315,7 @@ impl TransportLifecycle {
     pub(super) fn new(process: TransportProcess, ca: Arc<[u8]>) -> Self {
         Self {
             origin: process.origin(),
+            mode: process.mode,
             ca,
             current: Some(process),
             restarts_left: 2,
@@ -300,13 +361,14 @@ impl TransportLifecycle {
                 return Err(failure(Error::WorkerStopped));
             }
             self.restarts_left -= 1;
-            let made = TransportProcess::spawn(self.origin, &self.ca).map_err(|_| {
-                failure(if self.restarts_left == 0 {
-                    Error::WorkerStopped
-                } else {
-                    Error::WorkerUnavailable
-                })
-            })?;
+            let made =
+                TransportProcess::spawn_lane(self.origin, &self.ca, self.mode).map_err(|_| {
+                    failure(if self.restarts_left == 0 {
+                        Error::WorkerStopped
+                    } else {
+                        Error::WorkerUnavailable
+                    })
+                })?;
             self.current = Some(made);
             self.generation = self.generation.saturating_add(1);
         }
@@ -348,19 +410,55 @@ impl TransportLifecycle {
 }
 
 pub(super) fn run_worker() -> io::Result<()> {
+    run_lane(Mode::Portable)
+}
+#[cfg(target_os = "linux")]
+pub(super) fn run_brokered_worker() -> io::Result<()> {
+    run_lane(Mode::Brokered)
+}
+fn run_lane(mode: Mode) -> io::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = mode;
     #[cfg(target_os = "linux")]
-    super::lab_linux_sandbox::close_extra_handles()?;
+    match mode {
+        Mode::Portable => super::lab_linux_sandbox::close_extra_handles()?,
+        Mode::Brokered => super::lab_linux_sandbox::close_except_broker()?,
+    }
     // Bootstrap sends only ephemeral trust bytes and one known port. It never
     // passes the CA path, browsing profile, or any user's local fixture path.
     let mut input = BufReader::new(io::stdin());
     let hello = wire::read_frame(&mut input, wire::COMMAND_CAP)?.ok_or_else(wire::invalid)?;
     let (origin, ca) = wire::parse_hello(&hello)?;
     #[cfg(target_os = "linux")]
-    let sandbox_abi =
-        super::lab_linux_sandbox::lock_down_transport(origin.port(), origin.dns_port())?;
+    let (mut pool, sandbox_abi, before) = match mode {
+        Mode::Portable => {
+            let abi =
+                super::lab_linux_sandbox::lock_down_transport(origin.port(), origin.dns_port())?;
+            (
+                TransportPool::new(origin, ca).map_err(|_| wire::invalid())?,
+                abi,
+                None,
+            )
+        }
+        Mode::Brokered => {
+            if origin.dns_port().is_some() {
+                return Err(wire::invalid());
+            }
+            let own = std::env::current_exe()?;
+            drop(std::fs::File::open(&own)?);
+            let wire = super::lab_socketbroker::Client::open_in_worker(origin.port())?;
+            let endpoint = wire.exact_endpoint();
+            let abi = super::lab_linux_sandbox::restrict_worker_only(&[])?;
+            let pool = TransportPool::new_brokered(origin, ca, wire)
+                .map_err(|_| super::lab_ipc::invalid())?;
+            (pool, abi, Some((own, endpoint)))
+        }
+    };
     #[cfg(not(target_os = "linux"))]
-    let sandbox_abi = 0;
-    let mut pool = TransportPool::new(origin, ca).map_err(|_| wire::invalid())?;
+    let (mut pool, sandbox_abi) = (
+        TransportPool::new(origin, ca).map_err(|_| wire::invalid())?,
+        0,
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -379,6 +477,19 @@ pub(super) fn run_worker() -> io::Result<()> {
                 }
             }
         })?;
+    #[cfg(target_os = "linux")]
+    let sandbox_abi = if let Some((own, endpoint)) = before {
+        use super::lab_linux_sandbox as policy;
+        policy::filter_brokered_transport()?;
+        policy::require_denied(std::fs::File::open(own))?;
+        policy::require_denied(std::net::TcpStream::connect_timeout(
+            &endpoint,
+            Duration::from_secs(2),
+        ))?;
+        sandbox_abi | BROKERED_FLAG
+    } else {
+        sandbox_abi
+    };
     let mut output = BufWriter::new(io::stdout().lock());
     wire::write_frame(
         &mut output,

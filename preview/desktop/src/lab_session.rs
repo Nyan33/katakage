@@ -316,6 +316,13 @@ fn configure_lane(
     if pem.is_empty() || pem.len() > super::lab_ipc::CA_CAP {
         return Err("Supply a small, regular HTTPS test CA file.".into());
     }
+    #[cfg(target_os = "linux")]
+    let transport = if lane == Lane::Isolated {
+        TransportProcess::spawn_brokered(origin, &pem)?
+    } else {
+        TransportProcess::spawn(origin, &pem)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let transport = TransportProcess::spawn(origin, &pem)?;
     let mut a = app.borrow_mut();
     if a.standalone_name.is_some() || a.lab.worker.is_some() {

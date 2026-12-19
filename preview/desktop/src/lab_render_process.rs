@@ -276,7 +276,7 @@ pub(super) fn owned_verification(
         return Err("Invalid owned test CA.".into());
     }
     let origin = Origin::new(port).map_err(|e| e.to_string())?;
-    let transport = TransportProcess::spawn(origin, &pem)?;
+    let transport = TransportProcess::spawn_brokered(origin, &pem)?;
     let mut fixture = TransportLifecycle::new(transport, Arc::from(pem));
     let partition = Partition {
         epoch: 1,

@@ -7,7 +7,7 @@ use reqwest::{
     header::{
         HeaderMap, ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, LOCATION,
     },
-    Certificate, Client, Response,
+    Certificate, Client, Response as ReqwestResponse,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -222,19 +222,19 @@ pub(super) struct Failure {
     pub(super) at: Url,
 }
 
-fn request_failure(e: reqwest::Error) -> Error {
+pub(super) fn certificate_failure(e: &(dyn std::error::Error + 'static)) -> Option<Error> {
     // Match a verifier error type, not words in an error message. Some
     // platforms wrap the actual Rustls error inside std::io::Error, whose
     // source() may skip the wrapped value itself.
-    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+    let mut next = Some(e);
     for _ in 0..24 {
         let Some(cause) = next else { break };
         match cause.downcast_ref::<rustls::Error>() {
             Some(rustls::Error::InvalidCertificate(issue)) => {
-                return Error::CertificateRejected(CertIssue::from_verifier(issue))
+                return Some(Error::CertificateRejected(CertIssue::from_verifier(issue)))
             }
             Some(rustls::Error::NoCertificatesPresented) => {
-                return Error::CertificateRejected(CertIssue::Missing)
+                return Some(Error::CertificateRejected(CertIssue::Missing))
             }
             _ => {}
         }
@@ -244,16 +244,69 @@ fn request_failure(e: reqwest::Error) -> Error {
             .map(|inner| inner as &(dyn std::error::Error + 'static))
             .or_else(|| cause.source());
     }
-    if e.is_timeout() {
-        Error::Timeout
-    } else {
-        Error::Transport
-    }
+    None
 }
 
+fn request_failure(e: reqwest::Error) -> Error {
+    certificate_failure(&e).unwrap_or_else(|| {
+        if e.is_timeout() {
+            Error::Timeout
+        } else {
+            Error::Transport
+        }
+    })
+}
+
+enum ClientLane {
+    Portable(Client),
+    #[cfg(target_os = "linux")]
+    Brokered(super::lab_broker_http::Client),
+}
+enum Response {
+    Portable(ReqwestResponse),
+    #[cfg(target_os = "linux")]
+    Brokered(super::lab_broker_http::Response),
+}
+impl Response {
+    fn headers(&self) -> &HeaderMap {
+        match self {
+            Self::Portable(r) => r.headers(),
+            #[cfg(target_os = "linux")]
+            Self::Brokered(r) => r.headers(),
+        }
+    }
+    fn status(&self) -> u16 {
+        match self {
+            Self::Portable(r) => r.status().as_u16(),
+            #[cfg(target_os = "linux")]
+            Self::Brokered(r) => r.status(),
+        }
+    }
+    fn endpoint(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Portable(r) => r.remote_addr(),
+            #[cfg(target_os = "linux")]
+            Self::Brokered(r) => Some(r.endpoint),
+        }
+    }
+    fn content_length(&self) -> Option<u64> {
+        match self {
+            Self::Portable(r) => r.content_length(),
+            #[cfg(target_os = "linux")]
+            Self::Brokered(r) => r.content_length(),
+        }
+    }
+    async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, Error> {
+        match self {
+            Self::Portable(r) => r.chunk().await.map_err(request_failure),
+            #[cfg(target_os = "linux")]
+            Self::Brokered(r) => r.chunk().await,
+        }
+    }
+}
 pub(super) struct Transport {
     origin: Origin,
-    client: Client,
+    client: ClientLane,
 }
 #[derive(Clone)]
 enum Content {
@@ -567,6 +620,8 @@ pub(super) struct Partition {
 pub(super) struct TransportPool {
     origin: Origin,
     ca: Certificate,
+    #[cfg(target_os = "linux")]
+    brokered: Option<super::lab_broker_http::Config>,
     epoch: u64,
     clients: VecDeque<(u64, Transport)>,
 }
@@ -579,11 +634,36 @@ impl TransportPool {
         Ok(Self {
             origin,
             ca,
+            #[cfg(target_os = "linux")]
+            brokered: None,
             epoch: 0,
             clients: VecDeque::new(),
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn new_brokered(
+        origin: Origin,
+        pem: &[u8],
+        socket: super::lab_socketbroker::Client,
+    ) -> Result<Self, Error> {
+        if origin.dns_port().is_some() || socket.exact_endpoint() != origin.socket() {
+            return Err(Error::DeniedOrigin);
+        }
+        let mut pool = Self::new(origin, pem)?;
+        pool.brokered = Some(super::lab_broker_http::Config::new(pem, socket)?);
+        Ok(pool)
+    }
+    fn new_for_partition(&self) -> Result<Transport, Error> {
+        #[cfg(target_os = "linux")]
+        if let Some(broker) = &self.brokered {
+            return Ok(Transport {
+                origin: self.origin,
+                client: ClientLane::Brokered(broker.per_partition()?),
+            });
+        }
+        Transport::new(self.origin, self.ca.clone())
+    }
     pub(super) fn for_read(&mut self, p: Partition) -> Result<&Transport, Error> {
         if p.epoch < self.epoch {
             return Err(Error::Superseded);
@@ -601,7 +681,7 @@ impl TransportPool {
             // Each Client builds its own validated TLS state and connection
             // pool. Neither an HTTP connection nor its resumption state is
             // offered to an unrelated in-memory container.
-            (p.container, Transport::new(self.origin, self.ca.clone())?)
+            (p.container, self.new_for_partition()?)
         };
         self.clients.push_front(item);
         self.clients.truncate(6);
@@ -626,7 +706,10 @@ impl Transport {
             .pool_idle_timeout(Duration::from_secs(8))
             .build()
             .map_err(|_| Error::InvalidTrust)?;
-        Ok(Self { origin, client })
+        Ok(Self {
+            origin,
+            client: ClientLane::Portable(client),
+        })
     }
     async fn get(
         &self,
@@ -649,20 +732,28 @@ impl Transport {
             if timeout.is_zero() {
                 return Err(fail(Error::Limit));
             }
-            let response = self
-                .client
-                .get(network)
-                .header(ACCEPT, accept)
-                .header(ACCEPT_ENCODING, "gzip, identity")
-                .timeout(timeout)
-                .send()
-                .await
-                .map_err(|e| fail(request_failure(e)))?;
+            let response = match &self.client {
+                ClientLane::Portable(client) => client
+                    .get(network)
+                    .header(ACCEPT, accept)
+                    .header(ACCEPT_ENCODING, "gzip, identity")
+                    .timeout(timeout)
+                    .send()
+                    .await
+                    .map(Response::Portable)
+                    .map_err(request_failure),
+                #[cfg(target_os = "linux")]
+                ClientLane::Brokered(client) => client
+                    .get(&network, accept, timeout)
+                    .await
+                    .map(Response::Brokered),
+            }
+            .map_err(fail)?;
             budget.check().map_err(fail)?;
-            if response.remote_addr() != Some(self.origin.socket()) {
+            if response.endpoint() != Some(self.origin.socket()) {
                 return Err(fail(Error::DeniedOrigin));
             }
-            match response.status().as_u16() {
+            match response.status() {
                 301 | 302 | 303 | 307 | 308 => {
                     let mut locations = response.headers().get_all(LOCATION).iter();
                     let reference = locations
@@ -907,7 +998,7 @@ async fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Resu
     let mut buf = Vec::new();
     loop {
         budget.check()?;
-        let data = resp.chunk().await.map_err(request_failure)?;
+        let data = resp.chunk().await?;
         budget.check()?;
         let Some(chunk) = data else {
             break;

@@ -4,6 +4,8 @@ mod docbadge;
 mod docsem;
 mod findbar;
 mod frame;
+#[cfg(all(feature = "https-lab", target_os = "linux"))]
+mod lab_broker_http;
 #[cfg(feature = "https-lab")]
 mod lab_dns;
 #[cfg(feature = "https-lab")]
@@ -1663,6 +1665,16 @@ fn run() -> Result<(), String> {
         }
         return lab_linux_sandbox::owned_policy_probe(&sentinel, allowed, denied, transport)
             .map_err(|e| format!("The Linux OS policy probe did not pass: {e}"));
+    }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-fixture-brokered-transport")) {
+        if args.next().is_some() {
+            return Err(
+                "The fixed endpoint transport accepts no command-line configuration.".into(),
+            );
+        }
+        return lab_process::run_brokered_worker()
+            .map_err(|e| format!("The fixed endpoint transport ended: {e}"));
     }
     #[cfg(feature = "https-lab")]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-fixture-transport")) {

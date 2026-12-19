@@ -2323,6 +2323,7 @@ name = "katakage-desktop"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "bytes",
  "chrono",
  "flate2",
  "hickory-resolver",
