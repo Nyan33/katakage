@@ -86,14 +86,14 @@ def main():
             drag(x+w-2,y+h-2,55,43)
             bigger=wait(lambda:(r if (r:=rect())[2]>=w+25 and r[3]>=h+20 else None),"real bottom-right drag did not resize the OS window")
             x,y,w,h=bigger
-            click(x+72,y+12)
+            click(x+w-48,y+12)
             def maximized():
                 states=read("xprop","-id",win,"_NET_WM_STATE")
                 return "_NET_WM_STATE_MAXIMIZED_VERT" in states and "_NET_WM_STATE_MAXIMIZED_HORZ" in states
             wait(maximized,"actual maximize click did not maximize")
-            full=rect();click(full[0]+72,full[1]+12)
+            full=rect();click(full[0]+full[2]-48,full[1]+12)
             wait(lambda:not maximized() and all(abs(a-b)<=3 for a,b in zip(rect(),bigger)),"actual restore click did not restore geometry")
-            end=rect();click(end[0]+20,end[1]+12)
+            end=rect();click(end[0]+end[2]-20,end[1]+12)
             assert child.wait(timeout=6)==0
             closed=json.loads((out/"closed.json").read_text());assert closed["pid"]==child.pid and closed["saved"] and closed["closed"]
             (out/"gesture-receipt.json").write_text(json.dumps({"host":"private Xvfb/Openbox","title_drag":True,"edge_resize":True,

@@ -1,6 +1,6 @@
 # Native window controls
 
-The standard browser window uses three small triangular buttons in its own title strip. Their fills are neutral at rest. Hovering the group reveals raspberry Close, amber Minimize, and blue Maximize (or Restore) with their symbols. Keyboard focus is visible without moving the mouse. The content viewport and its game board keep their original height.
+The standard browser window places three small triangular buttons at the right of its own title strip: Minimize, Maximize/Restore, then Close on the outside. Their fills are neutral at rest. Hovering the group reveals raspberry Close, amber Minimize, and blue Maximize (or Restore) with their symbols. Keyboard focus is visible without moving the mouse. The content viewport and its game board keep their original height.
 
 Press and drag the empty title strip to move the actual window. The narrow edges and corners request a system resize when the window is not maximized. Close uses the ordinary browser close path, including its normal session save. A separately opened local app keeps its system decorations; it never receives a second set of controls.
 

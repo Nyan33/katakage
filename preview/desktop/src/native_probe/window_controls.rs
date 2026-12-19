@@ -104,14 +104,14 @@ pub(crate) fn component_commands(out: &Path) -> Result<(), String> {
             match stage.get() {
                 0=>{if !ui.window().is_visible(){return Ok(())}ui.window().set_size(LogicalSize::new(800.,600.));}
                 1=>{if !near_size(&ui,800.,600.)||max {return Ok(())}
-                    snapshot(&ui,&od,"native-normal.png")?; smoke::click(&ui,72.,12.);}
+                    snapshot(&ui,&od,"native-normal.png")?; smoke::click(&ui,size.width-48.,12.);}
                 2=>{if !max||!ui.get_window_is_maximized()||size.width<820. {return Ok(())}
-                    snapshot(&ui,&od,"native-maximized.png")?;smoke::click(&ui,72.,12.);}
+                    snapshot(&ui,&od,"native-maximized.png")?;smoke::click(&ui,size.width-48.,12.);}
                 3=>{if max||ui.get_window_is_maximized()||!near_size(&ui,800.,600.){return Ok(())}
-                    snapshot(&ui,&od,"native-restored.png")?;smoke::click(&ui,45.,12.);}
+                    snapshot(&ui,&od,"native-restored.png")?;smoke::click(&ui,size.width-76.,12.);}
                 4=>{if min!=Some(true){return Ok(())}ui.window().set_minimized(false);}
                 5=>{if min!=Some(false)||max||!near_size(&ui,800.,600.){return Ok(())}
-                    closed.set(true);smoke::click(&ui,20.,12.);}
+                    closed.set(true);smoke::click(&ui,size.width-20.,12.);}
                 _=>{}
             }
             stage.set(stage.get().saturating_add(1));
