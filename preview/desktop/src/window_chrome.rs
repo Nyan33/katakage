@@ -69,6 +69,19 @@ pub(super) fn install(u: &ShellWindow) {
                 if trace {
                     eprintln!("Owned native caption command {s}, accepted {supported:?}, maximized {:?}, size {:?}",win.with_winit_window(|w|w.is_maximized()),win.size());
                 }
+                if supported == Some(true) {
+                    // Once the WM owns this press it may consume the button-up
+                    // (observed under Openbox). Cancel only Slint's implicit
+                    // grab on the originating strip/grip after its current
+                    // pointer callback returns. Never synthesize a click or
+                    // change the OS pointer. The next press must hit-test anew.
+                    let own = u.as_weak();
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = own.upgrade() {
+                            ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+                        }
+                    });
+                }
                 if supported == Some(false) {
                     // An unusual backend may reject client-managed gestures.
                     // Give control back to the OS rather than stranding the window.
