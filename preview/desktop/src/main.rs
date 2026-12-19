@@ -1692,6 +1692,19 @@ fn run() -> Result<(), String> {
             mode == "--https-lab-certificate-smoke",
         );
     }
+    #[cfg(feature = "https-lab")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-lab-bench")) {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("HTTPS benchmark needs PORT ABSOLUTE_CA_PEM FRESH_OUTPUT_DIR")?;
+        let ca = PathBuf::from(args.next().ok_or("Missing test CA.")?);
+        let out = PathBuf::from(args.next().ok_or("Missing test output folder.")?);
+        if args.next().is_some() {
+            return Err("HTTPS benchmark needs three arguments.".into());
+        }
+        return smoke::https_bench::run(port, &ca, &out);
+    }
     let mut path = None;
     let mut profile = Profile::default_location();
     let mut arg = first;

@@ -10,6 +10,8 @@ use slint::{
 };
 use std::fs;
 #[cfg(feature = "https-lab")]
+pub(crate) mod https_bench;
+#[cfg(feature = "https-lab")]
 pub(crate) mod https_lab;
 pub(crate) mod offline_game_check;
 pub(crate) mod window_chrome;

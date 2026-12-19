@@ -106,6 +106,7 @@ class OwnedServer(http.server.ThreadingHTTPServer):
         self.handshake_errors = 0
         self.mode = mode
         self.foreign = foreign
+        self.benchmark_path = None
         super().__init__(("127.0.0.1", 0), Handler)
         self.socket.settimeout(0.5)
         self.ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -164,7 +165,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         foreign = self.server.foreign
         ua = self.headers
         self.server.events.append({
-            "path": self.path, "has_cookie": "Cookie" in ua, "has_auth": "Authorization" in ua,
+            "path": self.path, "time_ns": time.perf_counter_ns(), "has_cookie": "Cookie" in ua, "has_auth": "Authorization" in ua,
             "has_referer": "Referer" in ua, "loopback": self.client_address[0] == "127.0.0.1",
             "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
         })
@@ -189,6 +190,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/plain", b"<title>Not an HTML document</title>")
             case "/oversize":
                 self.send(200, "text/html", b" " * 2_000_001)
+            case "/benchmark-slow" if self.server.benchmark_path is not None:
+                d = self.server.benchmark_path
+                (d / "slow-in-flight").touch()
+                time.sleep(1.25)
+                self.send(200, "text/html", b"<title>Held original response</title>")
+                stage = d / "slow-finished.writing"
+                stage.write_text(str(time.perf_counter_ns()), encoding="ascii")
+                stage.replace(d / "slow-finished")
             case "/slow":
                 time.sleep(1.0)
                 self.send(200, "text/html", b"<title>Late page</title><p>Must not replace another tab.</p>")
