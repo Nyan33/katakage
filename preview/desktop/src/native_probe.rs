@@ -1,6 +1,8 @@
 //! Run only when explicitly requested. Unlike --smoke, this requires a real OS window backend.
 //! The program interacts only with its own window, temporary profile and chosen output directory.
 use super::*;
+
+pub(super) mod game;
 use slint::{platform::Key, LogicalSize, Model, TimerMode};
 use std::{cell::Cell, fs, time::Instant};
 

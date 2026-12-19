@@ -64,6 +64,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bin --offline-game-smoke out/game-current-connectivity
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin --native-game-window-smoke out/native-game-window
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the separate local-app acceptance binary only
         id: apps_build
         if: ${{ always() && steps.build.outcome == 'success' }}
