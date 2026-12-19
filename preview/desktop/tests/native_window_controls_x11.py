@@ -35,8 +35,8 @@ def main():
         for key in ["WAYLAND_DISPLAY","DBUS_SESSION_BUS_ADDRESS","SESSION_MANAGER"]:env.pop(key,None)
         sp.run(["xauth","-f",str(auth),"add",display,".",secrets.token_hex(16)],env=env,check=True)
         children=[]
-        def proc(args):
-            p=sp.Popen([str(x) for x in args],cwd=raw,env=env,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+        def proc(args, log=sp.DEVNULL):
+            p=sp.Popen([str(x) for x in args],cwd=raw,env=env,stdin=sp.DEVNULL,stdout=log,stderr=log)
             children.append(p);return p
         def read(*args):
             return sp.run(list(args),env=env,cwd=raw,capture_output=True,text=True,timeout=4).stdout
@@ -45,7 +45,8 @@ def main():
             wait(lambda:server.poll() is None and "Root window" in read("xwininfo","-root","-tree"),"private X server unavailable")
             wm=proc(["openbox","--sm-disable"])
             wait(lambda:wm.poll() is None and "window id #" in read("xprop","-root","_NET_SUPPORTING_WM_CHECK"),"no private real window manager")
-            child=proc([binary,"--native-window-controls-driver",out])
+            ownlog=(tmp/"own-browser.log").open("w")
+            child=proc([binary,"--native-window-controls-driver",out],ownlog)
             wait(lambda:(out/"ready.json").is_file() and child.poll() is None,"browser did not show a single undecorated fixture")
             ready=json.loads((out/"ready.json").read_text()); assert ready["pid"]==child.pid and ready["undecorated"]
             title="Window controls fixture | Katakage"
@@ -98,6 +99,11 @@ def main():
             (out/"gesture-receipt.json").write_text(json.dumps({"host":"private Xvfb/Openbox","title_drag":True,"edge_resize":True,
                 "maximize_restore":True,"close_saved":True,"before":before,"moved":moved,"resized":bigger,"maximized":full}),encoding="utf-8")
             print("PASS private real X11 WM: title-bar drag moved the window, border drag resized it, actual triangle clicks maximized/restored/closed the same fixture.")
+        except Exception:
+            log=tmp/"own-browser.log"
+            if log.is_file():
+                print("Owned fixture log:",log.read_text(errors="replace")[-2600:], file=sys.stderr)
+            raise
         finally:
             for p in reversed(children):
                 if p.poll() is None:

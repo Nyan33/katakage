@@ -19,11 +19,12 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let profile = Profile(tmp.path().join("own-profile"));
     let (u, _app) = open_native(&seed, Some(profile.clone()), true)?;
-    u.window().set_size(LogicalSize::new(800.0, 600.0));
+    let size_requested = Cell::new(false);
     let out = out.to_owned();
     let od = out.clone();
     let owner = u.as_weak();
     let began = Instant::now();
+    let diagnosed = Cell::new(false);
     let ready = Rc::new(Cell::new(false));
     let wrote = ready.clone();
     let err = Rc::new(RefCell::new(None::<String>));
@@ -34,6 +35,12 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
             if began.elapsed()>Duration::from_secs(55){return Err("Timed out waiting for the owned window's native controls.".into())}
             if wrote.get(){return Ok(())}
             let ui=owner.upgrade().ok_or("Owned window disappeared")?;
+            if ui.window().is_visible() && !size_requested.replace(true) {
+                ui.window().set_size(LogicalSize::new(800.,600.));return Ok(());
+            }
+            if began.elapsed()>Duration::from_secs(3) && !diagnosed.replace(true) {
+                eprintln!("Owned controls fixture: visible={}, custom={}, standalone={}, actual={:?}, scale={}, nativeDecorated={:?}, title={}",ui.window().is_visible(),ui.get_custom_window_chrome(),ui.get_standalone(),ui.window().size(),ui.window().scale_factor(),ui.window().with_winit_window(|w|w.is_decorated()),ui.get_window_title());
+            }
             if !ui.window().is_visible()||!ui.get_custom_window_chrome()||!near_size(&ui,800.,600.){return Ok(())}
             if ui.window().with_winit_window(|w|!w.is_decorated())!=Some(true){return Ok(())}
             let frame=snapshot(&ui,&od,"native-window-controls.png")?;
