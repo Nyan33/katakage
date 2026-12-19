@@ -26,4 +26,6 @@ This project has two runnable entry points backed by the same layout: a command-
 
 To render the authored type specimen, run `cargo run --locked --offline -- fixtures/workbench/author-fonts.html --width 700 --height 434 --out article.png`. On a narrow viewport the genuine face can change where text wraps. The default unstyled text uses the same regular sans fallback. [Face provenance and hashes](../assets/DejaVu-page-fonts.md).
 
+Local heading, link and choice names resolve bounded same-document `aria-labelledby` references, before an explicit `aria-label` or displayed text. This is a portion of the [Accessible Name computation](https://www.w3.org/TR/accname-1.2/#computation-steps), not a full browser accessibility tree, full CSS visibility analysis, or a screen-reader test.
+
 No public URL navigation, JavaScript, sandbox, real credentials or extension APIs are enabled. Do not equate any test result here with open-web compatibility or security.

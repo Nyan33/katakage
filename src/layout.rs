@@ -70,6 +70,13 @@ pub struct Disclosure {
     pub label: String,
     pub open: bool,
 }
+impl Disclosure {
+    /// DOM order of this disclosure in its current document only. The numeric
+    /// index is not valid for activation without its opaque key.
+    pub fn node_id(&self) -> Id {
+        self.key.node
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageAction<'a> {
     Link(&'a str),
@@ -159,7 +166,7 @@ impl Scene {
                     .iter()
                     .filter(|c| !c.disabled)
                     .map(|c| KeyboardItem {
-                        id: c.key.node,
+                        id: c.node_id(),
                         rects: std::slice::from_ref(&c.rect),
                         interaction: Interaction::Choice(c.key),
                     }),
@@ -539,7 +546,97 @@ impl Flow {
         self.hard_break = false;
         self.space = false;
     }
+    /// Keep a full font-shaping run for each line, but use Unicode break
+    /// boundaries inside a CJK-containing token. In particular punctuation can
+    /// stay with its preceding character and a prior Latin word need not leave
+    /// the rest of the line empty.
+    fn wrap_cjk(
+        &mut self,
+        text: &str,
+        style: &Style,
+        owner: Id,
+        link: Option<(Id, &str)>,
+        sc: &mut Scene,
+    ) {
+        let face = style.typeface();
+        let gap = if self.space && self.x > 0 {
+            face.advance(' ', style.font)
+        } else {
+            0
+        };
+        let mut available = self.width - self.x - gap;
+        let mut start = 0;
+        let mut last = 0;
+        let mut advance = 0i32;
+        for (next, _) in unicode_linebreak::linebreaks(text) {
+            let piece = &text[last..next];
+            let used = face.measure(piece, style.font);
+            if advance.saturating_add(used) > available {
+                if start < last {
+                    self.add(
+                        Item::Word(text[start..last].into(), style.clone(), owner),
+                        link,
+                        sc,
+                    );
+                    self.flush(sc);
+                    start = last;
+                } else if self.x > 0 {
+                    let before_space = self.space;
+                    self.flush(sc);
+                    self.space = before_space;
+                }
+                advance = 0;
+                available = self.width;
+                if used > available {
+                    // A tiny viewport or an unusually long unbreakable segment:
+                    // retain the existing emergency grapheme wrap.
+                    self.word_fallback(piece, style, owner, link, sc);
+                    if next < text.len() {
+                        self.flush(sc);
+                    }
+                    start = next;
+                    last = next;
+                    continue;
+                }
+            }
+            advance = advance.saturating_add(used);
+            last = next;
+        }
+        if start < text.len() {
+            self.add(
+                Item::Word(text[start..].into(), style.clone(), owner),
+                link,
+                sc,
+            );
+        }
+    }
+
     fn word(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
+        let remaining = self.width
+            - self.x
+            - if self.space && self.x > 0 {
+                s.typeface().advance(' ', s.font)
+            } else {
+                0
+            };
+        if !matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
+            && !t.is_ascii()
+            && crate::font_fallback::contains_cjk(t)
+            && s.typeface().measure(t, s.font) > remaining
+        {
+            self.wrap_cjk(t, s, owner, link, sc);
+        } else {
+            self.word_fallback(t, s, owner, link, sc);
+        }
+    }
+    fn word_fallback(
+        &mut self,
+        t: &str,
+        s: &Style,
+        owner: Id,
+        link: Option<(Id, &str)>,
+        sc: &mut Scene,
+    ) {
         if t.is_empty() {
             return;
         }

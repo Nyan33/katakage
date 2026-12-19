@@ -194,3 +194,47 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+/// Exercised by a platform accessibility client, never by internally simulating the actions.
+pub fn accessibility_driver(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    if out.join("tree-verified.json").exists() {
+        return Err("Use a fresh output directory".into());
+    }
+    let out = out.to_path_buf();
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let profile = Profile(scratch.path().join("isolated-provider-profile"));
+    let seed = profile.built_in()?;
+    let (u, app) = open_native(&seed, Some(profile), false)?;
+    let owner = u.as_weak();
+    let began = Instant::now();
+    let done = Rc::new(RefCell::new(None::<Result<(), String>>));
+    let state = done.clone();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated,Duration::from_millis(150),move ||{
+        if state.borrow().is_some(){return;}
+        let tick=(||->Result<bool,String>{
+            let u=owner.upgrade().ok_or("Native accessibility owner closed")?;
+            if began.elapsed()>Duration::from_secs(90){return Err("No external accessibility verification within timeout".into());}
+            let marker=out.join("tree-verified.json");if !marker.is_file(){return Ok(false);}
+            let data=fs::read(marker).map_err(|e|e.to_string())?;
+            if data.len()>16*1024{return Err("Invalid accessibility receipt size".into());}
+            let v:serde_json::Value=serde_json::from_slice(&data).map_err(|e|e.to_string())?;
+            if v.get("pid").and_then(|v|v.as_u64())!=Some(std::process::id() as u64){return Err("Accessibility receipt PID mismatch".into());}
+            let has_two=u.get_tabs().row_count()==2;
+            if !has_two || app.borrow().panel!="settings"{return Ok(false);}
+            let capture=snapshot(&u,&out,"native-settings-from-provider.png")?;
+            let proof=serde_json::json!({"pid":std::process::id(),"status":"passed","tabs":2,"panel":"settings","surface":capture});
+            fs::write(out.join("native-a11y-receipt.json"),serde_json::to_vec_pretty(&proof).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            Ok(true)
+        })();let result=match tick{Ok(false)=>return,Ok(true)=>Ok(()),Err(e)=>Err(e)};
+        *state.borrow_mut()=Some(result);let _=slint::quit_event_loop();
+    });
+    u.run().map_err(|e| e.to_string())?;
+    let r = done
+        .borrow_mut()
+        .take()
+        .ok_or("Native accessibility test closed prematurely")?;
+    r?;
+    println!("PASS native accessibility: external client invoked native browser controls; actual shell opened the second tab and settings.");
+    Ok(())
+}

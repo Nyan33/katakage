@@ -1256,6 +1256,56 @@ pub fn tabs(out: &Path) -> Result<(), String> {
     )?;
     scene(&off, &u, &app, out, "02-reopened.png")?;
     println!("PASS native tab input: background middle click retains current tab and container; unsupported target creates no ghost tab; Ctrl+Tab, Ctrl+W and Ctrl+Shift+T recover the same tab ID, article and scope.");
+    chord(&u, Key::Control, SharedString::from(Key::Tab).as_str());
+    expect(
+        app.borrow().browser.active().id == original,
+        "could not refocus original article",
+    )?;
+    scene(&off, &u, &app, out, "03-original.png")?;
+    let pos = {
+        let a = app.borrow();
+        let r = a.scene.as_ref().unwrap().find("Open the study", 1)[0].bounds[0];
+        LogicalPosition::new(
+            u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+            u.get_page_origin_y() + (r.y + r.h / 2) as f32,
+        )
+    };
+    let ctrl: SharedString = if cfg!(target_os = "macos") {
+        Key::Meta
+    } else {
+        Key::Control
+    }
+    .into();
+    u.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    u.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: pos });
+    u.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    // Real users can release Cmd/Ctrl a little sooner than the mouse button.
+    u.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl.clone() });
+    u.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: PointerEventButton::Left,
+    });
+    expect(
+        app.borrow().browser.active().id == original && app.borrow().browser.tabs.len() == 3,
+        "modifier-click stole focus or did not open a background tab",
+    )?;
+    key(&u, Key::Tab.into());
+    u.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    key(&u, Key::Return.into());
+    u.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    expect(
+        app.borrow().browser.active().id == original && app.borrow().browser.tabs.len() == 4,
+        "Cmd/Ctrl+Enter did not keep the focused local page in front",
+    )?;
+    println!("PASS local link: middle, modifier-click, and modifier+Enter open in the background without changing the foreground document.");
     Ok(())
 }
 
@@ -1498,6 +1548,204 @@ pub fn chooser(out: &Path) -> Result<(), String> {
             && u.get_notice().contains("active tab changed"),
         "stale chooser result overwrote a new tab",
     )?;
+    // Use the ordinary shell file-open/reload flow and the same path for both images.
+    // Replace only the repository's public fixture copy in this disposable directory.
+    let type_page = root.join("author-fonts.html");
+    let type_html = include_str!("../../../fixtures/workbench/author-fonts.html");
+    fs::write(&type_page, type_html).map_err(|e| e.to_string())?;
+    chord(&u, Key::Control, "o");
+    finish(Some(type_page.clone()))?;
+    expect(
+        app.borrow().browser.active().title == "A morning at the library",
+        "authored type specimen did not open through the real chooser route",
+    )?;
+    scene(&off, &u, &app, out, "04-authored-article.png")?;
+    let first = app
+        .borrow()
+        .scene
+        .as_ref()
+        .and_then(|s| s.find("reading room", 1).into_iter().next())
+        .ok_or("authored article text not searchable")?;
+    let substitute = type_html
+        .replace(
+            "font-family:\"The editor's first choice\", serif",
+            "font-family:sans-serif",
+        )
+        .replace("font-family:monospace", "font-family:sans-serif");
+    expect(substitute != type_html, "authored reference did not change")?;
+    fs::write(&type_page, substitute).map_err(|e| e.to_string())?;
+    key(&u, Key::F5.into());
+    scene(&off, &u, &app, out, "05-same-article-sans.png")?;
+    let first_path = out.join("04-authored-article.png");
+    let second_path = out.join("05-same-article-sans.png");
+    let serif = image::open(first_path)
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let sans = image::open(second_path)
+        .map_err(|e| e.to_string())?
+        .to_rgb8();
+    let ox = u.get_page_origin_x().ceil() as u32;
+    let oy = u.get_page_origin_y().ceil() as u32;
+    let delta = (oy + 13..serif.height() - 25)
+        .flat_map(|y| (ox + 13..serif.width() - 28).map(move |x| (x, y)))
+        .filter(|&(x, y)| serif.get_pixel(x, y)[0].abs_diff(sans.get_pixel(x, y)[0]) > 30)
+        .count();
+    expect(
+        !first.bounds.is_empty() && delta > 500,
+        "HTML font changes were not visible in article pixels",
+    )?;
     println!("PASS chooser route: ordinary Ctrl+O, single pending dialog, cancel without navigation, outside root rejected, Japanese/# local filename opened, old tab cannot overwrite new one. Test adapter supplied dialog responses; not an OS chooser validation.");
+    Ok(())
+}
+
+pub fn semantics(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let home = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let seed = home.path().join("index.html");
+    fs::write(&seed,r#"<title>Cabinet notebook</title><h1>Cabinet</h1><p><a aria-label="Read the score" href="study.html">visible text</a></p><p><a aria-hidden="true" href="study.html">Silent control</a></p><div style="height:1400px">Tall shelf</div><h2>Late chapter</h2>"#).map_err(|e|e.to_string())?;
+    fs::write(
+        home.path().join("study.html"),
+        "<title>Read score</title><h1>Second leaf</h1>",
+    )
+    .map_err(|e| e.to_string())?;
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-semantic-page.png")?;
+    let first: Vec<_> = u.get_page_semantics().iter().collect();
+    expect(
+        first
+            .iter()
+            .any(|e| e.name == "Cabinet" && !e.actionable && e.detail.contains("level 1")),
+        "heading semantics missing",
+    )?;
+    expect(
+        !first
+            .iter()
+            .any(|e| e.name.contains("Silent control") || e.name.contains("Late chapter")),
+        "hidden/offscreen name announced on initial viewport",
+    )?;
+    let link = first
+        .into_iter()
+        .find(|e| e.name == "Read the score" && e.actionable)
+        .ok_or("link accessible name did not honor aria-label")?;
+    let old = (link.generation, link.id);
+    let current = app.borrow().browser.active().id;
+    expect(
+        u.invoke_activate_semantic(old.0, old.1),
+        "named visible local link could not be activated",
+    )?;
+    scene(&off, &u, &app, out, "02-followed.png")?;
+    expect(
+        u.get_window_title().contains("Read score") && app.borrow().browser.active().id == current,
+        "provider action opened wrong tab/document",
+    )?;
+    expect(
+        u.get_page_semantics()
+            .iter()
+            .any(|e| e.name == "Second leaf")
+            && !u.invoke_activate_semantic(old.0, old.1),
+        "stale accessibility action crossed document boundary",
+    )?;
+    println!("PASS component semantics: named heading and link, hidden or offscreen entries excluded, activation uses the real local path, stale document action rejected. Not a real screen reader test.");
+    Ok(())
+}
+
+pub fn choices(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let d = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let p = Profile(d.path().join("profile"));
+    let seed = p
+        .built_in()?
+        .parent()
+        .unwrap()
+        .join("workbench/choices.html");
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true)?));
+    wire(&u, &app);
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(1100., 850.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, out, "01-authored.png")?;
+    let tab = app.borrow().browser.active().id;
+    let state = |name: &str| -> Result<bool, String> {
+        let a = app.borrow();
+        let s = a.scene.as_ref().ok_or("missing page")?;
+        Ok(s.choices()
+            .iter()
+            .find(|c| c.label.as_deref() == Some(name))
+            .ok_or_else(|| format!("choice missing: {name}"))?
+            .checked)
+    };
+    let clicked = |label: &str| -> Result<(), String> {
+        let (r, scroll) = {
+            let a = app.borrow();
+            let s = a.scene.as_ref().ok_or("missing page")?;
+            (
+                s.find(label, 1)
+                    .first()
+                    .ok_or_else(|| format!("visible label missing: {label}"))?
+                    .bounds[0],
+                a.browser.active().scroll,
+            )
+        };
+        click(
+            &u,
+            u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+            u.get_page_origin_y() + (r.y - scroll + r.h / 2) as f32,
+        );
+        Ok(())
+    };
+    expect(
+        !state("Include field notes")?
+            && state("Include sketches")?
+            && state("Plain")?
+            && !state("Cream")?,
+        "authored choice defaults differ",
+    )?;
+    u.invoke_focus_page();
+    key(&u, Key::Tab.into());
+    key(&u, " ".into());
+    expect(
+        state("Include field notes")?,
+        "Tab and Space did not check a genuine HTML checkbox",
+    )?;
+    clicked("Cream")?;
+    expect(
+        state("Cream")? && !state("Plain")?,
+        "radio label did not exclusively select its group",
+    )?;
+    clicked("Unavailable")?;
+    expect(!state("Unavailable")?, "disabled checkbox was modified")?;
+    scene(&off, &u, &app, out, "02-chosen.png")?;
+    app.borrow_mut().action("add-container:Reading")?;
+    expect(
+        app.borrow().browser.active().id != tab
+            && !state("Include field notes")?
+            && state("Plain")?,
+        "choice state leaked to another tab",
+    )?;
+    app.borrow_mut().action(&format!("tab:{tab}"))?;
+    expect(
+        state("Include field notes")? && state("Cream")?,
+        "switching tabs lost local choice state",
+    )?;
+    key(&u, Key::F5.into());
+    expect(
+        !state("Include field notes")? && state("Plain")?,
+        "reload failed to restore authored defaults",
+    )?;
+    println!("PASS local HTML controls: clicked labels, Tab/Space, disabled choice, radio exclusivity, retained state in original tab only, reload defaults. No submission/network/storage.");
     Ok(())
 }

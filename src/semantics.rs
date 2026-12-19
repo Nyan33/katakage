@@ -2,7 +2,7 @@
 //! This is an engine projection, not an OS screen-reader adapter.
 use crate::{
     controls,
-    dom::{Document, Id, Node},
+    dom::{Document, Id, Kind, Node},
     layout::{Op, Rect, Scene},
     text_selection::Join,
 };
@@ -91,7 +91,151 @@ fn plain(t: &str) -> String {
         .take(256)
         .collect()
 }
+/// Bounded, same-document IDREF naming for the roles this engine projects.
+/// References are not recursive: an indirectly referenced aria-labelledby
+/// attribute cannot repeat or cycle. This is not the complete AccName API.
+struct Names<'a> {
+    doc: &'a Document,
+    ids: HashMap<&'a str, Id>,
+    resolved: HashMap<Id, String>,
+}
+impl<'a> Names<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut ids = HashMap::new();
+        if doc
+            .nodes
+            .iter()
+            .any(|n| n.attr("aria-labelledby").is_some())
+        {
+            for (id, node) in doc.nodes.iter().enumerate() {
+                if let Some(key) = node.attr("id").filter(|s| !s.is_empty()) {
+                    ids.entry(key).or_insert(id);
+                }
+            }
+        }
+        Self {
+            doc,
+            ids,
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn name(&mut self, node: &Node, contents: &str) -> String {
+        if let Some(refs) = node.attr("aria-labelledby") {
+            let mut used = Vec::new();
+            let mut label = String::new();
+            for key in refs.split_ascii_whitespace().take(16) {
+                let Some(&id) = self.ids.get(key) else {
+                    continue;
+                };
+                if used.contains(&id) {
+                    continue;
+                }
+                used.push(id);
+                if self.resolved.len() >= 512 {
+                    self.resolved.clear();
+                }
+                let alternative = self
+                    .resolved
+                    .entry(id)
+                    .or_insert_with(|| referenced_text(self.doc, id));
+                if !alternative.is_empty() {
+                    separator(&mut label);
+                    label.push_str(alternative);
+                }
+                if label.len() >= 1024 {
+                    break;
+                }
+            }
+            if !label.is_empty() {
+                return plain(&label);
+            }
+        }
+        plain(
+            node.attr("aria-label")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(contents),
+        )
+    }
+}
+fn aria_hidden(n: &Node) -> bool {
+    n.attr("aria-hidden")
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+}
+fn hidden(n: &Node) -> bool {
+    n.attr("hidden").is_some() || aria_hidden(n)
+}
+fn separator(out: &mut String) {
+    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+        out.push(' ');
+    }
+}
+fn referenced_text(doc: &Document, root: Id) -> String {
+    enum Next {
+        Node(Id),
+        Space,
+    }
+    // A directly referenced hidden label is intentional. Ignore incidental
+    // aria-hidden descendants when the label itself is not hidden.
+    let show_hidden = hidden(&doc.nodes[root]);
+    let mut stack = vec![Next::Node(root)];
+    let mut text = String::new();
+    let mut remaining = 128usize;
+    while let Some(item) = stack.pop() {
+        let Next::Node(id) = item else {
+            separator(&mut text);
+            continue;
+        };
+        if remaining == 0 || text.len() >= 1024 {
+            break;
+        }
+        remaining -= 1;
+        let n = &doc.nodes[id];
+        if matches!(n.tag(), "script" | "style" | "head" | "template")
+            || (id != root && hidden(n) && !show_hidden)
+        {
+            continue;
+        }
+        if let Kind::Text(s) = &n.kind {
+            text.extend(s.chars().take(256));
+            continue;
+        }
+        if let Some(known) = n
+            .attr("aria-label")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if n.tag() == "img" {
+                    n.attr("alt")
+                } else {
+                    None
+                }
+            })
+        {
+            separator(&mut text);
+            text.extend(known.chars().take(256));
+            separator(&mut text);
+            continue;
+        }
+        if matches!(
+            n.tag(),
+            "address" | "article" | "blockquote" | "br" | "div" | "li" | "p" | "section"
+        ) {
+            separator(&mut text);
+            stack.push(Next::Space);
+        }
+        stack.extend(
+            n.children
+                .iter()
+                .take(remaining)
+                .rev()
+                .copied()
+                .map(Next::Node),
+        );
+    }
+    plain(&text)
+}
 pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
+    let mut names = Names::new(doc);
     let mut ancestry = Vec::<Ancestry>::with_capacity(doc.nodes.len());
     for (id, n) in doc.nodes.iter().enumerate() {
         let mut a = n
@@ -99,9 +243,7 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
             .and_then(|p| ancestry.get(p))
             .copied()
             .unwrap_or_default();
-        if n.attr("aria-hidden")
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
-        {
+        if aria_hidden(n) {
             a.hidden = true;
         }
         if !a.hidden && heading_level(n).is_some() {
@@ -165,11 +307,7 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
         .into_iter()
         .filter_map(|(id, label)| {
             let n = &doc.nodes[id];
-            let name = plain(
-                n.attr("aria-label")
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&label.value),
-            );
+            let name = names.name(n, &label.value);
             (!name.is_empty()).then_some(Heading {
                 id,
                 level: heading_level(n)?,
@@ -191,14 +329,10 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
             .get(&c.key.node)
             .map(|l| l.value.as_str())
             .unwrap_or("");
-        let name = plain(
-            n.attr("aria-label")
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(fallback),
-        );
+        let name = names.name(n, fallback);
         c.label = (!name.is_empty()).then_some(name);
     }
-    let names = sc
+    let link_names = sc
         .keyboard_links()
         .iter()
         .filter_map(|t| {
@@ -207,15 +341,11 @@ pub(crate) fn build(doc: &Document, choices: &controls::Book, sc: &mut Scene) {
             }
             let n = &doc.nodes[t.id];
             let label = links.get(&t.id).map(|p| p.value.as_str()).unwrap_or("");
-            let name = plain(
-                n.attr("aria-label")
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(label),
-            );
+            let name = names.name(n, label);
             (!name.is_empty()).then_some((t.id, name))
         })
         .collect::<Vec<_>>();
-    for (id, name) in names {
+    for (id, name) in link_names {
         sc.set_link_name(id, name);
     }
 }

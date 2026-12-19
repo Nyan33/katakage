@@ -87,3 +87,11 @@ The desktop chrome has its own English UI typeface (Inter). A local document use
 
 ### Later: standalone site windows
 A website should be installable as a named app even if it supplies no manifest. A future Apps view will manage its title, icon and dedicated minimal window. Launching it must not silently switch identity: retain the original container to reuse its session, or explicitly create an isolated container. A workspace groups windows and tabs; it does not isolate a site's data. This is a design requirement, not a feature of the local preview. Public-site installations, accounts and session reuse remain unavailable until the network and storage boundaries are independently qualified.
+
+### Local document interactions and accessibility
+
+Middle-click or Ctrl/Cmd-click opens a local link in a background tab with the same workspace and container. Ctrl/Cmd+Enter does the same for a focused link. Ordinary clicks stay in the current tab. Local checkbox and radio controls accept label clicks and Tab/Space; they retain their in-memory state when switching tabs, restore document defaults on reload, and never submit any data.
+
+The native accessibility build enables Slint/Winit's AccessKit backend. The document exposes its visible headings as named text with a heading-level description and links as named actionable buttons. They are not native HTML heading/link roles or a complete web accessibility tree. `--semantic-smoke` exercises the component; `tests/native_accessibility_windows.ps1` separately requires the operating system UI Automation provider to locate and invoke actual shell controls. A passing component test is not a screen-reader or physical IME test.
+
+The ordinary Ctrl+O component smoke selects an authored local article, paints it, changes only the font family in its disposable fixture, and verifies a changed render after F5. It does not change the default UI or clock font.

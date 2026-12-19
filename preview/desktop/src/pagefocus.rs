@@ -6,7 +6,7 @@ pub struct PageFocus {
 }
 impl PageFocus {
     pub fn step(&mut self, scene: &Scene, backward: bool) -> bool {
-        let links = scene.keyboard_actions();
+        let links = scene.keyboard_items();
         let pos = self.id.and_then(|id| links.iter().position(|v| v.id == id));
         let next = match (pos, backward) {
             (None, false) => Some(0),
@@ -17,9 +17,9 @@ impl PageFocus {
         self.id = next.and_then(|i| links.get(i)).map(|l| l.id);
         self.id.is_some()
     }
-    pub fn target<'a>(&self, s: &'a Scene) -> Option<katakage::layout::FocusAction<'a>> {
+    pub fn target<'a>(&self, s: &'a Scene) -> Option<katakage::layout::KeyboardItem<'a>> {
         let id = self.id?;
-        s.keyboard_actions().into_iter().find(|t| t.id == id)
+        s.keyboard_items().into_iter().find(|t| t.id == id)
     }
     pub fn reveal(&self, scene: &Scene, top: i32, height: i32) -> i32 {
         let Some(r) = self.target(scene).and_then(|l| l.rects.first()) else {

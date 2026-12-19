@@ -964,6 +964,7 @@ impl Browser {
                 ("workbench/gallery.html", "Sketch Index"),
                 ("workbench/records.html", "Materials Ledger"),
                 ("workbench/disclosure.html", "Folded plan"),
+                ("workbench/choices.html", "Local choices"),
             ] {
                 consider(title, &Place::Document(path.into()), 2)
             }

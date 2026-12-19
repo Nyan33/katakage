@@ -68,6 +68,8 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --tab-smoke out/tabs
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --address-smoke out/address
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --chooser-smoke out/chooser
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --choice-smoke out/choices
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --semantic-smoke out/semantics
       - if: runner.os == 'Linux'
         run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --visual-audit out/design
       - if: runner.os == 'Linux'
@@ -86,7 +88,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.85.1 --profile minimal
-      - run: cargo build --manifest-path preview/desktop/Cargo.toml --locked
+      - id: native_build
+        run: cargo build --manifest-path preview/desktop/Cargo.toml --locked
       - if: runner.os == 'Windows'
         name: Open and verify own Windows compositor surface
         run: python preview/desktop/tests/native_surface.py preview/desktop/target/debug/katakage-desktop.exe out/native
@@ -105,6 +108,22 @@ jobs:
           path: |
             out/native-chooser/native-chooser-receipt.json
             out/native-chooser/native-chosen.png
+          if-no-files-found: error
+          retention-days: 7
+      - if: ${{ always() && runner.os == 'Windows' && steps.native_build.outcome == 'success' }}
+        name: Verify native Windows accessibility roles and app-owned actions
+        id: windows_a11y
+        timeout-minutes: 3
+        shell: powershell
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_accessibility_windows.ps1 -Binary $bin -Out 'out/native-a11y'
+      - if: ${{ always() && runner.os == 'Windows' && steps.windows_a11y.outcome == 'success' }}
+        name: Retain the app-owned Windows accessibility receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-accessibility-qa
+          path: out/native-a11y/native-a11y-receipt.json
           if-no-files-found: error
           retention-days: 7
       - if: runner.os == 'macOS'

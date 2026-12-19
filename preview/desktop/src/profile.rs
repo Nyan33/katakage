@@ -170,6 +170,10 @@ impl Profile {
         Self(seed.join("workbench/styles")).ensure()?;
         for (f, bytes) in [
             (
+                "workbench/choices.html",
+                include_bytes!("../../../fixtures/workbench/choices.html").as_slice(),
+            ),
+            (
                 "workbench/index.html",
                 include_bytes!("../../../fixtures/workbench/index.html").as_slice(),
             ),

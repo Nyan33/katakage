@@ -21,6 +21,13 @@ pub struct ChoiceControl {
     pub rect: crate::layout::Rect,
     pub label: Option<String>,
 }
+impl ChoiceControl {
+    /// DOM order of this control in its current document, including a disabled
+    /// control. IDs are not global or persistent; activation requires the key.
+    pub fn node_id(&self) -> Id {
+        self.key.node
+    }
+}
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Group {
     form: Option<Id>,

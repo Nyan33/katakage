@@ -1,6 +1,7 @@
 //! The native renderer hosts a first-party fixture engine. It does not embed a web view.
 mod clockface;
 mod docbadge;
+mod docsem;
 mod findbar;
 mod frame;
 mod model;
@@ -23,7 +24,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-slint::slint! { export { ShellWindow, ShellFaces, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow } from "ui/shell.slint"; }
+slint::slint! { export { ShellWindow, ShellFaces, DocumentSemantic, TabItem, MenuItemData, Favorite, FaceTile, CompletionRow } from "ui/shell.slint"; }
 fn rows<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(slint::VecModel::from(items)))
 }
@@ -38,12 +39,14 @@ fn menu(action: &str, title: &str, chosen: bool) -> MenuItemData {
 enum ActionTarget {
     Link(String),
     Disclosure(katakage::layout::DisclosureKey),
+    Choice(katakage::controls::ChoiceKey),
 }
-impl From<katakage::layout::PageAction<'_>> for ActionTarget {
-    fn from(a: katakage::layout::PageAction<'_>) -> Self {
+impl From<katakage::layout::Interaction<'_>> for ActionTarget {
+    fn from(a: katakage::layout::Interaction<'_>) -> Self {
         match a {
-            katakage::layout::PageAction::Link(s) => Self::Link(s.to_owned()),
-            katakage::layout::PageAction::Disclosure(k) => Self::Disclosure(k),
+            katakage::layout::Interaction::Link(s) => Self::Link(s.to_owned()),
+            katakage::layout::Interaction::Disclosure(k) => Self::Disclosure(k),
+            katakage::layout::Interaction::Choice(k) => Self::Choice(k),
         }
     }
 }
@@ -57,11 +60,19 @@ struct App {
     builtin_catalog: bool,
     auxiliary: Option<(i32, i32, String)>,
     // These are tiny UI overrides, never page content, and never serialized to the profile.
-    document_states:
-        std::collections::VecDeque<(model::Id, PathBuf, katakage::view::DisclosureState)>,
+    document_states: std::collections::VecDeque<(
+        model::Id,
+        PathBuf,
+        (
+            Option<katakage::view::DisclosureState>,
+            Option<katakage::view::ChoiceState>,
+        ),
+    )>,
     scene: Option<Scene>,
     size: (i32, i32),
     paint_scale: f32,
+    semantic_generation: i32,
+    semantic_viewport: Option<(i32, i32, i32, i32)>,
     corners_scale: f32,
     selection: selection::Selection,
     page_focus: pagefocus::PageFocus,
@@ -104,6 +115,8 @@ impl App {
             view,
             scene: None,
             size: (0, 0),
+            semantic_generation: 0,
+            semantic_viewport: None,
             paint_scale: 0.,
             corners_scale: 0.,
             selection: Default::default(),
@@ -245,7 +258,8 @@ impl App {
         }
         self.document_states
             .retain(|(id, p, _)| *id != owner || p != &v.page.path);
-        if let Some(state) = v.snapshot_disclosures() {
+        let state = (v.snapshot_disclosures(), v.snapshot_choices());
+        if state.0.is_some() || state.1.is_some() {
             self.document_states
                 .push_front((owner, v.page.path.clone(), state));
             self.document_states.truncate(64);
@@ -275,7 +289,12 @@ impl App {
             {
                 if let Some((_, _, snapshot)) = self.document_states.remove(i) {
                     // A changed file remains a fresh document even at the same path.
-                    next.restore_disclosures(&snapshot);
+                    if let Some(d) = snapshot.0.as_ref() {
+                        next.restore_disclosures(d);
+                    }
+                    if let Some(c) = snapshot.1.as_ref() {
+                        next.restore_choices(c);
+                    }
                 }
             }
         }
@@ -452,6 +471,8 @@ impl App {
         }
         if self.scene.is_none() || self.size != (w, h) {
             self.selection = Default::default(); // A width reflow creates a new text-position epoch.
+            self.semantic_generation = self.semantic_generation.wrapping_add(1);
+            self.semantic_viewport = None;
             self.scene = Some(v.layout_viewport(w, h));
             self.find.layout_changed(self.scene.as_ref());
             self.sync_find();
@@ -466,6 +487,27 @@ impl App {
             .unwrap_or(t.scroll)
             .clamp(0, (s.height - h).max(0));
         self.browser.active_mut().set_scroll(off);
+        let key = (self.semantic_generation, w, h, off);
+        if self.semantic_viewport != Some(key) {
+            let nodes = docsem::visible(s, w, h, off)
+                .into_iter()
+                .filter_map(|e| {
+                    Some(DocumentSemantic {
+                        id: i32::try_from(e.id).ok()?,
+                        generation: self.semantic_generation,
+                        left: e.rect.x,
+                        top: e.rect.y,
+                        w: e.rect.w,
+                        h: e.rect.h,
+                        name: e.name.into(),
+                        detail: e.detail.into(),
+                        actionable: e.link,
+                    })
+                })
+                .collect();
+            u.set_page_semantics(rows(nodes));
+            self.semantic_viewport = Some(key);
+        }
         let mut out = Surface::render_at_scale(s, h, off, scale);
         self.find.decorate(&mut out, s.height, off);
         if let Some(sel) = &self.selection.contents {
@@ -494,6 +536,17 @@ impl App {
                 self.nav(&href, true);
                 true
             }
+            ActionTarget::Choice(k) => {
+                let Some(v) = self.view.as_mut() else {
+                    return false;
+                };
+                if v.toggle_choice(k).is_err() {
+                    return false;
+                }
+                self.scene = None;
+                self.paint(false);
+                true
+            }
             ActionTarget::Disclosure(k) => {
                 let Some(v) = self.view.as_mut() else {
                     return false;
@@ -509,12 +562,33 @@ impl App {
             }
         }
     }
+    fn background_link(&mut self, href: &str) -> bool {
+        if let Err(message) = self.browser.link_in_background(href) {
+            self.notice = message;
+            self.sync_views(false);
+            return false;
+        }
+        self.save();
+        self.sync_views(false);
+        true
+    }
+    fn background_focus(&mut self) -> bool {
+        let href = self
+            .scene
+            .as_ref()
+            .and_then(|s| self.page_focus.target(s))
+            .and_then(|f| match f.interaction {
+                katakage::layout::Interaction::Link(h) => Some(h.to_owned()),
+                _ => None,
+            });
+        href.is_some_and(|href| self.background_link(&href))
+    }
     fn follow_focus(&mut self, only_summary: bool) -> bool {
         let Some(target) = self
             .scene
             .as_ref()
             .and_then(|s| self.page_focus.target(s))
-            .map(|l| ActionTarget::from(l.action))
+            .map(|l| ActionTarget::from(l.interaction))
         else {
             return false;
         };
@@ -846,6 +920,31 @@ fn wire_with_picker(
     let s = a.clone();
     u.on_follow_focus(move |summary| s.borrow_mut().follow_focus(summary));
     let s = a.clone();
+    u.on_activate_semantic(move |generation, id| {
+        let mut b = s.borrow_mut();
+        if generation != b.semantic_generation || id < 0 || !b.panel.is_empty() {
+            return false;
+        }
+        let Some(sc) = b.scene.as_ref() else {
+            return false;
+        };
+        let off = b.browser.active().scroll;
+        if !docsem::visible(sc, b.size.0, b.size.1, off)
+            .iter()
+            .any(|e| e.id == id as usize && e.link)
+        {
+            return false;
+        }
+        let href = sc
+            .keyboard_links()
+            .iter()
+            .find(|x| x.id == id as usize)
+            .map(|x| x.href.clone());
+        href.is_some_and(|h| b.activate_target(ActionTarget::Link(h)))
+    });
+    let s = a.clone();
+    u.on_background_focused(move || s.borrow_mut().background_focus());
+    let s = a.clone();
     u.on_select_tab(move |id| s.borrow_mut().handle(&format!("tab:{id}")));
     let s = a.clone();
     u.on_close_tab(move |id| s.borrow_mut().handle(&format!("close-tab:{id}")));
@@ -883,11 +982,7 @@ fn wire_with_picker(
         if (x - sx).abs().max((y - sy).abs()) >= 4 || hit.as_deref() != Some(&old) {
             return;
         }
-        if let Err(message) = b.browser.link_in_background(&old) {
-            b.notice = message;
-        }
-        b.save();
-        b.sync_views(false);
+        b.background_link(&old);
     });
     let s = a.clone();
     u.on_page_pointer(move |phase, x, y| {
@@ -916,16 +1011,22 @@ fn wire_with_picker(
                 let dirty = selection.update(sc, x, y, scroll);
                 let follow = selection.release();
                 let hit = follow
-                    .then(|| sc.action_at(x, y + scroll).map(ActionTarget::from))
+                    .then(|| sc.interactive_at(x, y + scroll).map(ActionTarget::from))
                     .flatten();
                 if let Some(h) = hit {
-                    if let ActionTarget::Disclosure(key) = &h {
-                        let id = sc
-                            .keyboard_actions()
+                    let control = match &h {
+                        ActionTarget::Disclosure(k) => {
+                            Some(katakage::layout::Interaction::Disclosure(*k))
+                        }
+                        ActionTarget::Choice(k) => Some(katakage::layout::Interaction::Choice(*k)),
+                        ActionTarget::Link(_) => None,
+                    };
+                    if let Some(c) = control {
+                        b.page_focus.id = sc
+                            .keyboard_items()
                             .into_iter()
-                            .find(|f| f.action == katakage::layout::PageAction::Disclosure(*key))
+                            .find(|f| f.interaction == c)
                             .map(|f| f.id);
-                        b.page_focus.id = id;
                     }
                     b.activate_target(h);
                 } else if dirty {
@@ -979,6 +1080,18 @@ fn run() -> Result<(), String> {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--choice-smoke")) {
+        return smoke::choices(&PathBuf::from(
+            args.next()
+                .ok_or("--choice-smoke needs an output directory")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--semantic-smoke")) {
+        return smoke::semantics(&PathBuf::from(
+            args.next()
+                .ok_or("--semantic-smoke needs an output directory")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--chooser-smoke")) {
         return smoke::chooser(&PathBuf::from(
             args.next()
@@ -1011,6 +1124,12 @@ fn run() -> Result<(), String> {
     if first.as_deref() == Some(std::ffi::OsStr::new("--dpi-smoke")) {
         return smoke::dpi(&PathBuf::from(
             args.next().ok_or("--dpi-smoke needs an output folder")?,
+        ));
+    }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-a11y-driver")) {
+        return native_probe::accessibility_driver(&PathBuf::from(
+            args.next()
+                .ok_or("--native-a11y-driver needs a fresh output folder")?,
         ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-chooser-driver")) {

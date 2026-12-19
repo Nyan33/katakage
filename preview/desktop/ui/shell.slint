@@ -7,6 +7,7 @@ export { FaceTile } from "settings.slint";
 export global ShellFaces {
     pure callback for-content(string) -> string;
 }
+export struct DocumentSemantic { id:int, generation:int, left:int, top:int, w:int, h:int, name:string, detail:string, actionable:bool }
 export struct TabItem { id: int, title: string, active: bool, is-new: bool, pinned:bool, starts-group:bool, below-divider:bool, letter:string, paper:color, ink:color, icon:image }
 export struct MenuItemData { action: string, title: string, chosen: bool }
 export struct CompletionRow {title:string,address:string}
@@ -118,6 +119,8 @@ export component ShellWindow inherits Window {
         return root.shortcut(ev);
     }
     in property <image> page-image;
+    in property <[DocumentSemantic]> page-semantics;
+    callback activate-semantic(int,int)->bool;
     in property <[image]> corner-masks;
     in-out property <string> address <=> address-box.value; in-out property <string> query;
     out property <float> page-origin-x:(page-frame.x+page-inner.x)/1px;
@@ -134,7 +137,7 @@ export component ShellWindow inherits Window {
     changed viewport-width => {root.resize-page();}
     changed viewport-height => {root.resize-page();}
     callback action(string); callback select-tab(int); callback close-tab(int); callback choose-favorite(int);
-    callback filter-tabs(string); callback open-address(string); callback auxiliary-link(bool,float,float); callback page-pointer(int,float,float); callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
+    callback filter-tabs(string); callback open-address(string); callback auxiliary-link(bool,float,float); callback background-focused()->bool; callback page-pointer(int,float,float); callback selection-text()->string; callback clear-selection()->bool; callback scroll-document(float);
     public function clear-classic-input(){classic-search.value="";}
     out property<string> classic-query:classic-search.value;
     public function focus-address() { address-box.select-text(); }
@@ -196,7 +199,7 @@ export component ShellWindow inherits Window {
                 }
                 if !root.compact && !item.pinned : IconButton { x:parent.width - 32px; y:2px; glyph:@image-url("icons/close.svg");reveal-glyph:item.active || tab-hit.has-hover; label:"Close " + item.title; activated=>{root.close-tab(item.id);} }
             }
-            IconButton { x:12px; y:root.tabs.length*40px+(root.tab-group-gap ? 8px : 0px)+2px; glyph:@image-url("icons/plus.svg"); label:"New tab"; activated=>{root.action("new");} }
+            IconButton { x:12px; y:root.tabs.length*40px+(root.tab-group-gap ? 8px : 0px)+2px; glyph:@image-url("icons/plus.svg"); label:"Open new tab"; activated=>{root.action("new");} }
         }
         // Footer find is a real text input when open; a compact rail provides the same editor in a popup.
         if !root.compact : Field { x: 9px; y:root.height - 143px; width:root.rail - 18px; height:37px; hint:"Search tabs"; value:root.query; modified(q)=>{root.filter-tabs(q);} shortcuts(ev)=>{root.shortcut(ev)} }
@@ -230,7 +233,19 @@ export component ShellWindow inherits Window {
                 if root.is-new && root.classic && root.panel!="settings" : Rectangle{x:parent.width - 47px;y:parent.height - 47px;width:35px;height:35px;border-radius:7px;border-color:#5a535b;border-width:1px;background:#29262b;
                     IconButton{x:1px;y:1px;glyph:@image-url("icons/settings.svg");label:"New tab settings";activated=>{root.action("settings");}}
                 }
-                if !root.is-new && !root.missing-file : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; }
+                if !root.is-new && !root.missing-file : Image { width:parent.width;height:parent.height;source:root.page-image;image-fit:fill; accessible-role:none; }
+                // Provider-only geometry. It paints nothing and never intercepts pointer input.
+                if !root.is-new && !root.missing-file && root.panel=="" : Rectangle { width:parent.width;height:parent.height;background:transparent;
+                    for item in root.page-semantics: Rectangle { x:item.left*1px;y:item.top*1px;width:item.w*1px;height:item.h*1px;background:transparent;
+                        if item.actionable: Rectangle {width:parent.width;height:parent.height;background:transparent;
+                            accessible-role:button;accessible-label:item.name;accessible-description:item.detail;
+                            accessible-action-default=>{root.activate-semantic(item.generation,item.id);}
+                        }
+                        if !item.actionable: Rectangle {width:parent.width;height:parent.height;background:transparent;
+                            accessible-role:text;accessible-label:item.name;accessible-description:item.detail;
+                        }
+                    }
+                }
                 // Native clipboard bridge, deliberately never focused, displayed or bound to the document text.
                 clip-proxy:=TextInput { visible:false; width:0px;height:0px; read-only:true; }
                 doc-input := FocusScope {enabled: !root.is-new && !root.missing-file;
@@ -241,6 +256,7 @@ export component ShellWindow inherits Window {
                         }
                     }
                     if ev.text==Key.Escape && !root.finding && root.clear-selection() {return accept;}
+                    if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && !ev.modifiers.shift && ev.text==Key.Return && root.background-focused(){return accept;}
                     if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
                         if ev.text==Key.Tab {if root.focus-step(ev.modifiers.shift){return accept;} return reject;}
                         if ev.text==Key.Return && root.follow-focus(false){return accept;}
@@ -254,13 +270,27 @@ export component ShellWindow inherits Window {
                   }
                 }
                 if !root.is-new && !root.missing-file : TouchArea {
-                    pointer-event(e)=>{if e.button==PointerEventButton.middle && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up) {
-                        root.auxiliary-link(e.kind==PointerEventKind.down,self.mouse-x/1px,self.mouse-y/1px);
-                    } if e.button==PointerEventButton.left {
-                        if e.kind==PointerEventKind.down {doc-input.focus();root.page-pointer(0,self.mouse-x/1px,self.mouse-y/1px);}
-                        if e.kind==PointerEventKind.up {root.page-pointer(2,self.mouse-x/1px,self.mouse-y/1px);}
-                    }if e.kind==PointerEventKind.cancel{root.page-pointer(3,0,0);}}
-                    moved=>{if self.pressed {root.page-pointer(1,self.mouse-x/1px,self.mouse-y/1px);}}
+                    private property <bool> alternate-click;
+                    pointer-event(e)=>{
+                        if e.button==PointerEventButton.middle && (e.kind==PointerEventKind.down || e.kind==PointerEventKind.up) {
+                            root.auxiliary-link(e.kind==PointerEventKind.down,self.mouse-x/1px,self.mouse-y/1px);
+                        }
+                        if e.button==PointerEventButton.left {
+                            if e.kind==PointerEventKind.down {
+                                self.alternate-click=(e.modifiers.control || e.modifiers.meta) && !e.modifiers.alt && !e.modifiers.shift;
+                                doc-input.focus();
+                                if self.alternate-click {root.auxiliary-link(true,self.mouse-x/1px,self.mouse-y/1px);}
+                                else {root.page-pointer(0,self.mouse-x/1px,self.mouse-y/1px);}
+                            }
+                            if e.kind==PointerEventKind.up {
+                                if self.alternate-click {root.auxiliary-link(false,self.mouse-x/1px,self.mouse-y/1px);}
+                                else {root.page-pointer(2,self.mouse-x/1px,self.mouse-y/1px);}
+                                self.alternate-click=false;
+                            }
+                        }
+                        if e.kind==PointerEventKind.cancel {self.alternate-click=false;root.page-pointer(3,0,0);}
+                    }
+                    moved=>{if self.pressed && !self.alternate-click {root.page-pointer(1,self.mouse-x/1px,self.mouse-y/1px);}}
                     scroll-event(ev)=>{root.scroll-document(ev.delta-y/1px);return accept;} }
                 Rectangle {
                     visible:root.finding && !root.is-new && !root.missing-file;

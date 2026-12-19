@@ -78,6 +78,9 @@ pub(crate) struct Run {
     pub(crate) missing: usize,
     clusters: Vec<Cluster>,
 }
+pub(crate) fn contains_cjk(text: &str) -> bool {
+    text.chars().any(cjk::is_japanese_script)
+}
 pub(crate) fn shape(s: &str, size: i32, family: Typeface) -> Run {
     shape_mode(s, size, family, false)
 }
