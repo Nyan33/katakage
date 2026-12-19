@@ -1,6 +1,6 @@
 //! Opt-in controlled HTTPS transport. Not enabled in the ordinary browser.
 //! Origin validation precedes every request; network-controlled data stays in memory.
-use katakage::web_document::{asset_references, ImageMedia, Kind, StaticResources};
+use katakage::web_document::{ImageMedia, Kind, StaticResources, WebMarkup};
 use reqwest::{
     blocking::{Client, Response},
     header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION},
@@ -125,7 +125,7 @@ pub(super) struct Transport {
 }
 pub(super) struct Article {
     pub(super) url: Url,
-    pub(super) source: Arc<str>,
+    pub(super) markup: WebMarkup,
     pub(super) resources: Arc<StaticResources>,
     pub(super) missing_assets: usize,
 }
@@ -133,7 +133,7 @@ pub(super) struct Article {
 impl fmt::Debug for Article {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LabArticle")
-            .field("size", &self.source.len())
+            .field("size", &self.markup.source_bytes())
             .finish_non_exhaustive()
     }
 }
@@ -265,7 +265,9 @@ impl Transport {
         }
         let source =
             String::from_utf8(body(html, HTML_LIMIT, &mut budget)?).map_err(|_| Error::Format)?;
-        let list = asset_references(&source).map_err(|_| Error::Format)?;
+        let markup = WebMarkup::parse(&source).map_err(|_| Error::Format)?;
+        drop(source);
+        let list = markup.asset_references();
         let mut assets = StaticResources::default();
         let mut missing = 0;
         let mut fetched: HashMap<(Kind, String), Option<Payload>> = HashMap::new();
@@ -287,18 +289,19 @@ impl Transport {
             let payload = fetched
                 .entry(key)
                 .or_insert_with(|| self.asset(kind, target, &mut budget).ok());
-            match payload {
+            let installed = match payload {
                 Some(Payload::Css(data)) => assets.add_style(raw, data.clone()),
                 Some(Payload::Picture(kind, data)) => assets.add_image(raw, *kind, data.clone()),
-                None => missing += 1,
-            }
+                None => false,
+            };
+            missing += usize::from(!installed);
         }
         if canceled.load(Ordering::Acquire) {
             return Err(Error::Superseded);
         }
         Ok(Article {
             url,
-            source: source.into(),
+            markup,
             resources: Arc::new(assets),
             missing_assets: missing,
         })

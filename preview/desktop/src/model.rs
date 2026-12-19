@@ -599,7 +599,11 @@ impl Browser {
                 .iter()
                 .find(|(container, saved, _)| *container == owner && saved == key)
                 .ok_or("This lab page is no longer in memory. Enter its HTTPS address again.")?;
-            return View::web(&a.source, a.url.as_str(), a.resources.clone()).map(Some);
+            return Ok(Some(View::web(
+                &a.markup,
+                a.url.as_str(),
+                a.resources.clone(),
+            )));
         }
         let Some(path) = p.path() else {
             return Ok(None);

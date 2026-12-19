@@ -1,7 +1,7 @@
 use katakage::{
     paint::Surface,
     view::View,
-    web_document::{ImageMedia, StaticResources},
+    web_document::{ImageMedia, StaticResources, WebMarkup},
 };
 use std::{path::Path, sync::Arc};
 
@@ -22,7 +22,8 @@ fn web_view_uses_its_own_received_assets_and_has_no_local_authority() {
     );
     assets.add_image("plate.svg".into(), ImageMedia::Svg,
         Arc::from(br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"><rect width="80" height="50" fill="#33ad74"/></svg>"##.as_slice()));
-    let mut page = View::web(html, "Example test URL", Arc::new(assets)).unwrap();
+    let markup = WebMarkup::parse(html).unwrap();
+    let mut page = View::web(&markup, "Example test URL", Arc::new(assets));
     assert!(page.local_location().is_none());
     assert!(page.local_path().is_none());
     assert!(page.local_root().is_none());

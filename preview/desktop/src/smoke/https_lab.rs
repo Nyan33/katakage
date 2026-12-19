@@ -120,10 +120,9 @@ impl Flow {
         if self.began.elapsed() > Duration::from_secs(30) {
             let b = app.borrow();
             return Err(format!(
-                "HTTPS UI phase {} timed out, pending {}, notice {:?}.",
-                self.phase,
-                b.https_pending(),
-                b.notice
+                "HTTPS UI phase {} timed out: size {:?}, scale {}, visible {}, pending {}, notice {:?}.",
+                self.phase, u.window().size(), u.window().scale_factor(), u.window().is_visible(),
+                b.https_pending(), b.notice
             ));
         }
         let first = format!("{}{}", self.origin, FIRST);
@@ -159,7 +158,11 @@ impl Flow {
         };
         match self.phase {
             0 => {
-                if !u.window().is_visible() || !crate::native_probe::near_size(u, 940., 670.) {
+                // Some hosted macOS desktops constrain an initial native
+                // size to the visible monitor work area. This test needs a
+                // real readable viewport, not a particular rectangle.
+                let size = u.window().size().to_logical(u.window().scale_factor());
+                if !u.window().is_visible() || size.width < 750. || size.height < 550. {
                     return Ok(false);
                 }
                 expect(app.borrow().https_enabled(), "missing explicit lab session")?;
@@ -418,7 +421,7 @@ pub(crate) fn run(
             move || {
                 let Some(u) = weak.upgrade() else { return };
                 if !requested_size.replace(true) {
-                    u.window().set_size(LogicalSize::new(940., 670.));
+                    u.window().set_size(LogicalSize::new(900., 620.));
                     return;
                 }
                 match flow.tick(&u, &a, &profile, &od, |file| {
@@ -447,7 +450,7 @@ pub(crate) fn run(
         a.borrow_mut().bind_profile(profile.clone(), false);
         wire(&u, &a);
         u.show().map_err(|e| e.to_string())?;
-        u.window().set_size(LogicalSize::new(940., 670.));
+        u.window().set_size(LogicalSize::new(900., 620.));
         u.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
         crate::lab_session::configure(&a, port, ca)?;

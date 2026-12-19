@@ -19,58 +19,77 @@ pub enum ImageMedia {
     Svg,
 }
 
-/// Match the syntaxes the renderer directly consumes. These references grant
-/// no authority: a caller must resolve and approve each before any request.
-pub fn asset_references(html: &str) -> Result<Vec<(Kind, String)>, String> {
-    let doc = Document::parse(html)?;
-    let mut unique = BTreeSet::new();
-    let mut result = Vec::new();
-    let mut add = |kind, value: &str| {
-        let v = value.trim();
-        if result.len() < 48
-            && !v.is_empty()
-            && v.len() <= 2048
-            && unique.insert((kind, v.to_owned()))
-        {
-            result.push((kind, v.to_owned()));
-        }
-    };
-    for n in &doc.nodes {
-        match n.tag() {
-            "link"
-                if n.attr("disabled").is_none()
-                    && n.attr("rel").is_some_and(|s| {
-                        s.split_ascii_whitespace()
-                            .any(|token| token.eq_ignore_ascii_case("stylesheet"))
-                    }) =>
+/// Immutable, bounded DOM parsed from one received response. A revisited lab
+/// page can reuse this tree without storing a second raw HTML copy or sharing
+/// per-view focus, disclosure or form choice state.
+pub struct WebMarkup {
+    pub(crate) document: Arc<Document>,
+    bytes: usize,
+}
+impl WebMarkup {
+    pub fn parse(html: &str) -> Result<Self, String> {
+        Ok(Self {
+            document: Arc::new(Document::parse(html)?),
+            bytes: html.len(),
+        })
+    }
+    pub fn source_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Syntaxes directly consumed by the renderer. These references grant no
+    /// authority: the caller must approve each URL before making any request.
+    pub fn asset_references(&self) -> Vec<(Kind, String)> {
+        let doc = &self.document;
+        let mut unique = BTreeSet::new();
+        let mut result = Vec::new();
+        let mut add = |kind, value: &str| {
+            let v = value.trim();
+            if result.len() < 48
+                && !v.is_empty()
+                && v.len() <= 2048
+                && unique.insert((kind, v.to_owned()))
             {
-                if let Some(href) = n.attr("href") {
-                    add(Kind::Stylesheet, href);
-                }
+                result.push((kind, v.to_owned()));
             }
-            "img" | "source"
-                if n.tag() == "img"
-                    || n.parent.is_some_and(|p| doc.nodes[p].tag() == "picture") =>
-            {
-                if n.tag() == "img" {
-                    if let Some(src) = n.attr("src") {
-                        add(Kind::Image, src);
+        };
+        for n in &doc.nodes {
+            match n.tag() {
+                "link"
+                    if n.attr("disabled").is_none()
+                        && n.attr("rel").is_some_and(|s| {
+                            s.split_ascii_whitespace()
+                                .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+                        }) =>
+                {
+                    if let Some(href) = n.attr("href") {
+                        add(Kind::Stylesheet, href);
                     }
                 }
-                // Same bounded list semantics as the renderer. Author URLs in
-                // other attributes, CSS @import or <base> are not consulted.
-                if let Some(set) = n.attr("srcset").filter(|s| s.len() <= 8192) {
-                    for part in set.split(',').take(32) {
-                        if let Some(src) = part.split_ascii_whitespace().next() {
+                "img" | "source"
+                    if n.tag() == "img"
+                        || n.parent.is_some_and(|p| doc.nodes[p].tag() == "picture") =>
+                {
+                    if n.tag() == "img" {
+                        if let Some(src) = n.attr("src") {
                             add(Kind::Image, src);
                         }
                     }
+                    // Same bounded list semantics as the renderer. Author URLs in
+                    // other attributes, CSS @import or <base> are not consulted.
+                    if let Some(set) = n.attr("srcset").filter(|s| s.len() <= 8192) {
+                        for part in set.split(',').take(32) {
+                            if let Some(src) = part.split_ascii_whitespace().next() {
+                                add(Kind::Image, src);
+                            }
+                        }
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        result
     }
-    Ok(result)
 }
 
 #[derive(Default)]
@@ -84,7 +103,7 @@ impl StaticResources {
         self.styles.len() + self.images.len() < 48
             && len <= (4 * 1024 * 1024usize).saturating_sub(self.bytes)
     }
-    pub fn add_style(&mut self, reference: String, data: Arc<str>) {
+    pub fn add_style(&mut self, reference: String, data: Arc<str>) -> bool {
         if reference.len() <= 2048
             && data.len() <= 262144
             && self.room(data.len())
@@ -92,9 +111,12 @@ impl StaticResources {
         {
             self.bytes += data.len();
             self.styles.insert(reference, data);
+            true
+        } else {
+            false
         }
     }
-    pub fn add_image(&mut self, reference: String, media: ImageMedia, data: Arc<[u8]>) {
+    pub fn add_image(&mut self, reference: String, media: ImageMedia, data: Arc<[u8]>) -> bool {
         if reference.len() <= 2048
             && data.len() <= 2 * 1024 * 1024
             && self.room(data.len())
@@ -102,6 +124,9 @@ impl StaticResources {
         {
             self.bytes += data.len();
             self.images.insert(reference, (media, data));
+            true
+        } else {
+            false
         }
     }
     pub(crate) fn style(&self, href: &str) -> Option<&str> {
@@ -126,7 +151,7 @@ mod tests {
             <picture><source srcset="wide.png 2x"><img src="plate.png"></picture>
             <style>@import url(more.css)</style>"#;
         assert_eq!(
-            asset_references(html).unwrap(),
+            WebMarkup::parse(html).unwrap().asset_references(),
             [
                 (Kind::Stylesheet, "article.css".into()),
                 (Kind::Image, "plate.png".into()),

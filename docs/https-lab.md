@@ -52,7 +52,7 @@ chain and server-name checks still apply.
   a hardened OS renderer sandbox.
 - Remote content remains in bounded session memory, and only the active
   container can reuse its cached articles. Back/Forward can reuse up to
-  eight cached articles across the lab session; an older evicted document
+  eight cached articles across the lab session without parsing their HTML again; an older evicted document
   can be typed again. No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab.
 

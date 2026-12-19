@@ -9,6 +9,7 @@ use crate::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 mod app_name;
@@ -40,8 +41,8 @@ pub struct Page {
     instance: u64,
     disclosures: HashMap<usize, bool>,
     choices: controls::Book,
-    source_fingerprint: (usize, u64),
-    document: Document,
+    source_fingerprint: Option<(usize, u64)>,
+    document: Arc<Document>,
     assets: Assets,
 }
 impl Page {
@@ -54,8 +55,8 @@ impl Page {
         self.icon.as_ref()
     }
     fn with_document(
-        source: &str,
-        document: Document,
+        document: Arc<Document>,
+        source_fingerprint: Option<(usize, u64)>,
         fallback: &str,
         assets: Assets,
         icon: Option<PageIcon>,
@@ -75,13 +76,6 @@ impl Page {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| fallback.into());
         let choices = controls::Book::new(&document);
-        let source_fingerprint = (
-            source.len(),
-            std::hash::BuildHasher::hash_one(
-                &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new(),
-                source.as_bytes(),
-            ),
-        );
         Self {
             title,
             icon,
@@ -104,9 +98,16 @@ impl Page {
         let icon = page_icon::load(root, &path, &doc);
         let application_name = app_name::from_head(&doc);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let fingerprint = (
+            source.len(),
+            std::hash::BuildHasher::hash_one(
+                &std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new(),
+                source.as_bytes(),
+            ),
+        );
         let page = Self::with_document(
-            &source,
-            doc,
+            Arc::new(doc),
+            Some(fingerprint),
             &name,
             Assets::new(root, &path),
             icon,
@@ -166,23 +167,22 @@ impl View {
     /// Creates an isolated web view from bounded in-memory inputs. None of its
     /// APIs use a local path, even if an author names a real local document.
     pub fn web(
-        html: &str,
+        markup: &crate::web_document::WebMarkup,
         fallback_title: &str,
-        resources: std::sync::Arc<crate::web_document::StaticResources>,
-    ) -> Result<Self, String> {
-        let doc = Document::parse(html)?;
+        resources: Arc<crate::web_document::StaticResources>,
+    ) -> Self {
         let page = Page::with_document(
-            html,
-            doc,
+            markup.document.clone(),
+            None,
             fallback_title,
             Assets::web(resources),
             None,
             None,
         );
-        Ok(Self {
+        Self {
             page,
             source: ViewSource::Web,
-        })
+        }
     }
     pub fn local_root(&self) -> Option<&Path> {
         match &self.source {
@@ -225,10 +225,11 @@ impl View {
     pub fn snapshot_disclosures(&self) -> Option<DisclosureState> {
         let local = self.local_location()?;
         let root = self.local_root()?.to_owned();
+        let fingerprint = self.page.source_fingerprint?;
         (!self.page.disclosures.is_empty()).then(|| DisclosureState {
             root,
             path: local.path.clone(),
-            source_fingerprint: self.page.source_fingerprint,
+            source_fingerprint: fingerprint,
             overrides: self.page.disclosures.clone(),
         })
     }
@@ -237,7 +238,7 @@ impl View {
     pub fn restore_disclosures(&mut self, snapshot: &DisclosureState) -> bool {
         if self.local_root() != Some(snapshot.root.as_path())
             || self.local_path() != Some(snapshot.path.as_path())
-            || snapshot.source_fingerprint != self.page.source_fingerprint
+            || Some(snapshot.source_fingerprint) != self.page.source_fingerprint
         {
             return false;
         }
@@ -254,14 +255,14 @@ impl View {
         Some(ChoiceState {
             root,
             path: local.path.clone(),
-            source_fingerprint: self.page.source_fingerprint,
+            source_fingerprint: self.page.source_fingerprint?,
             changes,
         })
     }
     pub fn restore_choices(&mut self, state: &ChoiceState) -> bool {
         self.local_root() == Some(state.root.as_path())
             && self.local_path() == Some(state.path.as_path())
-            && state.source_fingerprint == self.page.source_fingerprint
+            && Some(state.source_fingerprint) == self.page.source_fingerprint
             && self.page.choices.restore(&state.changes)
     }
     /// The browser's sequential Tab order, distinct from the full list of
@@ -431,5 +432,27 @@ impl View {
         local.current.path = path;
         self.page = page;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod web_view_tests {
+    use super::*;
+    use crate::web_document::{StaticResources, WebMarkup};
+
+    #[test]
+    fn history_reuses_immutable_web_markup_without_reusing_view_controls() {
+        let parsed = WebMarkup::parse("<title>Article</title><details><summary>Open me</summary><p>Document note</p></details>").unwrap();
+        let data = Arc::new(StaticResources::default());
+        let mut first = View::web(&parsed, "Page", data.clone());
+        let mut second = View::web(&parsed, "Page", data);
+        assert!(Arc::ptr_eq(&first.page.document, &second.page.document));
+        let key = first.layout(380).disclosures()[0].key;
+        let other = second.layout(380).disclosures()[0].key;
+        assert_ne!(key, other);
+        assert!(first.toggle_disclosure(key).unwrap());
+        assert!(second.toggle_disclosure(key).is_err());
+        assert!(first.layout(380).disclosures()[0].open);
+        assert!(!second.layout(380).disclosures()[0].open);
     }
 }
