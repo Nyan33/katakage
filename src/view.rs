@@ -1,4 +1,4 @@
-//! The bounded local document session. This is not a web origin, sandbox or account container.
+//! Parsed static pages. Only local views carry a filesystem capability.
 use crate::{
     assets_cache::Assets,
     controls::{self, ChoiceKey},
@@ -34,7 +34,6 @@ pub struct ChoiceState {
     changes: Vec<(usize, bool)>,
 }
 pub struct Page {
-    pub path: PathBuf,
     pub title: String,
     icon: Option<PageIcon>,
     application_name: Option<String>,
@@ -46,21 +45,36 @@ pub struct Page {
     assets: Assets,
 }
 impl Page {
-    /// A short, visible label for this local page, if the HTML author supplied one.
-    /// It is not a launch URL, identity, permission or manifest.
+    /// Local metadata has no launch or install authority. Web pages do not
+    /// receive an app label or a local icon from fixture paths.
     pub fn application_name(&self) -> Option<&str> {
         self.application_name.as_deref()
     }
-    /// Explicit, bounded local <link rel="icon"> only. No fallback I/O or URLs.
     pub fn icon(&self) -> Option<&PageIcon> {
         self.icon.as_ref()
     }
-    fn read(root: &Path, path: &Path) -> Result<Self, String> {
-        let path = path.canonicalize().map_err(|e| e.to_string())?;
-        if !path.starts_with(root) || !resource::is_html(&path) || !path.is_file() {
-            return Err("Expected HTML in the fixture directory".into());
-        }
-        let source = resource::text(&path, 2_000_000)?;
+    fn with_document(
+        source: &str,
+        document: Document,
+        fallback: &str,
+        assets: Assets,
+        icon: Option<PageIcon>,
+        application_name: Option<String>,
+    ) -> Self {
+        let title = document
+            .nodes
+            .iter()
+            .position(|n| n.tag() == "title")
+            .map(|i| {
+                document
+                    .text(i)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback.into());
+        let choices = controls::Book::new(&document);
         let source_fingerprint = (
             source.len(),
             std::hash::BuildHasher::hash_one(
@@ -68,25 +82,7 @@ impl Page {
                 source.as_bytes(),
             ),
         );
-        let doc = Document::parse(&source)?;
-        let title = doc
-            .nodes
-            .iter()
-            .position(|n| n.tag() == "title")
-            .map(|i| doc.text(i).split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into()
-            });
-        let icon = page_icon::load(root, &path, &doc);
-        let application_name = app_name::from_head(&doc);
-        let assets = Assets::new(root, &path);
-        let choices = controls::Book::new(&doc);
-        Ok(Self {
-            path,
+        Self {
             title,
             icon,
             application_name,
@@ -94,17 +90,45 @@ impl Page {
             disclosures: HashMap::new(),
             choices,
             source_fingerprint,
-            document: doc,
+            document,
             assets,
-        })
+        }
+    }
+    fn read(root: &Path, path: &Path) -> Result<(Self, PathBuf), String> {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(root) || !resource::is_html(&path) || !path.is_file() {
+            return Err("Expected HTML in the fixture directory".into());
+        }
+        let source = resource::text(&path, 2_000_000)?;
+        let doc = Document::parse(&source)?;
+        let icon = page_icon::load(root, &path, &doc);
+        let application_name = app_name::from_head(&doc);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let page = Self::with_document(
+            &source,
+            doc,
+            &name,
+            Assets::new(root, &path),
+            icon,
+            application_name,
+        );
+        Ok((page, path))
     }
 }
-pub struct View {
-    pub page: Page,
-    pub root: PathBuf,
+
+struct LocalHistory {
+    root: PathBuf,
     current: Location,
     back: Vec<Location>,
     forward: Vec<Location>,
+}
+enum ViewSource {
+    Local(LocalHistory),
+    Web,
+}
+pub struct View {
+    pub page: Page,
+    source: ViewSource,
 }
 impl View {
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -124,21 +148,56 @@ impl View {
         } else {
             root.join(path)
         };
-        let page = Page::read(&root, &at)?;
+        let (page, path) = Page::read(&root, &at)?;
         let current = Location {
-            path: page.path.clone(),
+            path,
             fragment: None,
         };
         Ok(Self {
             page,
-            root,
-            current,
-            back: vec![],
-            forward: vec![],
+            source: ViewSource::Local(LocalHistory {
+                root,
+                current,
+                back: vec![],
+                forward: vec![],
+            }),
         })
     }
-    pub fn location(&self) -> &Location {
-        &self.current
+    /// Creates an isolated web view from bounded in-memory inputs. None of its
+    /// APIs use a local path, even if an author names a real local document.
+    pub fn web(
+        html: &str,
+        fallback_title: &str,
+        resources: std::sync::Arc<crate::web_document::StaticResources>,
+    ) -> Result<Self, String> {
+        let doc = Document::parse(html)?;
+        let page = Page::with_document(
+            html,
+            doc,
+            fallback_title,
+            Assets::web(resources),
+            None,
+            None,
+        );
+        Ok(Self {
+            page,
+            source: ViewSource::Web,
+        })
+    }
+    pub fn local_root(&self) -> Option<&Path> {
+        match &self.source {
+            ViewSource::Local(s) => Some(&s.root),
+            ViewSource::Web => None,
+        }
+    }
+    pub fn local_location(&self) -> Option<&Location> {
+        match &self.source {
+            ViewSource::Local(s) => Some(&s.current),
+            ViewSource::Web => None,
+        }
+    }
+    pub fn local_path(&self) -> Option<&Path> {
+        self.local_location().map(|l| l.path.as_path())
     }
     pub fn layout(&self, width: i32) -> Scene {
         self.layout_size(width, None, 1.)
@@ -164,9 +223,11 @@ impl View {
     }
     /// Store only modified disclosure choices. Bind this to the current tab in the shell.
     pub fn snapshot_disclosures(&self) -> Option<DisclosureState> {
+        let local = self.local_location()?;
+        let root = self.local_root()?.to_owned();
         (!self.page.disclosures.is_empty()).then(|| DisclosureState {
-            root: self.root.clone(),
-            path: self.page.path.clone(),
+            root,
+            path: local.path.clone(),
             source_fingerprint: self.page.source_fingerprint,
             overrides: self.page.disclosures.clone(),
         })
@@ -174,8 +235,8 @@ impl View {
     /// Reapply state only to a freshly verified copy of the exact same local
     /// document. This visual hint is not an authenticity or permissions check.
     pub fn restore_disclosures(&mut self, snapshot: &DisclosureState) -> bool {
-        if snapshot.root != self.root
-            || snapshot.path != self.page.path
+        if self.local_root() != Some(snapshot.root.as_path())
+            || self.local_path() != Some(snapshot.path.as_path())
             || snapshot.source_fingerprint != self.page.source_fingerprint
         {
             return false;
@@ -184,20 +245,22 @@ impl View {
         true
     }
     pub fn snapshot_choices(&self) -> Option<ChoiceState> {
+        let local = self.local_location()?;
+        let root = self.local_root()?.to_owned();
         let changes = self.page.choices.changes();
         if changes.is_empty() {
             return None;
         }
         Some(ChoiceState {
-            root: self.root.clone(),
-            path: self.page.path.clone(),
+            root,
+            path: local.path.clone(),
             source_fingerprint: self.page.source_fingerprint,
             changes,
         })
     }
     pub fn restore_choices(&mut self, state: &ChoiceState) -> bool {
-        state.root == self.root
-            && state.path == self.page.path
+        self.local_root() == Some(state.root.as_path())
+            && self.local_path() == Some(state.path.as_path())
             && state.source_fingerprint == self.page.source_fingerprint
             && self.page.choices.restore(&state.changes)
     }
@@ -315,44 +378,58 @@ impl View {
         }
         Ok(on)
     }
-    fn visit(&mut self, mut next: Location) -> Result<Location, String> {
-        // A fragment change does not reread or reparse the current document.
-        if self.page.path != next.path {
-            self.page = Page::read(&self.root, &next.path)?;
-            next.path = self.page.path.clone();
+    fn local_history(&mut self) -> Result<&mut LocalHistory, String> {
+        match &mut self.source {
+            ViewSource::Local(s) => Ok(s),
+            ViewSource::Web => Err("A web view has no local navigation authority.".into()),
         }
-        Ok(std::mem::replace(&mut self.current, next))
+    }
+    fn visit(&mut self, mut next: Location) -> Result<Location, String> {
+        let local = self.local_history()?;
+        // A fragment change does not reread or reparse the current document.
+        if local.current.path != next.path {
+            let (page, path) = Page::read(&local.root, &next.path)?;
+            next.path = path;
+            self.page = page;
+        }
+        Ok(std::mem::replace(&mut self.local_history()?.current, next))
     }
     pub fn follow(&mut self, href: &str) -> Result<(), String> {
-        let next = resource::location(&self.root, &self.page.path, href)?;
-        if next != self.current {
+        let local = self.local_history()?;
+        let next = resource::location(&local.root, &local.current.path, href)?;
+        if next != local.current {
             let previous = self.visit(next)?;
-            self.back.push(previous);
-            self.forward.clear();
+            let local = self.local_history()?;
+            local.back.push(previous);
+            local.forward.clear();
         }
         Ok(())
     }
     pub fn back(&mut self) -> Result<bool, String> {
-        let Some(p) = self.back.last().cloned() else {
+        let Some(p) = self.local_history()?.back.last().cloned() else {
             return Ok(false);
         };
         let prev = self.visit(p)?;
-        self.back.pop();
-        self.forward.push(prev);
+        let local = self.local_history()?;
+        local.back.pop();
+        local.forward.push(prev);
         Ok(true)
     }
     pub fn forward(&mut self) -> Result<bool, String> {
-        let Some(p) = self.forward.last().cloned() else {
+        let Some(p) = self.local_history()?.forward.last().cloned() else {
             return Ok(false);
         };
         let prev = self.visit(p)?;
-        self.forward.pop();
-        self.back.push(prev);
+        let local = self.local_history()?;
+        local.forward.pop();
+        local.back.push(prev);
         Ok(true)
     }
     pub fn reload(&mut self) -> Result<(), String> {
-        self.page = Page::read(&self.root, &self.current.path)?;
-        self.current.path = self.page.path.clone();
+        let local = self.local_history()?;
+        let (page, path) = Page::read(&local.root, &local.current.path)?;
+        local.current.path = path;
+        self.page = page;
         Ok(())
     }
 }

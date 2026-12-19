@@ -26,7 +26,9 @@ pub(super) fn new_document(
     absent: &str,
 ) -> bool {
     let url = "katakage://local/notes.html";
-    a.view.as_ref().is_some_and(|v| v.page.path == exact)
+    a.view
+        .as_ref()
+        .is_some_and(|v| v.local_path() == Some(exact))
         && a.browser.active().title == title
         && a.browser.active().address() == url
         && ui.get_window_title().as_str() == format!("{title} | Katakage")

@@ -221,7 +221,7 @@ pub fn chooser_driver(out: &Path) -> Result<(), String> {
                 let model_address=app.browser.active().address()=="katakage://local/Native%20chooser%20sample.html";
                 let chrome_title=u.get_window_title()=="Chosen by native dialog | Katakage";
                 let chrome_address=u.get_address()=="katakage://local/Native%20chooser%20sample.html";
-                let opened=app.view.as_ref().is_some_and(|v|v.page.path==expected);
+                let opened=app.view.as_ref().is_some_and(|v|v.local_path()==Some(expected.as_path()));
                 let body=app.scene.as_ref().is_some_and(|s|!s.find("Native picker receipt",1).is_empty());
                 let category=match app.notice.as_str() {
                     ""=>"none",
@@ -350,7 +350,7 @@ pub fn field_driver(out: &Path) -> Result<(), String> {
             }
             if u.get_is_new(){return Ok(false);}
             let v=b.view.as_ref().ok_or("Native completion returned no document.")?;
-            if v.page.path!=expected || u.get_tabs().row_count()!=1 || !b.scene.as_ref().is_some_and(|s|!s.find("Field study",1).is_empty()){
+            if v.local_path()!=Some(expected.as_path()) || u.get_tabs().row_count()!=1 || !b.scene.as_ref().is_some_and(|s|!s.find("Field study",1).is_empty()){
                 return Err("The provider did not open the exact local study in the original tab.".into());
             }
             let p=serde_json::json!({"pid":std::process::id(),"status":"passed","draft_non_ascii":true,"single_tab":true,"exact_local_document":true,"rendered_body":true});

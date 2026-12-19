@@ -1,0 +1,245 @@
+"""Controlled HTTPS acceptance: own temporary certificates and IPv4 loopback only.
+No public sites, persistent certificates, Windows network changes, or user profile.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import http.server
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import zlib
+
+ARTICLE = """
+<!doctype html><meta charset=utf-8><title>Katakage Reading Lab</title>
+<link rel=stylesheet href="../assets/article.css">
+<link rel=stylesheet href="{foreign}/foreign.css">
+<base href="{foreign}/ignored/">
+<script src="/must-not-run.js"></script>
+<iframe src="/must-not-open.html"></iframe>
+<h1>Reading Lab: Lunar Cartography</h1>
+<p>Detailed coastline measurements on a synthetic test map.</p>
+<img src="../assets/map.png" width=132 height=64 alt="Mint lunar map">
+<img src="{foreign}/foreign.png" alt="Blocked external picture">
+<img src="file:///not-a-fixture-map.png" alt="Blocked local picture">
+<p><a href="second.html">Read the second article</a></p>
+<p><a href="notes.html">Open an unavailable title</a></p>
+<p><a href="katakage://local/notes.html">Open local browser document</a></p>
+<p><a href="file:///not-a-fixture.txt">Open local file URL</a></p>
+<p><a href="{foreign}/forbidden.html">Open other HTTPS origin</a></p>
+<p><a href="../cross">Follow cross-origin redirect</a></p>
+<p><a href="../downgrade">Follow HTTP redirect</a></p>
+"""
+SECOND = """<!doctype html><meta charset=utf-8><title>Second Lab Article</title>
+<link rel=stylesheet href="../assets/article.css"><h1>Inland contour lines</h1>
+<p>Worked example for the second linked reading.</p>
+<a href="katakage.html">Return to the first reading</a>"""
+CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{color:#ffd6e5}"
+EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
+            "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade"}
+
+
+def png():
+    def chunk(t, data):
+        return struct.pack(">I", len(data)) + t + data + struct.pack(">I", zlib.crc32(t + data))
+    w, h = 132, 64
+    pixels = b"".join(b"\0" + bytes([51, 173, 116]) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+def certificates(openssl: Path, work: Path):
+    # All keys are throwaway and deliberately kept out of receipts, uploads and
+    # source control. The environment's normal trust store is never modified.
+    def cmd(*args):
+        env = os.environ.copy()
+        env.pop("OPENSSL_CONF", None)
+        subprocess.run([str(openssl), *args], cwd=work, env=env, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    (work / "ca.cfg").write_text("""
+[req]
+distinguished_name=dn
+x509_extensions=ca
+[dn]
+[ca]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+""".strip(), encoding="ascii")
+    (work / "server.cfg").write_text("""
+[req]
+distinguished_name=dn
+[dn]
+""".strip(), encoding="ascii")
+    for name in ("trusted", "untrusted"):
+        cmd("req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "2",
+            "-config", "ca.cfg", "-subj", "/CN=Katakage temporary lab CA "+name,
+            "-keyout", f"{name}.key", "-out", f"{name}.pem")
+    for name, hostname in (("normal", "localhost"), ("mismatch", "not-localhost.invalid")):
+        (work / f"{name}.cfg").write_text(
+            "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+            f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{hostname}\n", encoding="ascii",
+        )
+        cmd("req", "-new", "-nodes", "-newkey", "rsa:2048", "-config", "server.cfg",
+            "-subj", "/CN="+hostname, "-keyout", f"{name}.key", "-out", f"{name}.csr")
+        cmd("x509", "-req", "-in", f"{name}.csr", "-CA", "trusted.pem", "-CAkey", "trusted.key",
+            "-CAcreateserial", "-out", f"{name}.pem", "-days", "2", "-extfile", f"{name}.cfg")
+
+
+class OwnedServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    block_on_close = False
+
+    def __init__(self, work, cert, mode, foreign=None):
+        self.events = []
+        self.mode = mode
+        self.foreign = foreign
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.socket.settimeout(0.5)
+        self.ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.ssl.load_cert_chain(work / f"{cert}.pem", work / f"{cert}.key")
+        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+
+    @property
+    def origin(self):
+        return f"https://localhost:{self.server_port}"
+
+    def get_request(self):
+        conn, peer = super().get_request()
+        conn.settimeout(2.0)
+        try:
+            tls = self.ssl.wrap_socket(conn, server_side=True)
+        except (ssl.SSLError, OSError):
+            conn.close()
+            raise
+        return tls, peer
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.shutdown()
+        self.server_close()
+        self.thread.join(3)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def send(self, code, typ, bytes_, location=None):
+        self.send_response(code)
+        self.send_header("Content-Type", typ)
+        self.send_header("Content-Length", str(len(bytes_)))
+        self.send_header("Connection", "close")
+        if location:
+            self.send_header("Location", location)
+        self.end_headers()
+        if bytes_:
+            try: self.wfile.write(bytes_)
+            except OSError: pass
+
+    def do_GET(self):
+        origin = self.server.origin
+        foreign = self.server.foreign
+        ua = self.headers
+        self.server.events.append({
+            "path": self.path, "has_cookie": "Cookie" in ua, "has_auth": "Authorization" in ua,
+            "has_referer": "Referer" in ua, "loopback": self.client_address[0] == "127.0.0.1",
+            "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
+        })
+        if self.server.mode != "fixture":
+            return self.send(200, "text/html", b"<title>Unexpected responder</title><p>Foreign content must not load.</p>")
+        match self.path:
+            case "/start":
+                self.send(302, "text/plain", b"", "/articles/katakage.html")
+            case "/articles/katakage.html":
+                self.send(200, "text/html; charset=utf-8", ARTICLE.format(foreign=foreign).encode())
+            case "/articles/second.html":
+                self.send(200, "text/html", SECOND.encode())
+            case "/assets/article.css":
+                self.send(200, "text/css", CSS)
+            case "/assets/map.png":
+                self.send(200, "image/png", png())
+            case "/cross":
+                self.send(302, "text/plain", b"", foreign + "/redirected.html")
+            case "/downgrade":
+                self.send(302, "text/plain", b"", origin.replace("https:", "http:") + "/downgraded.html")
+            case "/slow":
+                time.sleep(0.5)
+                self.send(200, "text/html", b"<title>Late page</title><p>Must not replace another tab.</p>")
+            case _:
+                self.send(404, "text/html", b"<title>Not found</title><p>Unsuccessful response is not a document.</p>")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--openssl", type=Path)
+    parser.add_argument("--native", action="store_true", help="use only on a disposable hosted desktop")
+    opts = parser.parse_args()
+    tool = opts.openssl or (Path(cmd) if (cmd := shutil.which("openssl")) else None)
+    if tool is None:
+        raise RuntimeError("The test fixture needs the installed openssl executable")
+    openssl, binary = tool.resolve(strict=True), opts.binary.resolve(strict=True)
+    out = opts.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise RuntimeError("Use a fresh output directory")
+    with tempfile.TemporaryDirectory(prefix="katakage-owned-https-") as raw, contextlib.ExitStack() as stack:
+        work = Path(raw)
+        certificates(openssl, work)
+        foreign = stack.enter_context(OwnedServer(work, "normal", "must-not-connect"))
+        wrong_host = stack.enter_context(OwnedServer(work, "mismatch", "must-not-load"))
+        fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        mode = "--https-lab-native-smoke" if opts.native else "--https-lab-smoke"
+        common = [str(binary), mode, str(fixture.server_port), str(work / "trusted.pem"), str(out / "article")]
+        code = subprocess.run(common, cwd=work, timeout=65, check=False).returncode
+        if code:
+            raise RuntimeError(f"Own address and article test failed: {code}")
+        reqs = set(e["path"] for e in fixture.events)
+        if not EXPECTED <= reqs or not reqs <= EXPECTED | {"/slow"}:
+            raise RuntimeError(f"Unexpected controlled traffic {sorted(reqs)}")
+        rows = list(fixture.events)
+        if foreign.events:
+            raise RuntimeError("Cross-origin address, redirect or asset reached the other server")
+        for port, ca, suffix in ((fixture.server_port, "untrusted.pem", "unknown-ca"),
+                                 (wrong_host.server_port, "trusted.pem", "wrong-hostname")):
+            before = len(fixture.events) + len(wrong_host.events)
+            subprocess.run([str(binary), "--https-lab-certificate-smoke", str(port),
+                            str(work / ca), str(out / suffix)], cwd=work, timeout=40, check=True)
+            after = len(fixture.events) + len(wrong_host.events)
+            if before != after:
+                raise RuntimeError("Invalid certificate nevertheless produced an HTTP request")
+        expected_tls = {"TLSv1.2", "TLSv1.3"}
+        if not all(e["loopback"] and e["host_ok"] and e["tls"] in expected_tls
+                   and not (e["has_cookie"] or e["has_auth"] or e["has_referer"]) for e in rows):
+            raise RuntimeError("Lab traffic broke loopback, validated TLS or privacy assumptions")
+        (out / "https-receipt.json").write_text(json.dumps({
+            "entry": "ordinary address field (typing and Return)",
+            "surface": "own Winit surface" if opts.native else "offscreen exact desktop component",
+            "requests": sorted(reqs),
+            "cross_origin_http_requests": 0,
+            "unknown_ca_http_requests": 0,
+            "wrong_hostname_http_requests": 0,
+            "public_web_requests": 0,
+            "tls_versions": sorted(set(e["tls"] for e in rows)),
+        }, indent=2), encoding="utf-8")
+    print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")
+
+
+if __name__ == "__main__":
+    main()

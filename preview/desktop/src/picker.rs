@@ -88,7 +88,7 @@ pub(crate) fn launch(app: &Rc<RefCell<App>>, picker: &dyn DocumentPicker, kind: 
         let dir = a
             .view
             .as_ref()
-            .and_then(|v| v.page.path.parent())
+            .and_then(|v| v.local_path().and_then(Path::parent))
             .unwrap_or(a.browser.document_root())
             .to_owned();
         a.pending_document = Some(ticket.clone());

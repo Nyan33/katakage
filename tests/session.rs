@@ -25,9 +25,12 @@ fn scoped_views_do_not_share_root_location_or_history() {
     let mut first = View::open_in(&root, Path::new("index.html")).unwrap();
     let mut second = View::open_in(&nested, Path::new("index.html")).unwrap();
     first.follow("workbench/index.html#references").unwrap();
-    assert_eq!(first.location().fragment.as_deref(), Some("references"));
+    assert_eq!(
+        first.local_location().unwrap().fragment.as_deref(),
+        Some("references")
+    );
     assert!(first.layout(420).anchor("references").unwrap() > 0);
-    assert_eq!(second.location().fragment, None);
+    assert_eq!(second.local_location().unwrap().fragment, None);
     assert!(!second.back().unwrap());
     assert!(second.follow("../index.html").is_err());
     assert!(second.follow("%2e%2e/index.html").is_err());
@@ -36,7 +39,13 @@ fn scoped_views_do_not_share_root_location_or_history() {
     assert_eq!(first.page.title, "Lightwell / Field Notes");
     first.forward().unwrap();
     first.follow("#top").unwrap();
-    assert_eq!(first.location().fragment.as_deref(), Some("top"));
+    assert_eq!(
+        first.local_location().unwrap().fragment.as_deref(),
+        Some("top")
+    );
     first.back().unwrap();
-    assert_eq!(first.location().fragment.as_deref(), Some("references"));
+    assert_eq!(
+        first.local_location().unwrap().fragment.as_deref(),
+        Some("references")
+    );
 }

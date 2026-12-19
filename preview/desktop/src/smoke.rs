@@ -9,6 +9,8 @@ use slint::{
     LogicalPosition, LogicalSize, Model, PhysicalSize, SharedString,
 };
 use std::fs;
+#[cfg(feature = "https-lab")]
+pub(crate) mod https_lab;
 pub(crate) mod offline_game_check;
 pub(crate) mod window_chrome;
 struct Offscreen(Rc<MinimalSoftwareWindow>);
@@ -1802,7 +1804,7 @@ pub fn chooser(out: &Path) -> Result<(), String> {
             && u.get_window_title() == "Chosen by native dialog | Katakage"
             && b.view
                 .as_ref()
-                .is_some_and(|v| Some(&v.page.path) == native_leaf.canonicalize().ok().as_ref())
+                .is_some_and(|v| v.local_path() == native_leaf.canonicalize().ok().as_deref())
             && b.scene
                 .as_ref()
                 .is_some_and(|s| !s.find("Native picker receipt", 1).is_empty()),

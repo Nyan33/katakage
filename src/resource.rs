@@ -129,6 +129,15 @@ impl Image {
         };
         decoded.ok_or_else(|| "Unsupported or invalid local PNG/JPEG/P3/SVG image".into())
     }
+    pub(crate) fn from_web(kind: crate::web_document::ImageMedia, bytes: &[u8]) -> Option<Self> {
+        use crate::web_document::ImageMedia::*;
+        match kind {
+            Png if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Self::png(bytes, 2048),
+            Jpeg if bytes.starts_with(&[0xff, 0xd8]) => Self::jpeg(bytes),
+            Svg => Self::svg(bytes, 2048),
+            _ => None,
+        }
+    }
     /// Small static PNG or SVG used by the local shell's tab and shortcut icons.
     pub(crate) fn load_icon(path: &Path) -> Option<Self> {
         let data = bytes(path, 512 * 1024).ok()?;

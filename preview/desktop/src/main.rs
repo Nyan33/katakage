@@ -4,6 +4,10 @@ mod docbadge;
 mod docsem;
 mod findbar;
 mod frame;
+#[cfg(feature = "https-lab")]
+mod lab_session;
+#[cfg(feature = "https-lab")]
+mod lab_transport;
 mod model;
 #[cfg(feature = "qa-local-apps")]
 mod native_apps_probe;
@@ -72,6 +76,8 @@ struct App {
     view: Option<View>,
     standalone_name: Option<String>,
     app_dedicated: bool,
+    #[cfg(feature = "https-lab")]
+    lab: lab_session::Lab,
     games: std::collections::BTreeMap<model::Id, katakage::tictactoe::Game>,
     offline_games: std::collections::BTreeSet<model::Id>,
     opened_apps: Vec<(model::Id, ShellWindow)>,
@@ -141,6 +147,8 @@ impl App {
         let mut me = Self {
             standalone_name: None,
             app_dedicated: true,
+            #[cfg(feature = "https-lab")]
+            lab: Default::default(),
             games: Default::default(),
             offline_games: Default::default(),
             opened_apps: vec![],
@@ -374,16 +382,17 @@ impl App {
         self.document_states
             .retain(|(id, _, _)| self.browser.tabs.iter().any(|t| t.id == *id));
         let Some(v) = self.view.as_ref() else { return };
+        let Some(path) = v.local_path() else { return };
         let owner = self.view_owner;
         if !self.browser.tabs.iter().any(|t| t.id == owner) {
             return;
         }
         self.document_states
-            .retain(|(id, p, _)| *id != owner || p != &v.page.path);
+            .retain(|(id, p, _)| *id != owner || p.as_path() != path);
         let state = (v.snapshot_disclosures(), v.snapshot_choices());
         if state.0.is_some() || state.1.is_some() {
             self.document_states
-                .push_front((owner, v.page.path.clone(), state));
+                .push_front((owner, path.to_owned(), state));
             self.document_states.truncate(64);
         }
     }
@@ -399,17 +408,17 @@ impl App {
         self.mount_selected(None);
     }
     fn reset_view(&mut self, mut v: Option<View>) {
+        #[cfg(feature = "https-lab")]
+        self.cancel_https();
         self.reset_completions();
         self.wheel_fraction = 0.;
         self.remember_disclosures();
         self.auxiliary = None;
         self.view_owner = self.browser.active().id;
         if let Some(next) = &mut v {
-            if let Some(i) = self
-                .document_states
-                .iter()
-                .position(|(id, p, _)| *id == self.view_owner && p == &next.page.path)
-            {
+            if let Some(i) = self.document_states.iter().position(|(id, p, _)| {
+                *id == self.view_owner && next.local_path() == Some(p.as_path())
+            }) {
                 if let Some((_, _, snapshot)) = self.document_states.remove(i) {
                     // A changed file remains a fresh document even at the same path.
                     if let Some(d) = snapshot.0.as_ref() {
@@ -439,8 +448,12 @@ impl App {
             Ok(v) => self.reset_view(v),
             Err(_) => {
                 self.reset_view(None);
-                self.notice =
-                    "Restore the file in its original fixture folder, then choose Reload.".into();
+                self.notice = if self.browser.active().place().web_address().is_some() {
+                    "This lab page is no longer in memory. Choose Reload to request it again."
+                } else {
+                    "Restore the file in its original fixture folder, then choose Reload."
+                }
+                .into();
             }
         }
     }
@@ -481,6 +494,9 @@ impl App {
         );
         self.sync_find();
         u.set_is_new(t.place() == &Place::New);
+        #[cfg(feature = "https-lab")]
+        u.set_https_lab_enabled(self.https_enabled());
+        u.set_web_preview(t.place().web_address().is_some());
         u.set_missing_file(t.place().path().is_some() && self.view.is_none());
         u.set_collapsed(self.compact);
         u.set_classic(self.classic);
@@ -578,7 +594,7 @@ impl App {
  "zoom-menu"=>("Page zoom","",vec![menu("zoom-out","Smaller",false),menu("zoom-reset","Actual size · 100%",self.zoom.percent(self.browser.active().id)==100),menu("zoom-in","Larger",false)]),
  "apps"=>("Local apps",if self.browser.apps.is_empty(){"Open a local page to save it here."}else{""},{
     let mut list=Vec::new();
-    if self.view.is_some(){list.push(menu("install-app","Save as local app…",false));}
+    if self.view.as_ref().is_some_and(|v| v.local_path().is_some()){list.push(menu("install-app","Save as local app…",false));}
     list.extend(self.browser.apps.iter().map(|a|menu(&format!("app-info:{}",a.id),&a.name,false)));list}),
  "install-app"=>("Save local app","Local files only. No system shortcut is created.",vec![
     menu("app-identity:isolated","Separate app space",self.app_dedicated),menu("app-identity:shared","Current container",!self.app_dedicated),
@@ -895,6 +911,13 @@ impl App {
         }
     }
     fn nav(&mut self, raw: &str, link: bool) {
+        #[cfg(feature = "https-lab")]
+        {
+            self.cancel_https();
+            if link && self.follow_https(raw) {
+                return;
+            }
+        }
         if raw.trim() == model::TIC_TAC_TOE && self.standalone_name.is_some() {
             return;
         }
@@ -908,7 +931,7 @@ impl App {
             }
             Err(e) => {
                 self.notice = e;
-                self.sync_views(false)
+                self.sync_views(self.browser.active().place().web_address().is_some())
             }
         }
     }
@@ -1069,10 +1092,16 @@ impl App {
                 return Ok(());
             }
             "reload" => {
+                #[cfg(feature = "https-lab")]
+                if self.reload_https() {
+                    return Ok(());
+                }
                 self.reload_clean();
                 sync_addr = true;
             }
             "back" | "forward" => {
+                #[cfg(feature = "https-lab")]
+                self.cancel_https();
                 let v = self.browser.travel(if act == "back" { -1 } else { 1 })?;
                 self.reset_view(v);
                 sync_addr = true;
@@ -1628,6 +1657,40 @@ fn run() -> Result<(), String> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
         return smoke::run(&seed, &dir);
+    }
+    #[cfg(feature = "https-lab")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-lab")) {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("--https-lab PORT ABSOLUTE_CA_PEM")?;
+        let ca = PathBuf::from(args.next().ok_or("--https-lab PORT ABSOLUTE_CA_PEM")?);
+        if args.next().is_some() {
+            return Err("--https-lab PORT ABSOLUTE_CA_PEM".into());
+        }
+        return lab_session::manual(port, &ca);
+    }
+    #[cfg(feature = "https-lab")]
+    if let Some(
+        mode @ ("--https-lab-smoke" | "--https-lab-native-smoke" | "--https-lab-certificate-smoke"),
+    ) = first.as_deref().and_then(|s| s.to_str())
+    {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("HTTPS lab verification needs PORT ABSOLUTE_CA_PEM OUT")?;
+        let ca = PathBuf::from(args.next().ok_or("Missing test CA.")?);
+        let out = PathBuf::from(args.next().ok_or("Missing test output folder.")?);
+        if args.next().is_some() {
+            return Err("HTTPS lab verification needs PORT ABSOLUTE_CA_PEM OUT".into());
+        }
+        return smoke::https_lab::run(
+            port,
+            &ca,
+            &out,
+            mode == "--https-lab-native-smoke",
+            mode == "--https-lab-certificate-smoke",
+        );
     }
     let mut path = None;
     let mut profile = Profile::default_location();

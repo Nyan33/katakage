@@ -1,0 +1,59 @@
+name: Katakage controlled HTTPS fixture
+on:
+  push:
+    branches: [develop]
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  article:
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt
+      - run: cargo fmt --manifest-path preview/desktop/Cargo.toml --all -- --check
+      - run: cargo fetch --manifest-path preview/desktop/Cargo.toml --locked
+      - run: cargo test --manifest-path preview/desktop/Cargo.toml --locked --offline --features https-lab
+      - run: cargo build --manifest-path preview/desktop/Cargo.toml --locked --offline --features https-lab
+      - if: runner.os == 'Linux'
+        name: Prepare disposable X display for the fixture
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends xvfb xauth libxkbcommon-x11-0 fonts-dejavu-core
+      - if: runner.os == 'Linux'
+        name: Verify the actual address field on the private X11 window
+        run: |
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/https-native --native
+      - if: runner.os == 'macOS'
+        name: Verify the actual address field on the hosted macOS window
+        run: |
+          python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/https-native --native
+      - if: runner.os == 'Windows'
+        name: Verify the actual address field on the hosted Windows window
+        shell: powershell
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) {
+            $openssl = @("$env:ProgramFiles\Git\usr\bin\openssl.exe", "$env:ProgramFiles\Git\mingw64\bin\openssl.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $openssl) { throw 'Installed OpenSSL was not found' }
+          python preview/desktop/tests/https_fixture.py $bin out/https-native --openssl $openssl --native
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain only the owned browser frames and sanitized receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: https-lab-${{ matrix.os }}
+          path: |
+            out/https-native/**/*.png
+            out/https-native/**/*.json
+          if-no-files-found: error
+          retention-days: 7

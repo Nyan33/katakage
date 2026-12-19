@@ -1,4 +1,4 @@
-//! A local fixture engine, not a standards-complete browser.
+//! A static document engine, not a standards-complete browser.
 pub mod css;
 pub mod dom;
 pub mod font;
@@ -48,3 +48,5 @@ mod text_word;
 mod responsive_image;
 
 pub mod tictactoe;
+
+pub mod web_document;

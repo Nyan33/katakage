@@ -13,8 +13,15 @@ pub type Id = u64;
 pub enum Place {
     New,
     TicTacToe,
+    #[cfg(feature = "https-lab")]
+    #[serde(skip)]
+    Web(String),
     Document(PathBuf),
     Fragment(PathBuf, String),
+}
+#[cfg(feature = "https-lab")]
+pub(super) fn web_document_key(s: &str) -> &str {
+    s.split_once('#').map_or(s, |(url, _)| url)
 }
 fn encode_component(s: &str) -> String {
     use std::fmt::Write;
@@ -35,16 +42,29 @@ impl Place {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Document(p) | Self::Fragment(p, _) => Some(p.as_path()),
-            Self::New | Self::TicTacToe => None,
+            _ => None,
         }
     }
     pub fn fragment(&self) -> Option<&str> {
+        if let Some(address) = self.web_address() {
+            return address.split_once('#').map(|(_, f)| f);
+        }
         match self {
             Self::Fragment(_, f) => Some(f.as_str()),
             _ => None,
         }
     }
+    pub fn web_address(&self) -> Option<&str> {
+        #[cfg(feature = "https-lab")]
+        if let Self::Web(url) = self {
+            return Some(url);
+        }
+        None
+    }
     pub fn address(&self) -> String {
+        if let Some(web) = self.web_address() {
+            return web.to_owned();
+        }
         if self == &Self::TicTacToe {
             return TIC_TAC_TOE.into();
         }
@@ -81,6 +101,32 @@ pub struct Tab {
     cursor: usize,
 }
 impl Tab {
+    fn without_web_history(&self) -> Self {
+        let mut tab = self.clone();
+        if self.trail.iter().all(|p| p.web_address().is_none()) {
+            return tab;
+        }
+        tab.trail.clear();
+        tab.offsets.clear();
+        for (i, place) in self.trail.iter().enumerate() {
+            if place.web_address().is_some() {
+                if i == self.cursor {
+                    tab.title = "New tab".into();
+                    tab.scroll = 0;
+                    tab.cursor = tab.trail.len();
+                    tab.trail.push(Place::New);
+                    tab.offsets.push(None);
+                }
+            } else {
+                if i == self.cursor {
+                    tab.cursor = tab.trail.len();
+                }
+                tab.trail.push(place.clone());
+                tab.offsets.push(self.offsets.get(i).copied().flatten());
+            }
+        }
+        tab
+    }
     pub fn place(&self) -> &Place {
         &self.trail[self.cursor]
     }
@@ -149,6 +195,9 @@ struct Closed {
 #[derive(Debug)]
 pub struct Browser {
     closed: std::collections::VecDeque<Closed>,
+    #[cfg(feature = "https-lab")]
+    web_documents:
+        std::collections::VecDeque<(Id, String, std::sync::Arc<super::lab_transport::Article>)>,
     pub workspaces: Vec<Workspace>,
     pub containers: Vec<Container>,
     pub tabs: Vec<Tab>,
@@ -163,8 +212,13 @@ pub struct Browser {
 impl Browser {
     pub fn new(entry: &Path) -> Result<Self, String> {
         let view = View::open(entry)?;
-        let spellings = trusted_chooser_spellings(entry, &view.root);
-        Self::blank(view.root, view.page.path, spellings)
+        let root = view.local_root().ok_or("No fixture root.")?;
+        let spellings = trusted_chooser_spellings(entry, root);
+        Self::blank(
+            root.to_owned(),
+            view.local_path().ok_or("No fixture path.")?.to_owned(),
+            spellings,
+        )
     }
     /// Only the explicit, parented system folder chooser calls this constructor.
     /// No scan, index lookup or document load happens when selecting a folder.
@@ -204,6 +258,8 @@ impl Browser {
     ) -> Result<Self, String> {
         let mut b = Self {
             chooser_spellings,
+            #[cfg(feature = "https-lab")]
+            web_documents: Default::default(),
             root,
             entry,
             workspaces: vec![Workspace {
@@ -510,7 +566,41 @@ impl Browser {
             None => Place::Document(rel),
         })
     }
+    #[cfg(feature = "https-lab")]
+    pub(crate) fn has_web_document(&self, address: &str) -> bool {
+        let key = web_document_key(address);
+        self.web_documents
+            .iter()
+            .any(|(identity, saved, _)| *identity == self.active().container && saved == key)
+    }
+    #[cfg(feature = "https-lab")]
+    pub(crate) fn open_web(
+        &mut self,
+        article: super::lab_transport::Article,
+    ) -> Result<Option<View>, String> {
+        use std::sync::Arc;
+        let container = self.active().container;
+        let address = article.url.as_str().to_owned();
+        let key = web_document_key(&address).to_owned();
+        self.web_documents
+            .retain(|(id, saved, _)| *id != container || *saved != key);
+        self.web_documents
+            .push_front((container, key, Arc::new(article)));
+        self.web_documents.truncate(8);
+        self.open_place(Place::Web(address))
+    }
     pub fn load(&self, p: &Place) -> Result<Option<View>, String> {
+        #[cfg(feature = "https-lab")]
+        if let Place::Web(address) = p {
+            let key = web_document_key(address);
+            let owner = self.active().container;
+            let (_, _, a) = self
+                .web_documents
+                .iter()
+                .find(|(container, saved, _)| *container == owner && saved == key)
+                .ok_or("This lab page is no longer in memory. Enter its HTTPS address again.")?;
+            return View::web(&a.source, a.url.as_str(), a.resources.clone()).map(Some);
+        }
         let Some(path) = p.path() else {
             return Ok(None);
         };
@@ -521,6 +611,9 @@ impl Browser {
         Ok(Some(v))
     }
     pub fn go(&mut self, input: &str, link: bool) -> Result<Option<View>, String> {
+        if link && self.active().place().web_address().is_some() {
+            return Err("Web links require an approved HTTPS origin, never a local file.".into());
+        }
         let p = self.resolve(input, link)?;
         self.open_place(p)
     }
@@ -581,7 +674,12 @@ impl Browser {
         }
     }
     pub fn other_container(&mut self, id: Id) -> Result<Option<View>, String> {
-        let p = self.active().place().clone();
+        let active = self.active().place();
+        let p = if active.web_address().is_some() {
+            Place::New
+        } else {
+            active.clone()
+        };
         let v = self.load(&p)?;
         self.new_tab(id)?;
         let t = self.active_mut();
@@ -613,6 +711,9 @@ impl SavedSession {
     }
 }
 fn valid_place(p: &Place) -> bool {
+    if p.web_address().is_some() {
+        return false;
+    }
     if let Some(fragment) = p.fragment() {
         if fragment.len() > 2048 || fragment.chars().any(|c| c.is_control()) {
             return false;
@@ -711,7 +812,7 @@ impl Browser {
             root: self.root.clone(),
             containers: self.containers.clone(),
             workspaces: self.workspaces.clone(),
-            tabs: self.tabs.clone(),
+            tabs: self.tabs.iter().map(Tab::without_web_history).collect(),
             active_workspace: self.workspace,
             bookmarks: self.bookmarks.clone(),
             apps: self.apps.clone(),
@@ -970,7 +1071,10 @@ mod tests {
         .unwrap();
         let mut b = Browser::new(&seed).unwrap();
         let view = b.go("notes%20%231.HTML#%E7%AB%A0", false).unwrap().unwrap();
-        assert_eq!(view.location().fragment.as_deref(), Some("章"));
+        assert_eq!(
+            view.local_location().unwrap().fragment.as_deref(),
+            Some("章")
+        );
         assert!(view.layout(400).anchor("章").is_some());
         assert_eq!(
             b.active().address(),

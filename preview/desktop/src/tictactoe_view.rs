@@ -20,6 +20,13 @@ impl App {
     /// Only actual address-bar submissions call this method. Local search,
     /// document links and standalone windows retain the ordinary route rules.
     pub(super) fn submit_address_bar(&mut self, raw: &str) {
+        #[cfg(feature = "https-lab")]
+        {
+            self.cancel_https();
+            if self.try_https_address(raw) {
+                return;
+            }
+        }
         self.apply_typed_address(raw, offline_game::observed);
     }
 

@@ -1,0 +1,404 @@
+//! Opt-in controlled HTTPS transport. Not enabled in the ordinary browser.
+//! Origin validation precedes every request; network-controlled data stays in memory.
+use katakage::web_document::{asset_references, ImageMedia, Kind, StaticResources};
+use reqwest::{
+    blocking::{Client, Response},
+    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION},
+    Certificate,
+};
+use std::{
+    collections::HashMap,
+    fmt,
+    io::Read,
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use url::{Host, Url};
+
+const HOST: &str = "localhost";
+const MAX_URL: usize = 2048;
+const HTML_LIMIT: usize = 2_000_000;
+const STYLE_LIMIT: usize = 262_144;
+const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+const TOTAL_LIMIT: usize = 6 * 1024 * 1024;
+const REQUEST_LIMIT: usize = 48;
+const DEADLINE: Duration = Duration::from_secs(12);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Error {
+    InvalidUrl,
+    DeniedOrigin,
+    InvalidTrust,
+    Transport,
+    Http(u16),
+    Redirect,
+    Format,
+    TooLarge,
+    Limit,
+    Superseded,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUrl => f.write_str("Enter an explicit HTTPS address for the local test server."),
+            Self::DeniedOrigin => f.write_str("Only this session's approved HTTPS test origin is allowed. Local files and other origins are blocked."),
+            Self::InvalidTrust => f.write_str("The test CA could not be loaded."),
+            Self::Transport => f.write_str("Secure connection to the test server failed. Check the server and its certificate."),
+            Self::Http(code) => write!(f, "The test server returned HTTP {code}."),
+            Self::Redirect => f.write_str("The test server sent an invalid or repeated redirect."),
+            Self::Format => f.write_str("This test response is not a supported UTF-8 HTML document."),
+            Self::TooLarge => f.write_str("The test response exceeds the page size limit."),
+            Self::Limit => f.write_str("The test page exceeded the request or time limit."),
+            Self::Superseded => f.write_str("Navigation was canceled."),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    port: u16,
+}
+impl Origin {
+    pub(super) fn new(port: u16) -> Result<Self, Error> {
+        (port >= 1024)
+            .then_some(Self { port })
+            .ok_or(Error::DeniedOrigin)
+    }
+    fn socket(self) -> SocketAddr {
+        (Ipv4Addr::LOCALHOST, self.port).into()
+    }
+    fn approve(self, url: Url) -> Result<Url, Error> {
+        if url.scheme() != "https"
+            || url.host() != Some(Host::Domain(HOST))
+            || url.port_or_known_default() != Some(self.port)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.cannot_be_a_base()
+        {
+            return Err(Error::DeniedOrigin);
+        }
+        if url.as_str().len() > MAX_URL {
+            return Err(Error::InvalidUrl);
+        }
+        Ok(url)
+    }
+    pub(super) fn typed(self, raw: &str) -> Result<Url, Error> {
+        let raw = raw.trim();
+        strict_reference(raw)?;
+        if !raw
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
+            return Err(Error::InvalidUrl);
+        }
+        self.approve(Url::parse(raw).map_err(|_| Error::InvalidUrl)?)
+    }
+    pub(super) fn follow(self, base: &Url, reference: &str) -> Result<Url, Error> {
+        self.approve(base.clone())?;
+        let reference = reference.trim_matches(' ');
+        strict_reference(reference)?;
+        self.approve(base.join(reference).map_err(|_| Error::InvalidUrl)?)
+    }
+}
+fn strict_reference(s: &str) -> Result<(), Error> {
+    if s.is_empty() || s.len() > MAX_URL || s.contains('\\') || s.chars().any(|c| c.is_control()) {
+        return Err(Error::InvalidUrl);
+    }
+    // Require no userinfo, including the empty '@' form discarded by URL normalization.
+    if s.strip_prefix("//")
+        .or_else(|| s.split_once("://").map(|(_, r)| r))
+        .and_then(|authority| authority.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'))
+    {
+        return Err(Error::DeniedOrigin);
+    }
+    Ok(())
+}
+
+pub(super) struct Transport {
+    origin: Origin,
+    client: Client,
+}
+pub(super) struct Article {
+    pub(super) url: Url,
+    pub(super) source: Arc<str>,
+    pub(super) resources: Arc<StaticResources>,
+    pub(super) missing_assets: usize,
+}
+
+impl fmt::Debug for Article {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LabArticle")
+            .field("size", &self.source.len())
+            .finish_non_exhaustive()
+    }
+}
+
+struct Budget<'a> {
+    count: usize,
+    bytes: usize,
+    until: Instant,
+    canceled: &'a AtomicBool,
+}
+impl<'a> Budget<'a> {
+    fn new(canceled: &'a AtomicBool) -> Self {
+        Self {
+            count: 0,
+            bytes: 0,
+            until: Instant::now() + DEADLINE,
+            canceled,
+        }
+    }
+    fn check(&self) -> Result<(), Error> {
+        if self.canceled.load(Ordering::Acquire) {
+            return Err(Error::Superseded);
+        }
+        if Instant::now() >= self.until {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+    fn request(&mut self) -> Result<Duration, Error> {
+        self.check()?;
+        if self.count >= REQUEST_LIMIT {
+            return Err(Error::Limit);
+        }
+        self.count += 1;
+        Ok(self
+            .until
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(4)))
+    }
+}
+enum Payload {
+    Css(Arc<str>),
+    Picture(ImageMedia, Arc<[u8]>),
+}
+impl Transport {
+    pub(super) fn new(origin: Origin, pem: &[u8]) -> Result<Self, Error> {
+        if pem.is_empty() || pem.len() > 64 * 1024 {
+            return Err(Error::InvalidTrust);
+        }
+        let ca = Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?;
+        let client = Client::builder()
+            .use_rustls_tls()
+            .https_only(true)
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(ca)
+            .no_proxy()
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .connect_timeout(Duration::from_secs(2))
+            .resolve(HOST, origin.socket())
+            .pool_max_idle_per_host(1)
+            .build()
+            .map_err(|_| Error::InvalidTrust)?;
+        Ok(Self { origin, client })
+    }
+    pub(super) fn origin(&self) -> Origin {
+        self.origin
+    }
+    fn get(
+        &self,
+        start: Url,
+        accept: &'static str,
+        budget: &mut Budget<'_>,
+    ) -> Result<(Url, Response), Error> {
+        let mut current = self.origin.approve(start)?;
+        for hop in 0..=3 {
+            let mut network = current.clone();
+            network.set_fragment(None);
+            let timeout = budget.request()?;
+            if timeout.is_zero() {
+                return Err(Error::Limit);
+            }
+            let response = self
+                .client
+                .get(network)
+                .header(ACCEPT, accept)
+                .header(ACCEPT_ENCODING, "identity")
+                .timeout(timeout)
+                .send()
+                .map_err(|_| Error::Transport)?;
+            budget.check()?;
+            if response.remote_addr() != Some(self.origin.socket()) {
+                return Err(Error::DeniedOrigin);
+            }
+            match response.status().as_u16() {
+                301 | 302 | 303 | 307 | 308 => {
+                    let mut locations = response.headers().get_all(LOCATION).iter();
+                    let reference = locations
+                        .next()
+                        .ok_or(Error::Redirect)?
+                        .to_str()
+                        .map_err(|_| Error::Redirect)?;
+                    if hop == 3 || locations.next().is_some() {
+                        return Err(Error::Redirect);
+                    }
+                    // Only the validated next URL can result in a new request.
+                    let mut next = self.origin.follow(&current, reference)?;
+                    if next.fragment().is_none() {
+                        next.set_fragment(current.fragment());
+                    }
+                    if next == current {
+                        return Err(Error::Redirect);
+                    }
+                    current = next;
+                }
+                200 => return Ok((current, response)),
+                code => return Err(Error::Http(code)),
+            }
+        }
+        Err(Error::Redirect)
+    }
+    pub(super) fn load(&self, start: Url, canceled: &AtomicBool) -> Result<Article, Error> {
+        let mut budget = Budget::new(canceled);
+        let (url, html) = self.get(start, "text/html", &mut budget)?;
+        if media(&html).as_deref() != Some("text/html") {
+            return Err(Error::Format);
+        }
+        let source =
+            String::from_utf8(body(html, HTML_LIMIT, &mut budget)?).map_err(|_| Error::Format)?;
+        let list = asset_references(&source).map_err(|_| Error::Format)?;
+        let mut assets = StaticResources::default();
+        let mut missing = 0;
+        let mut fetched: HashMap<(Kind, String), Option<Payload>> = HashMap::new();
+        for (kind, raw) in list {
+            match budget.check() {
+                Ok(()) => {}
+                Err(Error::Superseded) => return Err(Error::Superseded),
+                _ => {
+                    missing += 1;
+                    continue;
+                }
+            }
+            let Ok(mut target) = self.origin.follow(&url, &raw) else {
+                missing += 1;
+                continue;
+            };
+            target.set_fragment(None);
+            let key = (kind, target.as_str().to_owned());
+            let payload = fetched
+                .entry(key)
+                .or_insert_with(|| self.asset(kind, target, &mut budget).ok());
+            match payload {
+                Some(Payload::Css(data)) => assets.add_style(raw, data.clone()),
+                Some(Payload::Picture(kind, data)) => assets.add_image(raw, *kind, data.clone()),
+                None => missing += 1,
+            }
+        }
+        if canceled.load(Ordering::Acquire) {
+            return Err(Error::Superseded);
+        }
+        Ok(Article {
+            url,
+            source: source.into(),
+            resources: Arc::new(assets),
+            missing_assets: missing,
+        })
+    }
+    fn asset(&self, kind: Kind, target: Url, budget: &mut Budget<'_>) -> Result<Payload, Error> {
+        match kind {
+            Kind::Stylesheet => {
+                let (_, response) = self.get(target, "text/css", budget)?;
+                if media(&response).as_deref() != Some("text/css") {
+                    return Err(Error::Format);
+                }
+                let s = String::from_utf8(body(response, STYLE_LIMIT, budget)?)
+                    .map_err(|_| Error::Format)?;
+                Ok(Payload::Css(s.into()))
+            }
+            Kind::Image => {
+                let (_, response) =
+                    self.get(target, "image/png, image/jpeg, image/svg+xml", budget)?;
+                let kind = match media(&response).as_deref() {
+                    Some("image/png") => ImageMedia::Png,
+                    Some("image/jpeg") => ImageMedia::Jpeg,
+                    Some("image/svg+xml") => ImageMedia::Svg,
+                    _ => return Err(Error::Format),
+                };
+                Ok(Payload::Picture(
+                    kind,
+                    body(response, IMAGE_LIMIT, budget)?.into(),
+                ))
+            }
+        }
+    }
+}
+fn media(res: &Response) -> Option<String> {
+    let mut heads = res.headers().get_all(CONTENT_TYPE).iter();
+    let mime = heads.next()?.to_str().ok()?.split(';').next()?.trim();
+    heads.next().is_none().then(|| mime.to_ascii_lowercase())
+}
+fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Error> {
+    let limit = limit.min(TOTAL_LIMIT.saturating_sub(budget.bytes));
+    if resp.headers().get_all(CONTENT_ENCODING).iter().any(|h| {
+        !h.to_str()
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("identity"))
+    }) {
+        return Err(Error::Format);
+    }
+    if resp.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(Error::TooLarge);
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        budget.check()?;
+        let amount = (limit.saturating_sub(buf.len()) + 1).min(chunk.len());
+        let n = resp
+            .read(&mut chunk[..amount])
+            .map_err(|_| Error::Transport)?;
+        budget.check()?;
+        if n == 0 {
+            return Ok(buf);
+        }
+        budget.bytes += n;
+        if buf.len() + n > limit {
+            return Err(Error::TooLarge);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_approved_https_origin_has_resource_authority() {
+        let a = Origin::new(8449).unwrap();
+        let b = a.typed("https://localhost:8449/learn/a").unwrap();
+        assert_eq!(
+            a.follow(&b, "../style/site.css").unwrap().as_str(),
+            "https://localhost:8449/style/site.css"
+        );
+        assert_eq!(
+            a.follow(&b, "#section").unwrap().as_str(),
+            "https://localhost:8449/learn/a#section"
+        );
+        for denied in [
+            "http://localhost:8449/",
+            "//localhost:8450/denied",
+            "https://other.invalid/",
+            "https://127.0.0.1:8449/",
+            "https://localhost./",
+            "file:///test.txt",
+            "katakage://local/index.html",
+            "data:text/html,test",
+            "https://reader@localhost:8449/",
+            "https://@localhost:8449/",
+        ] {
+            assert!(a.follow(&b, denied).is_err(), "{denied}");
+        }
+        assert!(a.typed("localhost:8449/").is_err());
+        assert!(a.typed("/learn/a").is_err());
+        assert!(Origin::new(443).is_err());
+    }
+}

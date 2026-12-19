@@ -81,6 +81,8 @@ export component ShellWindow inherits Window {
     title: root.window-title; preferred-width: 1080px; preferred-height: 720px; min-width: 350px; min-height: 320px;
     background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
     in property <bool> standalone;
+    in property <bool> https-lab-enabled;
+    in property <bool> web-preview;
     in property <bool> custom-window-chrome: false;
     in property <bool> window-is-maximized: false;
     callback window-command(string);
@@ -236,7 +238,7 @@ export component ShellWindow inherits Window {
         IconButton { x: root.rail+10px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/back.svg"); label: "Back"; available: root.back-enabled; activated => {root.action("back");} }
         if root.width >= 535px : IconButton { x: root.rail+44px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/next.svg"); label: "Forward"; available: root.forward-enabled; activated => {root.action("forward");} }
         IconButton { x: root.nav-end - 40px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/reload.svg"); label: "Reload"; available: !root.is-new; activated => {root.action("reload");} }
-        address-box := Field { x: root.nav-end; y: 9px + root.toolbar-shift; width: root.width - self.x - 55px; height: root.window-controls-visible ? 36px : 38px; hint: "Open a local page"; right-gap: root.width>=730px ? 56px : 4px;
+        address-box := Field { x: root.nav-end; y: 9px + root.toolbar-shift; width: root.width - self.x - 55px; height: root.window-controls-visible ? 36px : 38px; hint: root.https-lab-enabled ? "Open a local page or test HTTPS address" : "Open a local page"; right-gap: root.width>=730px ? 56px : 4px;
             shortcuts(ev) => {root.location-keys(ev,1)} modified(q)=>{root.edit-location(q,1);} submitted(s) => {root.submit-location(s,1);}
         }
         if root.width >= 730px : Rectangle { x: address-box.x+address-box.width - 55px; y: 16px + root.toolbar-shift; width: 1px; height: 24px; background: #494548; }
@@ -244,7 +246,7 @@ export component ShellWindow inherits Window {
             IconButton{x:0px;y:0px;width:48px;height:32px;glyph:@image-url("icons/case.svg");icon-offset:-7px;label:"Open in a container: "+root.container-title;activated=>{root.action("containers");}}
             Image{x:31px;y:12px;width:9px;height:9px;source:@image-url("icons/down.svg");colorize:#c4bdc2;}
         }
-        IconButton { x: address-box.x+address-box.width+8px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/bookmark.svg"); icon-offset: -2px; label: "Bookmark this page"; selected: root.bookmarked; available: !root.is-new && !root.game-visible; activated => {root.action("bookmark");} }
+        IconButton { x: address-box.x+address-box.width+8px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/bookmark.svg"); icon-offset: -2px; label: "Bookmark this page"; selected: root.bookmarked; available: !root.is-new && !root.game-visible && !root.web-preview; activated => {root.action("bookmark");} }
         tab-scroll := Flickable { x: 0px; y: 62px; width: root.rail; height: max(1px,root.height - self.y - 162px); viewport-width: self.width; viewport-height: max(self.height,root.tabs.length*40px + (root.tab-group-gap ? 8px : 0px) + 47px);
             for item[i] in root.tabs : Rectangle { x: root.compact ? 10px : 8px; y: i*40px+(item.below-divider ? 8px : 0px); width: root.compact ? 36px : root.rail - 16px; height:36px; border-radius:6px; background: item.active ? #342b30 : (tab-hit.has-hover ? #302f30 : transparent);
                 accessible-role: button; accessible-label: item.title; accessible-action-default => {root.select-tab(item.id);}

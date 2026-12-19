@@ -43,7 +43,11 @@ impl App {
                 self.panel = "apps".into();
             }
             "install-app" => {
-                let view = self.view.as_ref().ok_or("Open a local document first.")?;
+                let view = self
+                    .view
+                    .as_ref()
+                    .filter(|v| v.local_path().is_some())
+                    .ok_or("Open a local document first.")?;
                 let name: String = view
                     .page
                     .application_name()
@@ -123,7 +127,10 @@ impl App {
         }
         let ui = ShellWindow::new().map_err(|e| e.to_string())?;
         ui.set_standalone(true);
-        let seed = view.page.path.clone();
+        let seed = view
+            .local_path()
+            .ok_or("The app has no local source.")?
+            .to_owned();
         let mut child = App::from_browser(&ui, seed, b, Some(view))?;
         let icon = child.image_for(&reg.launch);
         ui.set_app_icon(if icon.size().width > 0 {

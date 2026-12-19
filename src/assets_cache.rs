@@ -1,4 +1,4 @@
-//! Local static asset cache scoped to one parsed document, reset on reload.
+//! Static asset cache scoped to one parsed document, reset on reload.
 //! There is no global CSS/image cache or web storage.
 use crate::{
     css::Program,
@@ -10,16 +10,20 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 const MAX_VALUES: usize = 256;
 const MAX_CSS_BYTES: usize = 1_048_576;
 const MAX_IMAGES_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) struct Assets {
-    root: PathBuf,
-    page: PathBuf,
+    source: Source,
     styles: RefCell<Memo<Program>>,
     inline: RefCell<(usize, HashMap<Id, Rc<Program>>)>,
     images: RefCell<Memo<Image>>,
+}
+enum Source {
+    Local { root: PathBuf, page: PathBuf },
+    Web(Arc<crate::web_document::StaticResources>),
 }
 struct Memo<T: ?Sized> {
     written: usize,
@@ -36,8 +40,18 @@ impl<T: ?Sized> Default for Memo<T> {
 impl Assets {
     pub(crate) fn new(root: &Path, page: &Path) -> Self {
         Self {
-            root: root.to_owned(),
-            page: page.to_owned(),
+            source: Source::Local {
+                root: root.to_owned(),
+                page: page.to_owned(),
+            },
+            styles: RefCell::default(),
+            inline: RefCell::default(),
+            images: RefCell::default(),
+        }
+    }
+    pub(crate) fn web(source: Arc<crate::web_document::StaticResources>) -> Self {
+        Self {
+            source: Source::Web(source),
             styles: RefCell::default(),
             inline: RefCell::default(),
             images: RefCell::default(),
@@ -51,21 +65,23 @@ impl Assets {
         if m.map.len() >= MAX_VALUES {
             return None;
         }
-        let source = resource::local(&self.root, &self.page, href)
-            .ok()
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("css"))
-            })
-            .and_then(|p| {
-                resource::text(
-                    &p,
-                    (MAX_CSS_BYTES.saturating_sub(m.written)).min(262144) as u64,
-                )
+        let limit = MAX_CSS_BYTES.saturating_sub(m.written).min(262144);
+        let source = match &self.source {
+            Source::Local { root, page } => resource::local(root, page, href)
                 .ok()
-            })
-            .map(|src| Rc::new(Program::compile(&src)));
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+                })
+                .and_then(|p| resource::text(&p, limit as u64).ok())
+                .map(|s| Program::compile(&s)),
+            Source::Web(resources) => resources
+                .style(href)
+                .filter(|s| s.len() <= limit)
+                .map(Program::compile),
+        }
+        .map(Rc::new);
         if let Some(src) = &source {
             m.written += src.bytes();
         }
@@ -101,14 +117,19 @@ impl Assets {
         if m.map.len() >= MAX_VALUES || m.written >= MAX_IMAGES_BYTES {
             return None;
         }
-        let image = resource::local(&self.root, &self.page, src)
-            .ok()
-            .and_then(|p| Image::load(&p).ok())
-            .filter(|p| {
-                p.rgb.len() + p.alpha.as_ref().map_or(0, Vec::len)
-                    <= MAX_IMAGES_BYTES.saturating_sub(m.written)
-            })
-            .map(Rc::new);
+        let image = match &self.source {
+            Source::Local { root, page } => resource::local(root, page, src)
+                .ok()
+                .and_then(|p| Image::load(&p).ok()),
+            Source::Web(resources) => resources
+                .image(src)
+                .and_then(|(media, bytes)| Image::from_web(media, bytes)),
+        }
+        .filter(|p| {
+            p.rgb.len() + p.alpha.as_ref().map_or(0, Vec::len)
+                <= MAX_IMAGES_BYTES.saturating_sub(m.written)
+        })
+        .map(Rc::new);
         if let Some(img) = &image {
             m.written += img.rgb.len() + img.alpha.as_ref().map_or(0, Vec::len);
         }
