@@ -10,6 +10,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
+        Arc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -222,6 +223,93 @@ impl TransportProcess {
 impl Drop for TransportProcess {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// A normal browser action may replace a lost test service, but a failed
+/// request is never replayed automatically. Trust bytes and allowed address
+/// remain immutable for this entire browser session.
+pub(super) struct TransportLifecycle {
+    origin: Origin,
+    ca: Arc<[u8]>,
+    current: Option<TransportProcess>,
+    restarts_left: u8,
+    generation: u32,
+    all_reaped: bool,
+}
+impl TransportLifecycle {
+    pub(super) fn new(process: TransportProcess, ca: Arc<[u8]>) -> Self {
+        Self {
+            origin: process.origin(),
+            ca,
+            current: Some(process),
+            restarts_left: 2,
+            generation: 1,
+            all_reaped: true,
+        }
+    }
+    pub(super) fn load(
+        &mut self,
+        target: Url,
+        partition: Partition,
+        canceled: &AtomicBool,
+    ) -> Result<Article, Failure> {
+        let failure = |reason| Failure {
+            reason,
+            at: target.clone(),
+        };
+        if canceled.load(Ordering::Acquire) {
+            return Err(failure(Error::Superseded));
+        }
+        if self.current.is_none() {
+            if self.restarts_left == 0 {
+                return Err(failure(Error::WorkerStopped));
+            }
+            self.restarts_left -= 1;
+            let made = TransportProcess::spawn(self.origin, &self.ca).map_err(|_| {
+                failure(if self.restarts_left == 0 {
+                    Error::WorkerStopped
+                } else {
+                    Error::WorkerUnavailable
+                })
+            })?;
+            self.current = Some(made);
+            self.generation = self.generation.saturating_add(1);
+        }
+        let current = self.current.as_mut().expect("assigned network process");
+        let done = current.load(target, partition, canceled);
+        if done
+            .as_ref()
+            .is_err_and(|e| e.reason == Error::WorkerUnavailable)
+        {
+            self.all_reaped &= self.current.take().is_some_and(|mut ended| ended.stop());
+            if self.restarts_left == 0 {
+                return done.map_err(|f| Failure {
+                    reason: Error::WorkerStopped,
+                    at: f.at,
+                });
+            }
+        }
+        done
+    }
+    pub(super) fn memory(&self) -> Option<ProcessMemory> {
+        self.current.as_ref()?.sample_memory()
+    }
+    pub(super) fn stop(&mut self) -> bool {
+        if let Some(mut current) = self.current.take() {
+            self.all_reaped &= current.stop();
+        }
+        self.all_reaped
+    }
+    // Called only by the owned acceptance driver; there is no URL or UI
+    // action for it. Never looks up or affects an unrelated process.
+    pub(super) fn retire_for_fixture(&mut self) -> Option<u32> {
+        let current = self.current.as_mut()?;
+        self.all_reaped &= current.stop();
+        self.all_reaped.then_some(self.generation)
+    }
+    pub(super) fn generation(&self) -> u32 {
+        self.generation
     }
 }
 

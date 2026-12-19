@@ -12,6 +12,7 @@ enum Kind {
     HttpResponse(u16),
     NetworkFailure,
     WorkerUnavailable,
+    WorkerStopped,
     CertificateRejected(CertIssue),
     Timeout,
     LayoutLimit,
@@ -29,6 +30,7 @@ impl ErrorPage {
             Error::Http(code @ (204 | 400..=599)) => Kind::HttpResponse(code),
             Error::Transport => Kind::NetworkFailure,
             Error::WorkerUnavailable => Kind::WorkerUnavailable,
+            Error::WorkerStopped => Kind::WorkerStopped,
             Error::CertificateRejected(issue) => Kind::CertificateRejected(issue),
             Error::Timeout => Kind::Timeout,
             Error::LayoutLimit => Kind::LayoutLimit,
@@ -48,7 +50,7 @@ impl ErrorPage {
         // Deliberately no click-through, exception, or retry action for an
         // untrusted connection. A new typed address uses the same verifier.
         let allowed = match self.kind {
-            Kind::CertificateRejected(_) | Kind::WorkerUnavailable => false,
+            Kind::CertificateRejected(_) | Kind::WorkerStopped => false,
             Kind::HttpResponse(code) => matches!(code, 408 | 425 | 429 | 500..=599),
             _ => true,
         };
@@ -95,8 +97,14 @@ impl ErrorPage {
             Kind::WorkerUnavailable => (
                 "TEST NETWORK SERVICE UNAVAILABLE",
                 "The test network service stopped",
-                "The page was not loaded. Reopen the test browser to start a new session.",
-                "Katakage did not receive a valid response from its separate test network process. No conclusion was reached about the address or server.".into(),
+                "The page was not loaded. Retry starts a fresh test network service.",
+                "Katakage did not receive a valid response from its separate test network process. Retry keeps the same approved address and certificate checks.".into(),
+            ),
+            Kind::WorkerStopped => (
+                "TEST NETWORK SERVICE UNAVAILABLE",
+                "The test network service did not recover",
+                "Reopen the test browser to start a new session.",
+                "The recovery attempts are exhausted. No conclusion was reached about the address or server.".into(),
             ),
             Kind::LayoutLimit => (
                 "DISPLAY LIMIT",

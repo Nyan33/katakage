@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -220,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
             case "/base/entry":
-                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p>")
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' srcset='unavailable-large.png 1200w' sizes='600px' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p>")
             case "/articles/palette.css":
                 self.send(302, "text/plain", b"", location="/styles/window/article.css")
             case "/styles/window/article.css":
@@ -367,8 +367,8 @@ def main():
         mode = "--https-lab-native-http-smoke" if opts.native else "--https-lab-http-smoke"
         subprocess.run([str(binary), mode, str(service.server_port), str(work / "trusted.pem"),
                         str(out / "http-status")], cwd=work, timeout=40, check=True)
-        if [e["path"] for e in service.events] != ["/service-reading", "/service-reading", "/identity-wall"]:
-            raise RuntimeError("The live 503/401 fixture received extra traffic or missed Retry")
+        if [e["path"] for e in service.events] != ["/service-reading", "/service-reading", "/identity-wall", "/service-reading", "/service-reading"]:
+            raise RuntimeError("The service fixture missed explicit Retry or tried an automatic/exhausted replay")
         if any(e["has_auth"] or e["has_cookie"] or e["has_referer"] for e in service.events):
             raise RuntimeError("The controlled browser sent credentials, cookies or referrers")
         archive_counts = [sum(e["path"] == f"/history/{i}" for e in rows) for i in range(9)]
@@ -382,6 +382,9 @@ def main():
         for route in ("/articles/palette.css", "/styles/window/article.css", "/styles/plate/theme.css"):
             if sum(e["path"] == route for e in rows) != 1:
                 raise RuntimeError(f"CSS must resolve once from the stylesheet's final approved location: {route}")
+        for route in ("/articles/map.png", "/articles/unavailable-large.png"):
+            if sum(e["path"] == route for e in rows) != 1:
+                raise RuntimeError(f"Responsive image fallback changed the bounded resource receipt: {route}")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
@@ -420,8 +423,9 @@ def main():
             "not_found_requests": 3,
             "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
-            "distinct_transport_processes_reaped": 6,
+            "distinct_transport_processes_reaped": 8,
             "verified_http_service_and_sign_in_responses_distinct": True,
+            "owned_transport_restarted_only_on_explicit_action_and_bounded": True,
             "known_certificate_reasons_rendered": True,
             "verified_response_timeout": True,
             "decoded_gzip_html_and_css_and_enforced_representation_limit": True,
@@ -432,6 +436,7 @@ def main():
             "restored_tab_clears_previous_frame_and_semantics": True,
             "verified_article_table_reserves_spanning_row_and_column": True,
             "direct_css_import_uses_final_approved_stylesheet_location": True,
+            "remote_image_draws_plain_approved_src_when_srcset_variant_is_missing": True,
             "html_no_store_and_style_no_cache_require_history_refetch": True,
             "large_cached_history_prepares_off_ui_and_cancels_without_new_http": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),

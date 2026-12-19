@@ -2,7 +2,7 @@
 use super::{
     lab_error::ErrorPage,
     lab_preparation::{self, Arrival, Layout, Target},
-    lab_process::{ProcessMemory, TransportProcess},
+    lab_process::{ProcessMemory, TransportLifecycle, TransportProcess},
     lab_transport::{Article, Error, Failure, Origin, Partition},
     model, App, ComponentHandle, Profile, Timer,
 };
@@ -41,6 +41,7 @@ struct Job {
 struct Queue {
     latest: Option<Job>,
     memory_request: Option<Sender<Option<ProcessMemory>>>,
+    fixture_observer: Option<(bool, Sender<Option<u32>>)>,
     stop: bool,
 }
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
@@ -50,8 +51,9 @@ struct Worker {
     task: Option<thread::JoinHandle<bool>>,
 }
 impl Worker {
-    fn new(mut transport: TransportProcess) -> Result<Self, String> {
-        let origin = transport.origin();
+    fn new(process: TransportProcess, ca: Arc<[u8]>) -> Result<Self, String> {
+        let origin = process.origin();
+        let mut transport = TransportLifecycle::new(process, ca);
         let queue: Shared = Default::default();
         let shared = queue.clone();
         let task = thread::Builder::new()
@@ -61,7 +63,10 @@ impl Worker {
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 let mut guard = event
                     .wait_while(guard, |q| {
-                        q.latest.is_none() && q.memory_request.is_none() && !q.stop
+                        q.latest.is_none()
+                            && q.memory_request.is_none()
+                            && q.fixture_observer.is_none()
+                            && !q.stop
                     })
                     .unwrap_or_else(|e| e.into_inner());
                 if guard.stop {
@@ -70,7 +75,17 @@ impl Worker {
                 }
                 if let Some(observer) = guard.memory_request.take() {
                     drop(guard);
-                    let _ = observer.send(transport.sample_memory());
+                    let _ = observer.send(transport.memory());
+                    continue;
+                }
+                if let Some((retire, observer)) = guard.fixture_observer.take() {
+                    drop(guard);
+                    let generation = if retire {
+                        transport.retire_for_fixture()
+                    } else {
+                        Some(transport.generation())
+                    };
+                    let _ = observer.send(generation);
                     continue;
                 }
                 let Some(job) = guard.latest.take() else {
@@ -121,6 +136,16 @@ impl Worker {
             .ok()
             .flatten()
     }
+    fn observe_owned_fixture_transport(&self, retire: bool) -> Option<u32> {
+        let (reply, result) = mpsc::channel();
+        let (state, event) = &*self.queue;
+        state.lock().ok()?.fixture_observer = Some((retire, reply));
+        event.notify_one();
+        result
+            .recv_timeout(Duration::from_millis(650))
+            .ok()
+            .flatten()
+    }
     fn enqueue(&self, job: Job) {
         let (state, event) = &*self.queue;
         state.lock().unwrap_or_else(|e| e.into_inner()).latest = Some(job);
@@ -134,6 +159,7 @@ impl Worker {
         state.stop = true;
         state.latest = None;
         state.memory_request = None;
+        state.fixture_observer = None;
         event.notify_one();
         drop(state);
         self.task.take().is_none_or(|t| t.join().unwrap_or(false))
@@ -190,7 +216,7 @@ pub(super) fn configure(app: &Rc<RefCell<App>>, port: u16, ca: &Path) -> Result<
     if a.standalone_name.is_some() || a.lab.worker.is_some() {
         return Err("The lab requires a fresh ordinary browser window.".into());
     }
-    a.lab.worker = Some(Worker::new(transport)?);
+    a.lab.worker = Some(Worker::new(transport, pem.into())?);
     a.lab.owner = Rc::downgrade(app);
     a.sync_views(true);
     Ok(())
@@ -216,6 +242,15 @@ impl App {
     pub(super) fn close_https_service(&mut self) -> bool {
         self.cancel_https();
         self.lab.worker.take().is_some_and(|mut w| w.shutdown())
+    }
+    pub(super) fn observe_owned_fixture_transport(&self, retire: bool) -> Option<u32> {
+        if self.https_pending() {
+            return None;
+        }
+        self.lab
+            .worker
+            .as_ref()?
+            .observe_owned_fixture_transport(retire)
     }
     pub(super) fn https_worker_memory(&self) -> Option<ProcessMemory> {
         self.lab.worker.as_ref()?.sample_memory()

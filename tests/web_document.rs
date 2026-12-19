@@ -132,6 +132,41 @@ fn an_owned_static_article_keeps_references_layout_and_selector_order() {
 }
 
 #[test]
+fn responsive_web_image_uses_received_src_when_the_selected_candidate_is_unavailable() {
+    let source = r#"<h1>Reading illustration</h1><picture><source media="(min-width:500px)" srcset="undelivered.svg 2x">
+    <img src="owned.svg" srcset="also-undelivered.svg 1000w" sizes="500px" alt="Replacement caption"></picture>"#;
+    let markup = WebMarkup::parse(source).unwrap();
+    let mut assets = StaticResources::default();
+    assert!(assets.add_image("owned.svg".into(), ImageMedia::Svg,
+        Arc::from(br##"<svg xmlns="http://www.w3.org/2000/svg" width="104" height="52"><rect width="104" height="52" fill="#33ad74"/></svg>"##.as_slice())));
+    let view = View::web(&markup, "Reading illustration", Arc::new(assets));
+    for (width, density) in [(380, 1.0), (700, 1.25)] {
+        let scene = view.layout_viewport_at_scale(width, 420, density);
+        assert!(scene
+            .ops()
+            .iter()
+            .any(|op| matches!(op, Op::Image(rect,_) if rect.w == 104 && rect.h == 52)));
+        assert!(scene.find("Replacement caption", 1).is_empty());
+        let frame = Surface::render(&scene, 420, 0);
+        assert!(
+            frame
+                .bytes
+                .chunks_exact(3)
+                .filter(|pixel| *pixel == [51, 173, 116])
+                .count()
+                > 2_500
+        );
+    }
+    let absent = View::web(
+        &markup,
+        "Reading illustration",
+        Arc::new(StaticResources::default()),
+    );
+    assert!(!absent.layout(700).find("Replacement caption", 1).is_empty());
+    assert!(absent.local_path().is_none());
+}
+
+#[test]
 fn separately_parsed_imported_media_and_precedence_hold_at_real_viewport_widths() {
     use katakage::web_document::CssPiece;
     let markup = WebMarkup::parse("<link rel=stylesheet href=root.css><p class=proof>Media proof</p><p class=root>Parent controls color</p>").unwrap();

@@ -362,7 +362,7 @@ impl Flow {
                     page(u, app, &at, "Service reading recovered")?;
                     enter(u, &login)?;
                 }
-                _ => {
+                3 => {
                     error_visible(u, &login, "HTTPS CONNECTION VERIFIED", false)?;
                     expect(
                         u.get_error_title() == "This page requires a sign-in"
@@ -380,6 +380,60 @@ impl Flow {
                     error_back(u);
                     page(u, app, &at, "Service reading recovered")?;
                     println!("PASS owned HTTP 503 Details and Retry, accurate 401 without a credential prompt, and Back to the verified page.");
+                    expect(
+                        app.borrow().observe_owned_fixture_transport(true) == Some(1),
+                        "The fixture could not reap its initial transport-only child",
+                    )?;
+                    enter(u, &at)?;
+                }
+                4 | 6 => {
+                    error_visible(u, &at, "TEST NETWORK SERVICE UNAVAILABLE", true)?;
+                    expect(
+                        app.borrow().browser.active().address() == at
+                            && u.get_error_title() == "The test network service stopped"
+                            && !u.get_error_untrusted(),
+                        "A stopped service was not explained without blaming the server or TLS",
+                    )?;
+                    if self.phase == 4 {
+                        frame("03-restart-owned-test-network-service.png")?;
+                    }
+                    click(u, u.get_error_retry_x(), u.get_error_action_y());
+                    expect(
+                        app.borrow().https_pending(),
+                        "Only the real Retry button should start recovery",
+                    )?;
+                }
+                5 | 7 => {
+                    page(u, app, &at, "Service reading recovered")?;
+                    let expected = if self.phase == 5 { 2 } else { 3 };
+                    expect(
+                        app.borrow().observe_owned_fixture_transport(false) == Some(expected),
+                        "Recovery did not start a fresh witnessed transport generation",
+                    )?;
+                    expect(
+                        app.borrow().observe_owned_fixture_transport(true) == Some(expected),
+                        "The fixture could not reap its relaunched transport-only child",
+                    )?;
+                    enter(u, &at)?;
+                }
+                _ => {
+                    error_visible(u, &at, "TEST NETWORK SERVICE UNAVAILABLE", false)?;
+                    expect(
+                        u.get_error_title() == "The test network service did not recover",
+                        "Recovery stopped without explaining the bounded limit",
+                    )?;
+                    key(u, Key::F5.into());
+                    expect(
+                        !app.borrow().https_pending(),
+                        "Exhausted fixture tried to restart another child",
+                    )?;
+                    error_back(u);
+                    page(u, app, &at, "Service reading recovered")?;
+                    expect(
+                        app.borrow().observe_owned_fixture_transport(false) == Some(3),
+                        "A terminal fixture action unexpectedly changed the transport generation",
+                    )?;
+                    println!("PASS only explicit Retry recovered the owned transport twice; exhausted recovery gave no retry or network traffic.");
                     return Ok(true);
                 }
             }

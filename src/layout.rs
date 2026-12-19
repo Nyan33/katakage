@@ -991,16 +991,30 @@ impl Builder<'_> {
                 self.viewport_height,
                 self.density,
             );
-            let src = selected.path;
-            let im = self.assets.image(src);
+            let chosen_src = selected.path;
+            let mut image_density = selected.density;
+            let im = self.assets.image(chosen_src).or_else(|| {
+                // A selected srcset candidate may be unavailable or outside
+                // the authorized in-memory web inventory. Keep the ordinary
+                // img source as a graceful fallback rather than hiding a
+                // valid image. The asset provider never widens its authority.
+                if !self.assets.is_web() {
+                    return None; // Preserve the local viewer's failed-selection rule.
+                }
+                let fallback = n.attr("src")?.trim();
+                if fallback.is_empty() || fallback == chosen_src.trim() {
+                    return None;
+                }
+                let recovered = self.assets.image(fallback)?;
+                image_density = 1.;
+                Some(recovered)
+            });
             if let Some(im) = im {
                 let desired = n
                     .attr("width")
                     .and_then(|a| a.parse().ok())
                     .unwrap_or_else(|| {
-                        (im.width as f32 / selected.density)
-                            .round()
-                            .clamp(1., 2048.) as i32
+                        (im.width as f32 / image_density).round().clamp(1., 2048.) as i32
                     });
                 let want = s.box_model.image_width(f.width, s.font, desired);
                 let raw_h = n
@@ -1021,7 +1035,9 @@ impl Builder<'_> {
                     &mut self.sc,
                 );
             } else {
-                self.sc.warnings.push(format!("Unavailable image: {src}"));
+                self.sc
+                    .warnings
+                    .push(format!("Unavailable image: {chosen_src}"));
                 f.text(
                     n.attr("alt").unwrap_or("[image]"),
                     &s,

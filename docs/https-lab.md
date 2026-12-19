@@ -67,6 +67,9 @@ chain and server-name checks still apply.
   their own supported media queries and precede the linked sheet's local
   declarations. Nested/inline imports, script, frames, meta refresh,
   downloaded fonts, web storage, service workers and extensions are absent.
+  An unavailable responsive image falls back to its ordinary, already
+  approved and received `img src`, and then to alt text if both are missing.
+  Painting never issues a new request or tries the local filesystem.
 - Links from a web article cannot route to a selected fixture folder or to
   internal browser commands. Only browser chrome actions keep their normal
   local authority. Remote documents and assets have no local path; the
@@ -79,7 +82,12 @@ chain and server-name checks still apply.
   capability or network policy arrives in an HTTP response. The parent
   validates the IPC receipt, origin and article's declared resource inventory,
   then constructs its own document. This process boundary is not an OS
-  sandbox for the network process or the renderer.
+  sandbox for the network process or the renderer. If the test child stops,
+  the browser shows the committed page behind its own error and does not
+  repeat the request. An explicit navigation or Retry can start a fresh
+  transport at most twice, with the same pinned port and original CA
+  bytes and normal verification. Exhausting recovery requires a new
+  lab session rather than relaxing the policy.
 - Leaving an in-flight route sends a bounded cancellation to the test process
   which drops the previous HTTP future so a replacement tab can load
   without waiting for the old server. The old server may finish work it already

@@ -231,6 +231,7 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
                 Error::Limit => (9, 0),
                 Error::Superseded => (10, 0),
                 Error::WorkerUnavailable => (11, 0),
+                Error::WorkerStopped => (14, 0),
             };
             out.push(kind);
             out.extend_from_slice(&status.to_be_bytes());
@@ -335,6 +336,7 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                 (9, 0) => Error::Limit,
                 (10, 0) => Error::Superseded,
                 (11, 0) => Error::WorkerUnavailable,
+                (14, 0) => Error::WorkerStopped,
                 _ => return Err(invalid()),
             };
             Err(Failure { at, reason })
