@@ -358,6 +358,40 @@ fn inline_footnotes_and_formula_indices_use_their_own_baselines() {
 }
 
 #[test]
+fn guarded_web_paint_keeps_exact_pixels_or_returns_no_surface() {
+    use katakage::paint::PaintFailure;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let normal =
+        WebMarkup::parse("<main style='background:#37577f'><h1>Owned paint</h1></main>").unwrap();
+    let plain = View::web(&normal, "Owned paint", Arc::new(StaticResources::default())).layout(760);
+    let canceled = AtomicBool::new(false);
+    let expected = Surface::render_at_scale(&plain, 530, 0, 1.25);
+    let actual = Surface::render_while_current(&plain, 530, 0, 1.25, &canceled).unwrap();
+    assert_eq!(actual.bytes, expected.bytes);
+    canceled.store(true, Ordering::Release);
+    assert!(matches!(
+        Surface::render_while_current(&plain, 530, 0, 1.25, &canceled),
+        Err(PaintFailure::Superseded)
+    ));
+    canceled.store(false, Ordering::Release);
+    let source = "<div style='background-color:rgba(31,59,80,0.2)'>".repeat(90)
+        + "<div style='height:700px'>A benign overlapping layer fixture</div>"
+        + &"</div>".repeat(90);
+    let dense = WebMarkup::parse(&source).unwrap();
+    let view = View::web(
+        &dense,
+        "Layer coverage",
+        Arc::new(StaticResources::default()),
+    );
+    let laid = view.layout_while_current(800, 560, 1.0, &canceled).unwrap();
+    assert!(!laid.find("benign overlapping layer fixture", 1).is_empty());
+    assert!(matches!(
+        Surface::render_while_current(&laid, 560, 0, 1.0, &canceled),
+        Err(PaintFailure::BudgetExceeded)
+    ));
+}
+
+#[test]
 fn web_layout_budget_returns_no_partial_scene_or_selection() {
     use std::sync::atomic::AtomicBool;
     let input = format!("<h1>Heading</h1><p>{}</p>", "Stand".repeat(7300));

@@ -51,7 +51,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/queued-reading", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/plate.webp", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/layer-heavy", "/base/entry", "/styles/window/article.css", "/styles/plate/theme.css", "/evicted-tab", "/no-store", "/cached-landmark", "/cached-atlas", "/queued-reading", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png", "/articles/plate.webp", "/articles/unavailable-large.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -271,6 +271,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/html", body.encode())
             case "/complex-line":
                 self.send(200, "text/html", b"<title>Static long-line test</title><p>" + b"R" * 34_000 + b"</p>")
+            case "/layer-heavy":
+                source = "<title>Dense owned painting</title>" + "<div style='background-color:rgba(31,59,80,0.2)'>" * 95
+                source += "<div style='height:700px'>Overlapping colored paper for the paint limit.</div>" + "</div>" * 95
+                self.send(200, "text/html", source.encode("ascii"))
             case "/responsive":
                 time.sleep(0.52)
                 self.send(200, "text/html", b"<title>Responsive Notes</title><link rel=stylesheet href='/assets/responsive.css'><h1>Responsive research notes</h1><p>This owned test article changes palette only at a narrower CSS viewport.</p>")
@@ -315,7 +319,9 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--openssl", type=Path)
-    parser.add_argument("--native", action="store_true", help="use only on a disposable hosted desktop")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native", action="store_true", help="use only on a disposable hosted desktop")
+    mode.add_argument("--interactive", action="store_true", help="open a private lab only when manually requested on the intended desktop")
     opts = parser.parse_args()
     tool = opts.openssl or (Path(cmd) if (cmd := shutil.which("openssl")) else None)
     if tool is None:
@@ -331,6 +337,25 @@ def main():
         foreign = stack.enter_context(OwnedServer(work, "normal", "must-not-connect"))
         wrong_host = stack.enter_context(OwnedServer(work, "mismatch", "must-not-load"))
         fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        if opts.interactive:
+            address = fixture.origin + "/start"
+            print("Private loopback fixture. Paste this into Katakage's address field:", flush=True)
+            print(address, flush=True)
+            print("Close the Katakage window to stop the fixture. The test CA is not installed.", flush=True)
+            child = subprocess.Popen([str(binary), "--https-lab", str(fixture.server_port), str(work / "trusted.pem")], cwd=work)
+            try:
+                code = child.wait()
+                if code:
+                    raise RuntimeError(f"The interactive lab browser exited with {code}")
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
+            return
         fixture.activate_marker = out / "article" / "activate-queued"
         mode = "--https-lab-native-smoke" if opts.native else "--https-lab-smoke"
         common = [str(binary), mode, str(fixture.server_port), str(work / "trusted.pem"), str(out / "article")]
@@ -445,6 +470,7 @@ def main():
             "owned_transport_restarted_only_on_explicit_action_and_bounded": True,
             "known_certificate_reasons_rendered": True,
             "verified_address_details_hide_for_drafts_or_errors": True,
+            "known_overdraw_limit_denied_without_a_partial_article": True,
             "verified_response_timeout": True,
             "decoded_gzip_html_and_css_and_enforced_representation_limit": True,
             "render_budget_returns_error_not_partial_page": True,

@@ -3,6 +3,10 @@ use crate::{
     font, font_fallback,
     layout::{Op, Rect, Scene},
 };
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 fn blend(fg: u8, bg: u8, alpha: u32) -> u8 {
     ((u32::from(fg) * alpha + u32::from(bg) * (255 - alpha) + 127) / 255) as u8
 }
@@ -57,6 +61,46 @@ pub enum ScrollPaint {
     Reused { repainted_rows: usize },
     Full,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintFailure {
+    Superseded,
+    BudgetExceeded,
+}
+struct PaintGuard<'a> {
+    canceled: Option<&'a AtomicBool>,
+    pixels: Option<Cell<usize>>,
+}
+impl PaintGuard<'_> {
+    fn check(&self) -> Result<(), PaintFailure> {
+        if self
+            .canceled
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+        {
+            Err(PaintFailure::Superseded)
+        } else {
+            Ok(())
+        }
+    }
+    fn charge(&self, amount: usize) -> Result<(), PaintFailure> {
+        if let Some(left) = &self.pixels {
+            let Some(remainder) = left.get().checked_sub(amount) else {
+                return Err(PaintFailure::BudgetExceeded);
+            };
+            left.set(remainder);
+        }
+        Ok(())
+    }
+}
+fn visible_pixels(rect: Rect, width: usize, first: usize, last: usize) -> usize {
+    let width = width as i32;
+    let (a, b) = (first as i32, last as i32);
+    let left = rect.x.clamp(0, width);
+    let top = rect.y.clamp(a, b);
+    let right = rect.x.saturating_add(rect.w).clamp(0, width);
+    let bottom = rect.y.saturating_add(rect.h).clamp(a, b);
+    ((right - left).max(0) as usize) * ((bottom - top).max(0) as usize)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RenderKey {
     layout: u64,
@@ -101,13 +145,42 @@ impl Surface {
     pub fn device_scale(&self) -> f32 {
         self.scale.0 as f32
     }
+    /// Paint only the in-scope frame, never return a partially painted
+    /// surface. This separate admission budget is used by the web worker.
+    pub fn render_while_current(
+        sc: &Scene,
+        height: i32,
+        scroll: i32,
+        device_scale: f32,
+        canceled: &AtomicBool,
+    ) -> Result<Self, PaintFailure> {
+        let mut guard = PaintGuard {
+            canceled: Some(canceled),
+            pixels: None,
+        };
+        guard.check()?;
+        let mut out = Self::blank(sc, height, scroll, device_scale);
+        let frame = out.width * out.height;
+        // Bound cumulative visible drawing, including overdraw, not only
+        // framebuffer dimensions. Give very large viewports their own budget.
+        guard.pixels = Some(Cell::new(24_000_000usize.max(frame.saturating_mul(8))));
+        let rows = out.height;
+        out.paint_region_guarded(sc, 0, rows, true, &guard)?;
+        guard.check()?;
+        Ok(out)
+    }
     fn render_mode(sc: &Scene, height: i32, scroll: i32, device_scale: f32, indexed: bool) -> Self {
+        let mut out = Self::blank(sc, height, scroll, device_scale);
+        out.paint_region(sc, 0, out.height, indexed);
+        out
+    }
+    fn blank(sc: &Scene, height: i32, scroll: i32, device_scale: f32) -> Self {
         let logical_height = height.clamp(1, 4096);
         let logical_width = sc.width.clamp(1, 4096);
         let scale = Scale::new(logical_width, logical_height, device_scale);
         let h = scale.px(logical_height).clamp(1, 4096) as usize;
         let w = scale.px(logical_width).clamp(1, 4096) as usize;
-        let mut out = Self {
+        Self {
             width: w,
             height: h,
             bytes: vec![255; w * h * 3],
@@ -119,9 +192,7 @@ impl Surface {
             overlay: false,
             clip_y0: 0,
             clip_y1: h as i32,
-        };
-        out.paint_region(sc, 0, h, indexed);
-        out
+        }
     }
     /// Repaint a clean frame after scrolling. When the phase of the physical
     /// pixel grid is unchanged, overlapping rows are copied and only the
@@ -165,9 +236,26 @@ impl Surface {
         }
     }
     fn paint_region(&mut self, sc: &Scene, start: usize, end: usize, indexed: bool) {
+        let guard = PaintGuard {
+            canceled: None,
+            pixels: None,
+        };
+        self.paint_region_guarded(sc, start, end, indexed, &guard)
+            .expect("ordinary surface has no guard");
+    }
+    fn paint_region_guarded(
+        &mut self,
+        sc: &Scene,
+        start: usize,
+        end: usize,
+        indexed: bool,
+        guard: &PaintGuard<'_>,
+    ) -> Result<(), PaintFailure> {
+        guard.check()?;
         let w = self.width;
         let h = self.height;
         let bpr = w * 3;
+        guard.charge(w * (end - start))?;
         self.bytes[start * bpr..end * bpr].fill(255);
         self.clip_y0 = start as i32;
         self.clip_y1 = end as i32;
@@ -182,6 +270,7 @@ impl Surface {
             .saturating_add((end as f64 / scale.0).ceil() as i32)
             .saturating_add(2);
         if let Some(c) = sc.canvas {
+            guard.charge(w * (end - start))?;
             self.rect(
                 Rect {
                     x: 0,
@@ -192,131 +281,157 @@ impl Surface {
                 c,
             );
         }
-        let mut draw = |op: &Op| match op {
-            Op::Rect(r, c) => self.rect(scale.rect(*r, off), *c),
-            Op::Translucent(r, c, a) => self.rect_alpha(scale.rect(*r, off), *c, *a),
-            Op::Frame {
-                rect,
-                fill,
-                fill_alpha,
-                stroke,
-                stroke_alpha,
-                thickness,
-                radius,
-            } => {
-                self.frame(
-                    scale.rect(*rect, off),
-                    *fill,
-                    *stroke,
-                    scale.px(*thickness),
-                    scale.px(*radius),
-                    *fill_alpha,
-                    *stroke_alpha,
-                );
+        let mut draw = |op: &Op| -> Result<(), PaintFailure> {
+            guard.check()?;
+            if guard.pixels.is_some() {
+                let rect = match op {
+                    Op::Rect(r, _)
+                    | Op::Translucent(r, _, _)
+                    | Op::Checkmark(r, _, _)
+                    | Op::Image(r, _)
+                    | Op::Frame { rect: r, .. }
+                    | Op::Text { rect: r, .. } => *r,
+                };
+                guard.charge(visible_pixels(scale.rect(rect, off), w, start, end))?;
             }
-            Op::Checkmark(r, ink, alpha) => self.checkmark(scale.rect(*r, off), *ink, *alpha),
-            Op::Image(r, img) => {
-                let r = scale.rect(*r, off);
-                for y in r.y.max(start as i32)..(r.y + r.h).min(end as i32) {
-                    for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
-                        let pixel = ((y - r.y) as usize * img.height / r.h as usize) * img.width
-                            + (x - r.x) as usize * img.width / r.w as usize;
-                        let src = &img.rgb[pixel * 3..pixel * 3 + 3];
-                        let dst = ((y as usize) * w + x as usize) * 3;
-                        let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
-                        if a == 255 {
-                            self.bytes[dst..dst + 3].copy_from_slice(src);
-                        } else if a != 0 {
-                            for (k, &c) in src.iter().enumerate() {
-                                self.bytes[dst + k] = blend(c, self.bytes[dst + k], a);
+            match op {
+                Op::Rect(r, c) => self.rect(scale.rect(*r, off), *c),
+                Op::Translucent(r, c, a) => self.rect_alpha(scale.rect(*r, off), *c, *a),
+                Op::Frame {
+                    rect,
+                    fill,
+                    fill_alpha,
+                    stroke,
+                    stroke_alpha,
+                    thickness,
+                    radius,
+                } => {
+                    self.frame(
+                        scale.rect(*rect, off),
+                        *fill,
+                        *stroke,
+                        scale.px(*thickness),
+                        scale.px(*radius),
+                        *fill_alpha,
+                        *stroke_alpha,
+                    );
+                }
+                Op::Checkmark(r, ink, alpha) => self.checkmark(scale.rect(*r, off), *ink, *alpha),
+                Op::Image(r, img) => {
+                    let r = scale.rect(*r, off);
+                    for y in r.y.max(start as i32)..(r.y + r.h).min(end as i32) {
+                        if y & 31 == 0 {
+                            guard.check()?;
+                        }
+                        for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
+                            let pixel = ((y - r.y) as usize * img.height / r.h as usize)
+                                * img.width
+                                + (x - r.x) as usize * img.width / r.w as usize;
+                            let src = &img.rgb[pixel * 3..pixel * 3 + 3];
+                            let dst = ((y as usize) * w + x as usize) * 3;
+                            let a = img.alpha.as_ref().map_or(255, |a| u32::from(a[pixel]));
+                            if a == 255 {
+                                self.bytes[dst..dst + 3].copy_from_slice(src);
+                            } else if a != 0 {
+                                for (k, &c) in src.iter().enumerate() {
+                                    self.bytes[dst + k] = blend(c, self.bytes[dst + k], a);
+                                }
                             }
                         }
                     }
                 }
-            }
-            Op::Text {
-                rect,
-                baseline,
-                text,
-                style,
-            } => {
-                let logical_base = baseline - off;
-                if logical_base + style.font < 0 || logical_base - style.font > logical_height {
-                    return;
-                }
-                let base = scale.px(logical_base);
-                let device_font = scale.px(style.font).max(1);
-                let face = style.typeface();
-                if face.shaped(text) {
-                    let logical_clusters = face != font::Typeface::DEFAULT;
-                    let shape_font = if logical_clusters {
-                        style.font
+                Op::Text {
+                    rect,
+                    baseline,
+                    text,
+                    style,
+                } => {
+                    let logical_base = baseline - off;
+                    if logical_base + style.font < 0 || logical_base - style.font > logical_height {
+                        return Ok(());
+                    }
+                    let base = scale.px(logical_base);
+                    let device_font = scale.px(style.font).max(1);
+                    let face = style.typeface();
+                    if face.shaped(text) {
+                        let logical_clusters = face != font::Typeface::DEFAULT;
+                        let shape_font = if logical_clusters {
+                            style.font
+                        } else {
+                            device_font
+                        };
+                        let run = font_fallback::shape(text, shape_font, face);
+                        for (i, placed) in run.glyphs.into_iter().enumerate() {
+                            if i & 127 == 0 {
+                                guard.check()?;
+                            }
+                            let x = if logical_clusters {
+                                scale.px(rect.x + placed.x)
+                            } else {
+                                scale.px(rect.x) + placed.x
+                            };
+                            let y = if logical_clusters {
+                                scale.px(logical_base - placed.y)
+                            } else {
+                                base - placed.y
+                            };
+                            self.paint_glyph(
+                                placed.glyph,
+                                x,
+                                y,
+                                device_font,
+                                style.color,
+                                style.ink_alpha,
+                            );
+                        }
                     } else {
-                        device_font
-                    };
-                    let run = font_fallback::shape(text, shape_font, face);
-                    for placed in run.glyphs {
-                        let x = if logical_clusters {
-                            scale.px(rect.x + placed.x)
-                        } else {
-                            scale.px(rect.x) + placed.x
-                        };
-                        let y = if logical_clusters {
-                            scale.px(logical_base - placed.y)
-                        } else {
-                            base - placed.y
-                        };
-                        self.paint_glyph(
-                            placed.glyph,
-                            x,
-                            y,
-                            device_font,
+                        let mut x = rect.x;
+                        for (i, c) in text.chars().enumerate() {
+                            if i & 127 == 0 {
+                                guard.check()?;
+                            }
+                            self.letter(
+                                c,
+                                scale.px(x),
+                                base,
+                                device_font,
+                                style.color,
+                                style.ink_alpha,
+                            );
+                            x += font::advance(c, style.font)
+                        }
+                    }
+                    if style.underline {
+                        self.rect_alpha(
+                            scale.rect(
+                                Rect {
+                                    x: rect.x,
+                                    y: baseline + 2,
+                                    w: rect.w,
+                                    h: (style.font / 16).max(1),
+                                },
+                                off,
+                            ),
                             style.color,
                             style.ink_alpha,
-                        );
+                        )
                     }
-                } else {
-                    let mut x = rect.x;
-                    for c in text.chars() {
-                        self.letter(
-                            c,
-                            scale.px(x),
-                            base,
-                            device_font,
-                            style.color,
-                            style.ink_alpha,
-                        );
-                        x += font::advance(c, style.font)
-                    }
-                }
-                if style.underline {
-                    self.rect_alpha(
-                        scale.rect(
-                            Rect {
-                                x: rect.x,
-                                y: baseline + 2,
-                                w: rect.w,
-                                h: (style.font / 16).max(1),
-                            },
-                            off,
-                        ),
-                        style.color,
-                        style.ink_alpha,
-                    )
                 }
             }
+            Ok(())
         };
         if let Some(bands) = sc.bands.as_ref().filter(|_| indexed) {
             for index in bands.visible(band0, band1.saturating_sub(band0)) {
-                draw(&sc.ops[index]);
+                draw(&sc.ops[index])?;
             }
         } else {
             for op in &sc.ops {
-                draw(op);
+                draw(op)?;
             }
         }
         self.clip_y0 = 0;
         self.clip_y1 = h as i32;
+        Ok(())
     }
     /// Highlight find results from Scene::find at the current device scale.
     pub fn highlight(&mut self, matches: &[crate::TextMatch], document_height: i32, scroll: i32) {

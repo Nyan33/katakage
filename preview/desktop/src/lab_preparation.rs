@@ -4,7 +4,11 @@ use super::{
     lab_transport::{Article, Error, Failure},
     App, ShellWindow,
 };
-use katakage::{layout::Scene, paint::Surface, view::View};
+use katakage::{
+    layout::Scene,
+    paint::{PaintFailure, Surface},
+    view::View,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,13 +90,18 @@ pub(super) fn prepare(
             .or_else(|| article.url.fragment().and_then(|f| scene.anchor(f)))
             .unwrap_or(0)
             .clamp(0, (scene.height - t.h).max(0));
-        let physical_pixels = (t.w as f32 * t.scale).ceil() * (t.h as f32 * t.scale).ceil();
-        let surface = (physical_pixels <= 2_500_000.)
-            .then(|| Surface::render_at_scale(&scene, t.h, scroll, t.scale));
+        let surface = Surface::render_while_current(&scene, t.h, scroll, t.scale, canceled)
+            .map_err(|why| match why {
+                PaintFailure::Superseded => fail(),
+                PaintFailure::BudgetExceeded => Failure {
+                    reason: Error::PaintLimit,
+                    at: article.url.clone(),
+                },
+            })?;
         Some(Layout {
             target: t,
             scene,
-            surface,
+            surface: Some(surface),
         })
     } else {
         None

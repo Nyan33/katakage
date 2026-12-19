@@ -225,6 +225,7 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
                 Error::CertificateRejected(issue) => (4, issue as u16),
                 Error::Timeout => (12, 0),
                 Error::LayoutLimit => (13, 0),
+                Error::PaintLimit => (15, 0),
                 Error::Http(code) => (5, code),
                 Error::Redirect => (6, 0),
                 Error::Format => (7, 0),
@@ -331,6 +332,7 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                 }
                 (12, 0) => Error::Timeout,
                 (13, 0) => Error::LayoutLimit,
+                (15, 0) => Error::PaintLimit,
                 (5, 100..=599) => Error::Http(http),
                 (6, 0) => Error::Redirect,
                 (7, 0) => Error::Format,

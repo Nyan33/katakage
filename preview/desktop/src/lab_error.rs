@@ -16,6 +16,7 @@ enum Kind {
     CertificateRejected(CertIssue),
     Timeout,
     LayoutLimit,
+    PaintLimit,
 }
 pub(super) struct ErrorPage {
     kind: Kind,
@@ -34,6 +35,7 @@ impl ErrorPage {
             Error::CertificateRejected(issue) => Kind::CertificateRejected(issue),
             Error::Timeout => Kind::Timeout,
             Error::LayoutLimit => Kind::LayoutLimit,
+            Error::PaintLimit => Kind::PaintLimit,
             _ => return None,
         };
         Some(Self {
@@ -111,6 +113,12 @@ impl ErrorPage {
                 "This article could not be displayed",
                 "Katakage stopped preparing this article at its layout limit.",
                 "The response was received but exceeded the work allowed for a static document. No partial article was shown.".into(),
+            ),
+            Kind::PaintLimit => (
+                "DISPLAY LIMIT",
+                "This article could not be displayed",
+                "Katakage stopped preparing this article at its paint limit.",
+                "The response was received but its visible layers exceeded the static painting budget. No partial article was shown.".into(),
             ),
             Kind::Timeout => (
                 "PAGE NOT LOADED",

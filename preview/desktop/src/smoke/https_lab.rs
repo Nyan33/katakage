@@ -293,6 +293,7 @@ struct Flow {
     history_number: usize,
     history_scroll: i32,
     history_retried: bool,
+    dense_started: bool,
 }
 impl Flow {
     fn new(port: u16, scenario: Scenario) -> Self {
@@ -310,6 +311,7 @@ impl Flow {
             history_number: 0,
             history_scroll: 0,
             history_retried: false,
+            dense_started: false,
         }
     }
     fn tick(
@@ -1058,18 +1060,23 @@ impl Flow {
                 enter(u, &format!("{}/complex-line", self.origin))?;
             }
             38 => {
-                error_visible(
-                    u,
-                    &format!("{}/complex-line", self.origin),
-                    "DISPLAY LIMIT",
-                    true,
-                )?;
+                let route = if self.dense_started {
+                    "/layer-heavy"
+                } else {
+                    "/complex-line"
+                };
+                error_visible(u, &format!("{}{route}", self.origin), "DISPLAY LIMIT", true)?;
                 expect(
                     app.borrow().browser.active().address()
                         == format!("{}/compressed-reading", self.origin)
-                        && u.get_error_details().contains("No partial article"),
-                    "layout limit committed an incomplete page or failed to explain its cause",
+                        && u.get_error_details().contains("No partial article")
+                        && (!self.dense_started
+                            || u.get_error_details().contains("visible layers")),
+                    "A display limit committed an incomplete article or hid the actual reason",
                 )?;
+                if self.dense_started {
+                    frame("06a-owned-paint-limit.png")?;
+                }
                 error_back(u);
                 page(
                     u,
@@ -1077,6 +1084,11 @@ impl Flow {
                     &format!("{}/compressed-reading", self.origin),
                     "Compressed reading note",
                 )?;
+                if !self.dense_started {
+                    self.dense_started = true;
+                    enter(u, &format!("{}/layer-heavy", self.origin))?;
+                    return Ok(false);
+                }
                 enter(u, &format!("{}/base/entry", self.origin))?;
             }
             39 => {

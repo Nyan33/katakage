@@ -47,7 +47,12 @@ To open a manually launched fixture session with the special build, use
 `https://localhost:PORT/…` into the normal address bar. This opens a window,
 uses a disposable profile, and does not change the default launcher.
 Only the supplied test CA is trusted in this process and normal certificate
-chain and server-name checks still apply.
+chain and server-name checks still apply. A tester can also start the owned
+sample manually using `https_fixture.py BINARY FRESH_OUTPUT --interactive`
+(on the desired desktop). It prints the exact localhost address to paste in
+the ordinary field; it removes its ephemeral certificate directory and
+stops its loopback servers after the browser is closed. Automation must
+use verification mode instead of opening the interactive window.
 
 ## Deliberate restrictions
 
@@ -104,8 +109,11 @@ chain and server-name checks still apply.
   last committed page intact. A response never replaces a newer unsubmitted
   address draft in the same tab. Only one job runs at a time and only the
   newest queued navigation is retained.
-- New web articles are laid out on the broker thread. Its prepared scene
-  and bounded viewport bitmap are accepted only for the still-active tab,
+- New web articles are laid out and painted on the broker thread, including
+  large viewports. The initial renderer checks cancellation during display
+  operations and has a separate visible-overdraw budget. There is no
+  partial-frame fallback to the UI thread after this limit. Its prepared
+  scene and viewport bitmap are accepted only for the still-active tab,
   container, viewport and scale. The broker regenerates a resized result
   from the same verified bytes, with no second HTTP request. Switching away
   cancels its CPU layout cooperatively, discarding partial scenes.

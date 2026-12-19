@@ -51,6 +51,7 @@ pub(super) enum Error {
     TooLarge,
     Limit,
     LayoutLimit,
+    PaintLimit,
     Superseded,
 }
 impl fmt::Display for Error {
@@ -69,6 +70,7 @@ impl fmt::Display for Error {
             Self::Format => f.write_str("This test response is not a supported UTF-8 HTML document."),
             Self::TooLarge => f.write_str("The test response exceeds the page size limit."),
             Self::LayoutLimit => f.write_str(katakage::layout::WEB_LAYOUT_LIMIT_WARNING),
+            Self::PaintLimit => f.write_str("This article exceeds the static paint limit."),
             Self::Limit => f.write_str("The test page exceeded the request or time limit."),
             Self::Superseded => f.write_str("Navigation was canceled."),
         }
