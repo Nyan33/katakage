@@ -807,7 +807,7 @@ pub fn dpi(out: &Path) -> Result<(), String> {
     let u = ShellWindow::new().map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = tmp.path().join("notes.html");
-    fs::write(&seed,"<title>Quiet notebook</title><body style='background:#ece8e2;color:#29272b'><h1>Quiet notebook</h1><p>A study in graphite and ink.</p><p><a href='other.html'>Use this link</a></p><p><img width='30' src='normal.ppm' srcset='dense.ppm 2x' alt='Ink swatch'></p>").map_err(|e|e.to_string())?;
+    fs::write(&seed,"<title>Quiet notebook</title><style>body{background:#ece8e2;color:#29272b} @media (orientation:portrait){body{background:#e7d6ee}}</style><body><h1>Quiet notebook</h1><p>A study in graphite and ink.</p><p><a href='other.html'>Use this link</a></p><p><picture><source media='(orientation:portrait)' srcset='portrait.ppm'><img width='30' src='normal.ppm' srcset='dense.ppm 2x' alt='Ink swatch'></picture></p>").map_err(|e|e.to_string())?;
     fs::write(
         tmp.path().join("other.html"),
         "<title>Other note</title><h1>Other note</h1>",
@@ -816,6 +816,7 @@ pub fn dpi(out: &Path) -> Result<(), String> {
     for (name, width, ink) in [
         ("normal.ppm", 2, "200 40 60 "),
         ("dense.ppm", 4, "20 130 90 "),
+        ("portrait.ppm", 6, "90 75 180 "),
     ] {
         let height = width / 2;
         fs::write(
@@ -928,6 +929,60 @@ pub fn dpi(out: &Path) -> Result<(), String> {
             "{tag}% logical article {w}x{h}; physical {}x{}; stable logical link ({},{})",
             sz.width, sz.height, xy.0, xy.1
         );
+    }
+    // Change only height. The same document remains mounted while both source
+    // art and the CSS canvas independently reevaluate in the real shell.
+    u.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    for (h, portrait) in [(520., false), (970., true), (520., false)] {
+        u.window().set_size(LogicalSize::new(760., h));
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(25));
+        slint::platform::update_timers_and_animations();
+        scene(
+            &off,
+            &u,
+            &app,
+            out,
+            if portrait {
+                "portrait-window.png"
+            } else {
+                "landscape-window.png"
+            },
+        )?;
+        let a = app.borrow();
+        let sc = a
+            .scene
+            .as_ref()
+            .ok_or("Missing document on orientation change")?;
+        let (r, img) = sc
+            .ops()
+            .iter()
+            .find_map(|op| match op {
+                katakage::layout::Op::Image(r, img) => Some((r, img)),
+                _ => None,
+            })
+            .ok_or("Missing drawn picture on orientation change")?;
+        let rendered = u
+            .get_page_image()
+            .to_rgb8()
+            .ok_or("No physical page pixels")?;
+        let samp = |x: usize, y: usize| {
+            let off = (y * rendered.width() as usize + x) * 3;
+            &rendered.as_bytes()[off..off + 3]
+        };
+        let (source, ink, canvas) = if portrait {
+            (6, &[90, 75, 180][..], &[231, 214, 238][..])
+        } else {
+            (2, &[200, 40, 60][..], &[236, 232, 226][..])
+        };
+        expect(
+            (a.size.0 <= a.size.1) == portrait
+                && img.width == source
+                && samp((r.x + 3) as usize, (r.y + 3) as usize) == ink
+                && samp(10, (a.size.1 - 20) as usize) == canvas,
+            "Actual browser resize did not update both the picture and document background",
+        )?;
     }
     println!("PASS fractional DPI: platform scale events, physical article and matte, same logical pointer link, keyboard focus and real variable-clock render. Software display, not monitor hotplug.");
     Ok(())
