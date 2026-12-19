@@ -8,6 +8,7 @@ use reqwest::{
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt,
+    io::Read,
     net::{Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -35,12 +36,14 @@ pub(super) enum Error {
     InvalidTrust,
     Transport,
     WorkerUnavailable,
-    CertificateRejected,
+    CertificateRejected(CertIssue),
+    Timeout,
     Http(u16),
     Redirect,
     Format,
     TooLarge,
     Limit,
+    LayoutLimit,
     Superseded,
 }
 impl fmt::Display for Error {
@@ -50,12 +53,14 @@ impl fmt::Display for Error {
             Self::DeniedOrigin => f.write_str("Only this session's approved HTTPS test origin is allowed. Local files and other origins are blocked."),
             Self::InvalidTrust => f.write_str("The test CA could not be loaded."),
             Self::Transport => f.write_str("The test server could not be reached or the response was interrupted."),
-            Self::CertificateRejected => f.write_str("The test server certificate was rejected."),
+            Self::CertificateRejected(_) => f.write_str("The test server certificate was rejected."),
+            Self::Timeout => f.write_str("The test request did not complete before its timeout."),
             Self::WorkerUnavailable => f.write_str("The test network service is not available. Restart the lab session to try again."),
             Self::Http(code) => write!(f, "The test server returned HTTP {code}."),
             Self::Redirect => f.write_str("The test server sent an invalid or repeated redirect."),
             Self::Format => f.write_str("This test response is not a supported UTF-8 HTML document."),
             Self::TooLarge => f.write_str("The test response exceeds the page size limit."),
+            Self::LayoutLimit => f.write_str(katakage::layout::WEB_LAYOUT_LIMIT_WARNING),
             Self::Limit => f.write_str("The test page exceeded the request or time limit."),
             Self::Superseded => f.write_str("Navigation was canceled."),
         }
@@ -126,6 +131,40 @@ fn strict_reference(s: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub(super) enum CertIssue {
+    UnknownIssuer = 1,
+    WrongHostname = 2,
+    Expired = 3,
+    NotYetValid = 4,
+    Missing = 5,
+    Other = 6,
+}
+impl CertIssue {
+    pub(super) fn from_wire(code: u16) -> Option<Self> {
+        Some(match code {
+            1 => Self::UnknownIssuer,
+            2 => Self::WrongHostname,
+            3 => Self::Expired,
+            4 => Self::NotYetValid,
+            5 => Self::Missing,
+            6 => Self::Other,
+            _ => return None,
+        })
+    }
+    fn from_verifier(issue: &rustls::CertificateError) -> Self {
+        use rustls::CertificateError as V;
+        match issue {
+            V::UnknownIssuer => Self::UnknownIssuer,
+            V::NotValidForName | V::NotValidForNameContext { .. } => Self::WrongHostname,
+            V::Expired | V::ExpiredContext { .. } => Self::Expired,
+            V::NotValidYet | V::NotValidYetContext { .. } => Self::NotYetValid,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// The approved URL at which a request failed, after any validated redirects.
 pub(super) struct Failure {
     pub(super) reason: Error,
@@ -139,11 +178,14 @@ fn request_failure(e: reqwest::Error) -> Error {
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     for _ in 0..24 {
         let Some(cause) = next else { break };
-        if matches!(
-            cause.downcast_ref::<rustls::Error>(),
-            Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented)
-        ) {
-            return Error::CertificateRejected;
+        match cause.downcast_ref::<rustls::Error>() {
+            Some(rustls::Error::InvalidCertificate(issue)) => {
+                return Error::CertificateRejected(CertIssue::from_verifier(issue))
+            }
+            Some(rustls::Error::NoCertificatesPresented) => {
+                return Error::CertificateRejected(CertIssue::Missing)
+            }
+            _ => {}
         }
         next = cause
             .downcast_ref::<std::io::Error>()
@@ -151,7 +193,11 @@ fn request_failure(e: reqwest::Error) -> Error {
             .map(|inner| inner as &(dyn std::error::Error + 'static))
             .or_else(|| cause.source());
     }
-    Error::Transport
+    if e.is_timeout() {
+        Error::Timeout
+    } else {
+        Error::Transport
+    }
 }
 
 pub(super) struct Transport {
@@ -175,7 +221,8 @@ impl fmt::Debug for Article {
 
 struct Budget<'a> {
     count: usize,
-    bytes: usize,
+    wire_bytes: usize,
+    decoded_bytes: usize,
     until: Instant,
     canceled: &'a AtomicBool,
 }
@@ -183,7 +230,8 @@ impl<'a> Budget<'a> {
     fn new(canceled: &'a AtomicBool) -> Self {
         Self {
             count: 0,
-            bytes: 0,
+            wire_bytes: 0,
+            decoded_bytes: 0,
             until: Instant::now() + DEADLINE,
             canceled,
         }
@@ -360,7 +408,7 @@ impl Transport {
                 .client
                 .get(network)
                 .header(ACCEPT, accept)
-                .header(ACCEPT_ENCODING, "identity")
+                .header(ACCEPT_ENCODING, "gzip, identity")
                 .timeout(timeout)
                 .send()
                 .await
@@ -498,37 +546,100 @@ fn media(res: &Response) -> Option<String> {
     heads.next().is_none().then(|| mime.to_ascii_lowercase())
 }
 async fn body(mut resp: Response, limit: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Error> {
-    let limit = limit.min(TOTAL_LIMIT.saturating_sub(budget.bytes));
-    if resp.headers().get_all(CONTENT_ENCODING).iter().any(|h| {
-        !h.to_str()
-            .ok()
-            .is_some_and(|v| v.eq_ignore_ascii_case("identity"))
-    }) {
+    let mut encodings = resp.headers().get_all(CONTENT_ENCODING).iter();
+    let gzip = match encodings.next() {
+        None => false,
+        Some(head) => match head.to_str().ok().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("identity") => false,
+            Some(s) if s.eq_ignore_ascii_case("gzip") => true,
+            _ => return Err(Error::Format),
+        },
+    };
+    if encodings.next().is_some() {
         return Err(Error::Format);
     }
-    if resp.content_length().is_some_and(|n| n > limit as u64) {
+    let decoded_cap = limit.min(TOTAL_LIMIT.saturating_sub(budget.decoded_bytes));
+    // A streaming gzip header/trailer sometimes makes a tiny compressed file
+    // slightly larger on the wire. Neither budget relies on Content-Length.
+    let wire_cap = if gzip { limit + 2048 } else { decoded_cap }
+        .min(TOTAL_LIMIT.saturating_sub(budget.wire_bytes));
+    if resp.content_length().is_some_and(|n| n > wire_cap as u64) {
         return Err(Error::TooLarge);
     }
     let mut buf = Vec::new();
     loop {
         budget.check()?;
-        let data = resp.chunk().await.map_err(|_| Error::Transport)?;
+        let data = resp.chunk().await.map_err(request_failure)?;
         budget.check()?;
         let Some(chunk) = data else {
-            return Ok(buf);
+            break;
         };
-        if chunk.len() > limit.saturating_sub(buf.len()) {
-            budget.bytes = budget.bytes.saturating_add(chunk.len());
+        budget.wire_bytes = budget.wire_bytes.saturating_add(chunk.len());
+        if chunk.len() > wire_cap.saturating_sub(buf.len()) {
             return Err(Error::TooLarge);
         }
-        budget.bytes += chunk.len();
         buf.extend_from_slice(&chunk);
     }
+    if gzip {
+        inflate_gzip(&buf, decoded_cap, budget)
+    } else {
+        budget.decoded_bytes += buf.len();
+        Ok(buf)
+    }
+}
+
+fn inflate_gzip(encoded: &[u8], cap: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Error> {
+    // Use the pooled Rust backend already pinned for the image stack. The
+    // explicit representation budget is independent of compressed sizes.
+    let mut decoder = flate2::bufread::GzDecoder::new(encoded);
+    let mut run = [0; 8192];
+    let mut decoded = Vec::new();
+    loop {
+        budget.check()?;
+        let n = decoder.read(&mut run).map_err(|_| Error::Format)?;
+        if n == 0 {
+            break;
+        }
+        budget.decoded_bytes = budget.decoded_bytes.saturating_add(n);
+        if n > cap.saturating_sub(decoded.len()) {
+            return Err(Error::TooLarge);
+        }
+        decoded.extend_from_slice(&run[..n]);
+    }
+    if !decoder.into_inner().is_empty() {
+        return Err(Error::Format);
+    }
+    budget.check()?;
+    Ok(decoded)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validated_gzip_obeys_the_decoded_content_budget() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let source = b"<!doctype html><h1>Owned compressed article</h1>";
+        gz.write_all(source).unwrap();
+        let raw = gz.finish().unwrap();
+        let live = AtomicBool::new(false);
+        let mut budget = Budget::new(&live);
+        assert_eq!(
+            inflate_gzip(&raw, source.len(), &mut budget).unwrap(),
+            source
+        );
+        let mut budget = Budget::new(&live);
+        assert_eq!(
+            inflate_gzip(&raw, source.len() - 1, &mut budget),
+            Err(Error::TooLarge)
+        );
+        assert_eq!(
+            inflate_gzip(&raw[..raw.len() - 1], source.len(), &mut Budget::new(&live)),
+            Err(Error::Format)
+        );
+    }
+
     #[test]
     fn only_the_approved_https_origin_has_resource_authority() {
         let a = Origin::new(8449).unwrap();

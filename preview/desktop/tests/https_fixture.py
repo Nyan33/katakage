@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gzip
 import http.server
 import json
 import os
@@ -48,7 +49,8 @@ CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{colo
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
-            "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold"}
+            "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line"}
 
 
 def png():
@@ -109,6 +111,8 @@ class OwnedServer(http.server.ThreadingHTTPServer):
         self.mode = mode
         self.foreign = foreign
         self.benchmark_path = None
+        self.extra_article = ""
+        self.extra_css = b""
         self.slow_done_ns = 0
         super().__init__(("127.0.0.1", 0), Handler)
         self.socket.settimeout(0.5)
@@ -150,8 +154,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send(self, code, typ, bytes_, location=None, keep_open=False):
+    def send(self, code, typ, bytes_, location=None, keep_open=False, compressed=False):
+        if compressed:
+            bytes_ = gzip.compress(bytes_, mtime=0)
         self.send_response(code)
+        if compressed:
+            self.send_header("Content-Encoding","gzip")
         self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(bytes_)))
         self.send_header("Connection", "keep-alive" if keep_open else "close")
@@ -173,24 +181,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "has_referer": "Referer" in ua, "loopback": self.client_address[0] == "127.0.0.1",
             "host_ok": ua.get("Host") == origin.split("://")[1], "tls": self.connection.version(),
             "fixture_connection": self.connection.fixture_connection_number,
+            "accepts_gzip": "gzip" in ua.get("Accept-Encoding", ""),
         })
+        if self.server.mode == "timeout":
+            time.sleep(4.7)
+            return self.send(200, "text/html", b"<title>Too late</title>")
         if self.server.mode != "fixture":
             return self.send(200, "text/html", b"<title>Unexpected responder</title><p>Foreign content must not load.</p>")
         match self.path:
             case "/start":
                 self.send(302, "text/plain", b"", "/articles/katakage.html")
             case "/articles/katakage.html":
-                self.send(200, "text/html; charset=utf-8", ARTICLE.format(foreign=foreign).encode())
+                self.send(200, "text/html; charset=utf-8", (ARTICLE.format(foreign=foreign) + self.server.extra_article).encode())
             case "/articles/second.html":
                 self.send(200, "text/html", SECOND.encode())
             case "/assets/article.css":
-                self.send(200, "text/css", CSS)
+                self.send(200, "text/css", CSS + self.server.extra_css)
             case "/assets/map.png":
                 self.send(200, "image/png", png())
             case "/cross":
                 self.send(302, "text/plain", b"", foreign + "/redirected.html")
             case "/downgrade":
                 self.send(302, "text/plain", b"", origin.replace("https:", "http:") + "/downgraded.html")
+            case "/compressed-reading":
+                self.send(200,"text/html", b"<title>Compressed Reading</title><link rel=stylesheet href='/assets/compressed.css'><h1>Compressed reading note</h1><img src='/assets/map.png' width=132 height=64 alt='Coast map'>", compressed=True)
+            case "/assets/compressed.css":
+                self.send(200, "text/css", CSS, compressed=True)
+            case "/compressed-too-large":
+                self.send(200, "text/html", b" " * 2_000_001, compressed=True)
+            case "/complex-line":
+                self.send(200, "text/html", b"<title>Static long-line test</title><p>" + b"R" * 34_000 + b"</p>")
             case "/responsive":
                 time.sleep(0.52)
                 self.send(200, "text/html", b"<title>Responsive Notes</title><link rel=stylesheet href='/assets/responsive.css'><h1>Responsive research notes</h1><p>This owned test article changes palette only at a narrower CSS viewport.</p>")
@@ -273,6 +293,10 @@ def main():
             subprocess.run([str(binary), "--https-lab-certificate-smoke", str(peer.server_port),
                             str(work / ca), str(out / suffix)], cwd=work, timeout=40, check=True)
             after = len(fixture.events) + len(wrong_host.events)
+            details = json.loads((out / suffix / "browser-error.json").read_text(encoding="utf-8"))["details"]
+            expected = "authority is not trusted" if suffix == "unknown-ca" else "does not match the requested hostname"
+            if expected not in details or "No HTTP request" not in details:
+                raise RuntimeError(f"The browser did not explain verifier rejection for {suffix}")
             if before != after or peer.connections <= connections_before or peer.handshake_errors <= tls_fail_before:
                 raise RuntimeError("Expected a genuine failed TLS handshake before any HTTP request")
         # A port that is correctly assigned but not listening creates an actual
@@ -284,14 +308,23 @@ def main():
             subprocess.run([str(binary), "--https-lab-network-smoke", str(closed.getsockname()[1]),
                             str(work / "trusted.pem"), str(out / "connection-refused")],
                            cwd=work, timeout=40, check=True)
+        timed_out = stack.enter_context(OwnedServer(work, "normal", "timeout"))
+        subprocess.run([str(binary), "--https-lab-timeout-smoke", str(timed_out.server_port),
+                        str(work / "trusted.pem"), str(out / "response-timeout")], cwd=work, timeout=40, check=True)
+        if len(timed_out.events) != 2 or not all(e["path"] == "/start" for e in timed_out.events):
+            raise RuntimeError("The live request and one Retry must both time out at the owned TLS server")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
+        gzip_routes = {"/compressed-reading", "/assets/compressed.css", "/compressed-too-large"}
+        accepted = [e for e in rows if e["path"] in gzip_routes]
+        if len(accepted) != 3 or not all(e["accepts_gzip"] for e in accepted):
+            raise RuntimeError("The browser did not negotiate and validate the controlled gzip responses")
         if sum(e["path"] == "/responsive" for e in rows) != 1:
             raise RuntimeError("Resizing during the initial request must re-layout the same response, not fetch it again")
         if sum(e["path"] == "/articles/notes.html" for e in rows) != 3:
             raise RuntimeError("The missing page must be requested once, once via Retry, and once after a redirect")
-        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused"):
+        for name in ("article", "unknown-ca", "wrong-hostname", "connection-refused", "response-timeout"):
             proof = json.loads((out / name / "transport-reaped.json").read_text(encoding="utf-8"))
             if proof != {"distinct_verified_process": True, "joined_and_reaped": True}:
                 raise RuntimeError(f"No reaped per-session transport child for {name}")
@@ -318,7 +351,11 @@ def main():
             "not_found_requests": 3,
             "dns": "not exercised; IPv4 loopback is pinned",
             "public_web_requests": 0,
-            "distinct_transport_processes_reaped": 4,
+            "distinct_transport_processes_reaped": 5,
+            "known_certificate_reasons_rendered": True,
+            "verified_response_timeout": True,
+            "decoded_gzip_html_and_css_and_enforced_representation_limit": True,
+            "render_budget_returns_error_not_partial_page": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")
     print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")

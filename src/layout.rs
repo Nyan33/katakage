@@ -119,6 +119,7 @@ pub struct Scene {
     pub(crate) bands: Option<PaintBands>,
     pub(crate) text_fragments: Vec<Fragment>,
     has_responsive_images: bool,
+    web_limit_exceeded: bool,
     pub(crate) image_fragments: Vec<(usize, usize, Rect)>,
     pub(crate) headings: Vec<crate::Heading>,
     pub(crate) choices: Vec<ChoiceControl>,
@@ -133,6 +134,33 @@ pub struct Scene {
     pub warnings: Vec<String>,
 }
 impl Scene {
+    pub fn web_limit_exceeded(&self) -> bool {
+        self.web_limit_exceeded
+    }
+    fn empty(width: i32, warnings: Vec<String>, web_limit_exceeded: bool) -> Self {
+        Self {
+            canvas: None,
+            width,
+            height: 0,
+            ops: vec![],
+            bands: None,
+            text_fragments: vec![],
+            has_responsive_images: false,
+            web_limit_exceeded,
+            image_fragments: vec![],
+            headings: vec![],
+            choices: vec![],
+            choice_aliases: vec![],
+            text_epoch: text_selection::epoch(),
+            search_index: OnceCell::new(),
+            links: vec![],
+            anchors: HashMap::new(),
+            link_id_to_index: HashMap::new(),
+            keyboard_links: vec![],
+            disclosures: vec![],
+            warnings,
+        }
+    }
     /// Whether a device-density change can request different local image bytes.
     pub fn has_responsive_images(&self) -> bool {
         self.has_responsive_images
@@ -300,8 +328,26 @@ enum Item {
     Image(Arc<Image>, i32, i32, Id, i32),
     Choice(ChoiceControl, i32),
 }
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum LayoutFailure {
+    Superseded,
+    BudgetExceeded,
+}
+pub const WEB_LAYOUT_LIMIT_WARNING: &str = "This article exceeds Katakage's layout limits.";
+
+const MAX_WEB_LAYOUT_STEPS: u32 = 150_000;
+const MAX_WEB_LAYOUT_TEXT_RUN: usize = 32768;
 #[derive(Default)]
-struct Measurements<'a>(std::cell::RefCell<MeasuredWidths>, Option<&'a AtomicBool>);
+struct LayoutBudget {
+    steps: std::cell::Cell<u32>,
+    exceeded: std::cell::Cell<bool>,
+}
+#[derive(Default)]
+struct Measurements<'a>(
+    std::cell::RefCell<MeasuredWidths>,
+    Option<&'a AtomicBool>,
+    Option<LayoutBudget>,
+);
 #[derive(Default)]
 struct MeasuredWidths {
     slots: HashMap<(crate::font::Typeface, i32), HashMap<String, i32>>,
@@ -309,8 +355,40 @@ struct MeasuredWidths {
     bytes: usize,
 }
 impl Measurements<'_> {
+    fn failure(&self) -> Option<LayoutFailure> {
+        if self.1.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+            Some(LayoutFailure::Superseded)
+        } else if self.2.as_ref().is_some_and(|budget| budget.exceeded.get()) {
+            Some(LayoutFailure::BudgetExceeded)
+        } else {
+            None
+        }
+    }
     fn stopped(&self) -> bool {
-        self.1.is_some_and(|stop| stop.load(Ordering::Acquire))
+        self.failure().is_some()
+    }
+    fn step(&self) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        if let Some(b) = &self.2 {
+            let count = b.steps.get() + 1;
+            if count > MAX_WEB_LAYOUT_STEPS {
+                b.exceeded.set(true);
+                return false;
+            }
+            b.steps.set(count);
+        }
+        true
+    }
+    fn text_run(&self, bytes: usize) -> bool {
+        if let Some(b) = &self.2 {
+            if bytes > MAX_WEB_LAYOUT_TEXT_RUN {
+                b.exceeded.set(true);
+                return false;
+            }
+        }
+        !self.stopped()
     }
     /// Cache widths only within this layout invocation. No cross-document text
     /// storage, and no caching of long or cheap atlas-only runs.
@@ -397,6 +475,9 @@ impl<'m> Flow<'m> {
         }
     }
     fn flush(&mut self, sc: &mut Scene) {
+        if self.metrics.stopped() {
+            return;
+        }
         let rtl = self.bidi_positions();
         let remaining = (self.width - self.x).max(0);
         let offset = match self.align {
@@ -572,6 +653,9 @@ impl<'m> Flow<'m> {
         rtl
     }
     fn add(&mut self, item: Item, link: Option<(Id, &str)>, sc: &mut Scene) {
+        if !self.metrics.step() {
+            return;
+        }
         let (w, a, d, space) = match &item {
             Item::Word(_, s, _, width) => {
                 let leading = s.leading.for_font(s.font);
@@ -701,7 +785,7 @@ impl<'m> Flow<'m> {
     }
 
     fn word(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
-        if t.is_empty() || self.metrics.stopped() {
+        if t.is_empty() || !self.metrics.text_run(t.len()) {
             return;
         }
         let width = self.metrics.get(s.typeface(), t, s.font);
@@ -824,7 +908,7 @@ impl Builder<'_> {
         f: &mut Flow,
         forced: Option<i32>,
     ) {
-        if f.metrics.stopped() {
+        if !f.metrics.step() {
             return;
         }
         let n = &self.d.nodes[id];
@@ -1526,8 +1610,15 @@ pub(crate) fn layout_cached(
     open: &HashMap<Id, bool>,
     choices: &controls::Book,
 ) -> Scene {
-    layout_cancelable(d, width, height, density, assets, page, open, choices, None)
-        .expect("ordinary layout has no cancellation signal")
+    layout_cancelable(d, width, height, density, assets, page, open, choices, None).unwrap_or_else(
+        |_| {
+            Scene::empty(
+                width.clamp(1, 4096),
+                vec![WEB_LAYOUT_LIMIT_WARNING.into()],
+                true,
+            )
+        },
+    )
 }
 
 pub(crate) fn layout_cancelable(
@@ -1540,41 +1631,22 @@ pub(crate) fn layout_cancelable(
     open: &HashMap<Id, bool>,
     choices: &controls::Book,
     stop: Option<&AtomicBool>,
-) -> Option<Scene> {
-    let metrics = Measurements(Default::default(), stop);
-    if metrics.stopped() {
-        return None;
-    }
+) -> Result<Scene, LayoutFailure> {
+    let metrics = Measurements(
+        Default::default(),
+        stop,
+        assets.is_web().then(LayoutBudget::default),
+    );
+    let check = || metrics.failure().map_or(Ok(()), Err);
+    check()?;
     let width = width.clamp(1, 4096);
     let height = height.map(|h| h.clamp(1, 4096));
     let (sheet, warnings) = Sheet::document(d, assets, width, height);
-    if metrics.stopped() {
-        return None;
-    }
+    check()?;
     let mut b = Builder {
         d,
         sheet,
-        sc: Scene {
-            canvas: None,
-            width,
-            height: 0,
-            ops: vec![],
-            bands: None,
-            text_fragments: vec![],
-            has_responsive_images: false,
-            image_fragments: vec![],
-            headings: vec![],
-            choices: vec![],
-            choice_aliases: vec![],
-            text_epoch: text_selection::epoch(),
-            search_index: OnceCell::new(),
-            links: vec![],
-            anchors: HashMap::new(),
-            link_id_to_index: HashMap::new(),
-            keyboard_links: vec![],
-            disclosures: vec![],
-            warnings,
-        },
+        sc: Scene::empty(width, warnings, false),
         assets,
         page,
         open,
@@ -1585,16 +1657,13 @@ pub(crate) fn layout_cancelable(
     };
     let mut flow = Flow::new(&metrics, 0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);
-    if metrics.stopped() {
-        return None;
-    }
+    check()?;
     flow.flush(&mut b.sc);
     b.sc.height = flow.y.max(b.overflow_bottom);
     crate::semantics::build(d, choices, &mut b.sc);
-    if metrics.stopped() {
-        return None;
-    }
+    check()?;
     b.sc.link_id_to_index = HashMap::new();
     b.sc.bands = PaintBands::build(&b.sc.ops);
-    (!metrics.stopped()).then_some(b.sc)
+    check()?;
+    Ok(b.sc)
 }

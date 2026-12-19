@@ -1,9 +1,9 @@
 //! Received data for the static web renderer. All bytes arrive in memory.
 //! This module cannot open a socket, local file, or last-used fixture root.
-use crate::dom::Document;
+use crate::{css::Program, dom::Document};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -92,11 +92,18 @@ impl WebMarkup {
     }
 }
 
+const SHARED_STYLE_SOURCE_BUDGET: usize = 262_144;
+struct ReceivedStyle {
+    source: Arc<str>,
+    compiled: Option<OnceLock<Arc<Program>>>,
+}
+
 #[derive(Default)]
 pub struct StaticResources {
-    styles: BTreeMap<String, Arc<str>>,
+    styles: BTreeMap<String, ReceivedStyle>,
     images: BTreeMap<String, (ImageMedia, Arc<[u8]>)>,
     bytes: usize,
+    shared_style_bytes: usize,
 }
 impl StaticResources {
     fn room(&self, len: usize) -> bool {
@@ -110,7 +117,18 @@ impl StaticResources {
             && !self.styles.contains_key(&reference)
         {
             self.bytes += data.len();
-            self.styles.insert(reference, data);
+            let share =
+                data.len() <= SHARED_STYLE_SOURCE_BUDGET.saturating_sub(self.shared_style_bytes);
+            if share {
+                self.shared_style_bytes += data.len();
+            }
+            self.styles.insert(
+                reference,
+                ReceivedStyle {
+                    source: data,
+                    compiled: share.then(OnceLock::new),
+                },
+            );
             true
         } else {
             false
@@ -129,8 +147,19 @@ impl StaticResources {
             false
         }
     }
-    pub(crate) fn style(&self, href: &str) -> Option<&str> {
-        self.styles.get(href.trim()).map(|b| b.as_ref())
+    /// Share only immutable, already-received CSS within this one document.
+    /// The caller still accounts the original bytes and evaluates each rule
+    /// against its own viewport. No global, container-crossing, or disk cache.
+    pub(crate) fn style_program(&self, href: &str, limit: usize) -> Option<Arc<Program>> {
+        let style = self.styles.get(href.trim())?;
+        if style.source.len() > limit {
+            return None;
+        }
+        let compile = || Arc::new(Program::compile(&style.source));
+        Some(match &style.compiled {
+            Some(memo) => memo.get_or_init(compile).clone(),
+            None => compile(),
+        })
     }
     pub(crate) fn image(&self, src: &str) -> Option<(ImageMedia, &[u8])> {
         self.images
@@ -142,6 +171,31 @@ impl StaticResources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_revisits_can_reuse_css_without_sharing_another_documents_program() {
+        let raw: Arc<str> = "main {color:#b4dbee}".into();
+        let mut a = StaticResources::default();
+        let mut b = StaticResources::default();
+        assert!(a.add_style("same.css".into(), raw.clone()));
+        assert!(b.add_style("same.css".into(), raw));
+        let p = a.style_program("same.css", 250).unwrap();
+        assert!(Arc::ptr_eq(
+            &p,
+            &a.style_program(" same.css ", 250).unwrap()
+        ));
+        assert!(!Arc::ptr_eq(&p, &b.style_program("same.css", 250).unwrap()));
+        assert!(a.style_program("same.css", 3).is_none());
+        let generous = Arc::<str>::from("body{}".repeat(40000));
+        assert!(a.add_style("large.css".into(), generous.clone()));
+        assert!(a.add_style("over-total-reuse.css".into(), generous));
+        let p = a.style_program("over-total-reuse.css", 262_144).unwrap();
+        let q = a.style_program("over-total-reuse.css", 262_144).unwrap();
+        assert!(
+            !Arc::ptr_eq(&p, &q),
+            "over-budget program must not be retained by shared storage"
+        );
+    }
+
     #[test]
     fn only_direct_static_document_assets_are_inventory_entries() {
         let html = r#"<base href="https://other.invalid"><meta http-equiv=refresh content="0;url=ignored">

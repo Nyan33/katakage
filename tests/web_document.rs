@@ -188,3 +188,30 @@ fn inline_footnotes_and_formula_indices_use_their_own_baselines() {
     );
     assert_eq!(sc.find("[3]", 1)[0].bounds[0], foot_rect);
 }
+
+#[test]
+fn web_layout_budget_returns_no_partial_scene_or_selection() {
+    use std::sync::atomic::AtomicBool;
+    let input = format!("<h1>Heading</h1><p>{}</p>", "Stand".repeat(7300));
+    let markup = WebMarkup::parse(&input).unwrap();
+    let v = View::web(
+        &markup,
+        "Layout receipt",
+        Arc::new(StaticResources::default()),
+    );
+    let live = AtomicBool::new(false);
+    assert!(matches!(
+        v.layout_while_current(480, 360, 1., &live),
+        Err(katakage::layout::LayoutFailure::BudgetExceeded)
+    ));
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(
+        v.layout_while_current(480, 360, 1., &cancel),
+        Err(katakage::layout::LayoutFailure::Superseded)
+    ));
+    let fallback = v.layout(480);
+    assert!(
+        fallback.web_limit_exceeded() && fallback.ops().is_empty() && fallback.links.is_empty()
+    );
+    assert!(fallback.find("Heading", 1).is_empty());
+}

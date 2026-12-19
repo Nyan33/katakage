@@ -719,7 +719,15 @@ impl App {
             self.selection = Default::default(); // A width reflow creates a new text-position epoch.
             self.semantic_generation = self.semantic_generation.wrapping_add(1);
             self.semantic_viewport = None;
-            self.scene = Some(v.layout_viewport_at_scale(w, h, scale));
+            let scene = v.layout_viewport_at_scale(w, h, scale);
+            if scene.web_limit_exceeded() {
+                self.notice = katakage::layout::WEB_LAYOUT_LIMIT_WARNING.into();
+                u.set_notice(self.notice.as_str().into());
+            } else if self.notice == katakage::layout::WEB_LAYOUT_LIMIT_WARNING {
+                self.notice.clear();
+                u.set_notice("".into());
+            }
+            self.scene = Some(scene);
             self.find.layout_changed(self.scene.as_ref());
             self.sync_find();
         }
@@ -1739,7 +1747,8 @@ fn run() -> Result<(), String> {
         mode @ ("--https-lab-smoke"
         | "--https-lab-native-smoke"
         | "--https-lab-certificate-smoke"
-        | "--https-lab-network-smoke"),
+        | "--https-lab-network-smoke"
+        | "--https-lab-timeout-smoke"),
     ) = first.as_deref().and_then(|s| s.to_str())
     {
         let port = args
@@ -1759,6 +1768,7 @@ fn run() -> Result<(), String> {
             match mode {
                 "--https-lab-certificate-smoke" => smoke::https_lab::Scenario::Certificate,
                 "--https-lab-network-smoke" => smoke::https_lab::Scenario::Network,
+                "--https-lab-timeout-smoke" => smoke::https_lab::Scenario::Timeout,
                 _ => smoke::https_lab::Scenario::Article,
             },
         );

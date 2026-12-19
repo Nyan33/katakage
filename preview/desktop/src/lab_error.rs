@@ -1,5 +1,5 @@
 //! Browser-owned copy; no server or renderer provides any status text or action.
-use super::lab_transport::Error;
+use super::lab_transport::{CertIssue, Error};
 use url::Url;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -11,7 +11,9 @@ enum Kind {
     PageNotFound(u16),
     NetworkFailure,
     WorkerUnavailable,
-    CertificateRejected,
+    CertificateRejected(CertIssue),
+    Timeout,
+    LayoutLimit,
 }
 pub(super) struct ErrorPage {
     kind: Kind,
@@ -25,7 +27,9 @@ impl ErrorPage {
             Error::Http(code @ (404 | 410)) => Kind::PageNotFound(code),
             Error::Transport => Kind::NetworkFailure,
             Error::WorkerUnavailable => Kind::WorkerUnavailable,
-            Error::CertificateRejected => Kind::CertificateRejected,
+            Error::CertificateRejected(issue) => Kind::CertificateRejected(issue),
+            Error::Timeout => Kind::Timeout,
+            Error::LayoutLimit => Kind::LayoutLimit,
             _ => return None,
         };
         Some(Self {
@@ -45,7 +49,7 @@ impl ErrorPage {
             .then(|| self.original.clone())
     }
     pub(super) fn unsafe_connection(&self) -> bool {
-        self.kind == Kind::CertificateRejected
+        matches!(self.kind, Kind::CertificateRejected(_))
     }
     pub(super) fn copy(&self) -> (&'static str, &'static str, &'static str, String) {
         match self.kind {
@@ -73,11 +77,30 @@ impl ErrorPage {
                 "The page was not loaded. Reopen the test browser to start a new session.",
                 "Katakage did not receive a valid response from its separate test network process. No conclusion was reached about the address or server.".into(),
             ),
-            Kind::CertificateRejected => (
+            Kind::LayoutLimit => (
+                "DISPLAY LIMIT",
+                "This article could not be displayed",
+                "Katakage stopped preparing this article at its layout limit.",
+                "The response was received but exceeded the work allowed for a static document. No partial article was shown.".into(),
+            ),
+            Kind::Timeout => (
+                "PAGE NOT LOADED",
+                "The connection timed out",
+                "The server did not send a complete response in time.",
+                "This request exceeded its response deadline. It does not mean the address is missing or that the certificate is invalid.".into(),
+            ),
+            Kind::CertificateRejected(issue) => (
                 "CONNECTION NOT TRUSTED",
                 "This connection is not private",
                 "Katakage could not verify the server's certificate and did not open the page.",
-                "The server's certificate was rejected. No HTTP request was sent over this connection. Katakage does not offer a way to bypass this check.".into(),
+                format!("{} No HTTP request was sent over this connection. Katakage does not offer a way to bypass this check.", match issue {
+                    CertIssue::UnknownIssuer => "The certificate authority is not trusted by this session.",
+                    CertIssue::WrongHostname => "The certificate does not match the requested hostname.",
+                    CertIssue::Expired => "The certificate has expired.",
+                    CertIssue::NotYetValid => "The certificate is not valid yet.",
+                    CertIssue::Missing => "The server did not supply a certificate.",
+                    CertIssue::Other => "The server's certificate was rejected.",
+                }),
             ),
         }
     }
@@ -95,7 +118,12 @@ mod tests {
         assert_eq!(a.address(), v.as_str());
         assert_eq!(a.copy().0, "HTTPS CONNECTION VERIFIED");
         assert!(!a.unsafe_connection());
-        let b = ErrorPage::from_failure(Error::CertificateRejected, v.clone(), v.clone()).unwrap();
+        let b = ErrorPage::from_failure(
+            Error::CertificateRejected(CertIssue::WrongHostname),
+            v.clone(),
+            v.clone(),
+        )
+        .unwrap();
         assert!(b.retry().is_none() && b.unsafe_connection());
         assert!(b.copy().3.contains("No HTTP request"));
         let c = ErrorPage {

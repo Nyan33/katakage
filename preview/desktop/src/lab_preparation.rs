@@ -70,7 +70,13 @@ pub(super) fn prepare(
     let layout = if let Some(t) = target {
         let scene = view
             .layout_while_current(t.w, t.h, t.scale, canceled)
-            .ok_or_else(fail)?;
+            .map_err(|why| match why {
+                katakage::layout::LayoutFailure::Superseded => fail(),
+                katakage::layout::LayoutFailure::BudgetExceeded => Failure {
+                    reason: Error::LayoutLimit,
+                    at: article.url.clone(),
+                },
+            })?;
         if canceled.load(Ordering::Acquire) {
             return Err(fail());
         }

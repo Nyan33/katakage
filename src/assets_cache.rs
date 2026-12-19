@@ -56,6 +56,9 @@ impl Assets {
             images: RefCell::default(),
         }
     }
+    pub(crate) fn is_web(&self) -> bool {
+        matches!(self.source, Source::Web(_))
+    }
     pub(crate) fn stylesheet(&self, href: &str) -> Option<Arc<Program>> {
         let mut m = self.styles.borrow_mut();
         if let Some(value) = m.map.get(href) {
@@ -74,13 +77,9 @@ impl Assets {
                         .is_some_and(|e| e.eq_ignore_ascii_case("css"))
                 })
                 .and_then(|p| resource::text(&p, limit as u64).ok())
-                .map(|s| Program::compile(&s)),
-            Source::Web(resources) => resources
-                .style(href)
-                .filter(|s| s.len() <= limit)
-                .map(Program::compile),
-        }
-        .map(Arc::new);
+                .map(|s| Arc::new(Program::compile(&s))),
+            Source::Web(resources) => resources.style_program(href, limit),
+        };
         if let Some(src) = &source {
             m.written += src.bytes();
         }

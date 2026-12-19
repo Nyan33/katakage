@@ -140,6 +140,7 @@ def main():
     p.add_argument("--openssl", type=Path)
     p.add_argument("--count", type=int, default=9, choices=range(3, 21), metavar="3..20")
     p.add_argument("--build-label", default="local")
+    p.add_argument("--size", choices=("small","medium"), default="small")
     opt = p.parse_args()
     tool = opt.openssl or (Path(path) if (path := shutil.which("openssl")) else None)
     if tool is None:
@@ -153,6 +154,13 @@ def main():
         certificates(openssl, work)
         foreign = stack.enter_context(OwnedServer(work, "normal", "must-not-connect"))
         fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        if opt.size == "medium":
+            fixture.extra_article = "<section><h2>Appendix of synthetic readings</h2>" + "".join(
+                f"<p class=reading{i}>Entry {i}. West-facing slopes recorded a steady wind for the morning reading.</p>"
+                for i in range(440)
+            ) + "</section>"
+            fixture.extra_css = "".join(f".reading{i}{{color:#f4eef5;line-height:1.55}}"
+                                        for i in range(3100)).encode("ascii")
         results = [sample(binary, out, work, fixture, i) for i in range(1, opt.count+1)]
         if foreign.connections != 0:
             raise RuntimeError("Measurement contacted the disallowed loopback origin")
@@ -183,8 +191,9 @@ def main():
                        "offscreen_first_party_software": True, "public_web_requests": 0,
                        "connection_is_local_TLS": True,
                        "working_set_sum_can_double_count_shared_pages": True, "test_server_connection_close": True,
-                       "document_bytes": len(ARTICLE.format(foreign=foreign.origin).encode()),
-                       "CSS_bytes": len(CSS), "PNG_bytes": len(png()),
+                       "page_size": opt.size,
+                       "document_bytes": len((ARTICLE.format(foreign=foreign.origin) + fixture.extra_article).encode()),
+                       "CSS_bytes": len(CSS + fixture.extra_css), "PNG_bytes": len(png()),
                        "held_response_delay_s": 1.25,
                        "spawn_readiness_observer_sampling_ms": 4,
                        "actual_timer_scheduling_may_increase_sampling_interval": True},

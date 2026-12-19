@@ -51,8 +51,12 @@ chain and server-name checks still apply.
   the transport pinned to IPv4 loopback. No external DNS, environment proxy,
   cookies, sign-in or HTTP downgrade. Redirects are bounded and checked before
   each additional request. The desktop's usual offline game rule does not
-  substitute for lab errors.
-- Static HTML, external CSS, PNG/JPEG and restricted SVG only. Asset refs are
+  substitute for lab errors. Static web layout has an independent operation
+  and text-run budget; if it is exhausted Katakage displays no partial
+  document. Local fixture layout is unchanged.
+- Static HTML, external CSS, PNG/JPEG and restricted SVG only. Standard
+  identity or a single gzip content coding is accepted, with independent
+  on-wire and decoded byte budgets enforced before parsing. Asset refs are
   resolved at the checked final page URL. No script, frames, meta refresh,
   CSS imports, downloaded fonts, web storage, service workers or extensions.
 - Links from a web article cannot route to a selected fixture folder or to
@@ -108,6 +112,8 @@ to draw a replacement article after cancelling that response. The fixture
 holds one TLS response for 1.25 seconds and can tell whether the new request
 started before the hold finished. Timings are local loopback with fresh
 sessions and bounded resources; they are not public-web or Wikipedia timings.
+Pass `--size medium` to use the owned expanded article and much larger CSS
+sheet for repeat-visit measurements.
 Working set never includes the Python fixture. On Windows the test records
 the browser and its own transport child separately, plus their summed resident
 and private committed memory. Summed working sets can count shared pages twice.

@@ -201,7 +201,14 @@ impl Program {
     pub(crate) fn compile(source: &str) -> Self {
         let cleaned = strip_comments(source);
         let mut rules = vec![];
-        fn add(source: &str, when: Arc<[Arc<str>]>, depth: usize, out: &mut Vec<Arc<Rule>>) {
+        let mut declarations = BTreeMap::new();
+        fn add<'a>(
+            source: &'a str,
+            when: Arc<[Arc<str>]>,
+            depth: usize,
+            out: &mut Vec<Arc<Rule>>,
+            declarations: &mut BTreeMap<&'a str, Arc<[Declaration]>>,
+        ) {
             if depth > 16 {
                 return;
             }
@@ -215,17 +222,26 @@ impl Program {
                 {
                     let mut children = when.to_vec();
                     children.push(Arc::from(q.trim()));
-                    add(body, Arc::from(children), depth + 1, out);
+                    add(body, Arc::from(children), depth + 1, out, declarations);
                 } else if !head.starts_with('@') {
-                    let decls: Arc<[Declaration]> = Arc::from(decls(body));
+                    let mut reusable = None;
                     for s in Parts::new(head, b',').take(64) {
                         if out.len() == 4096 {
                             break;
                         }
                         if let Some(selector) = Selector::parse(s) {
+                            // Intern only exact repeated declarations during this
+                            // one program compilation. Selectors, @media and
+                            // authored order remain independent.
+                            let block = reusable.get_or_insert_with(|| {
+                                declarations
+                                    .entry(body.trim())
+                                    .or_insert_with(|| Arc::from(decls(body)))
+                                    .clone()
+                            });
                             out.push(Arc::new(Rule {
                                 selector,
-                                decls: decls.clone(),
+                                decls: block.clone(),
                                 when: when.clone(),
                             }))
                         }
@@ -233,7 +249,7 @@ impl Program {
                 }
             }
         }
-        add(&cleaned, Arc::from([]), 0, &mut rules);
+        add(&cleaned, Arc::from([]), 0, &mut rules, &mut declarations);
         Self {
             bytes: source.len(),
             rules,
@@ -1042,6 +1058,27 @@ mod tests {
                 .collect()
         } else {
             (0..sheet.rules.len()).filter(matches).collect()
+        }
+    }
+
+    #[test]
+    fn exact_declaration_sharing_keeps_media_and_order_distinct() {
+        let p = Program::compile(
+            ".a {color:#093} @media(max-width:500px){.b{ color:#093 }} .b{color:#ff0}",
+        );
+        assert_eq!(p.rules.len(), 3);
+        assert!(Arc::ptr_eq(&p.rules[0].decls, &p.rules[1].decls));
+        assert!(!Arc::ptr_eq(&p.rules[0].when, &p.rules[1].when));
+        assert!(!Arc::ptr_eq(&p.rules[0].decls, &p.rules[2].decls));
+        let input = Document::parse("<p class='a b'>Visible note</p>").unwrap();
+        let id = input.nodes.iter().position(|n| n.tag() == "p").unwrap();
+        for width in [340, 780] {
+            let mut s = Sheet::default();
+            p.apply_to(width, None, &mut s);
+            assert_eq!(
+                s.style(&input, id, &Style::default()).color,
+                Color(255, 255, 0)
+            );
         }
     }
 

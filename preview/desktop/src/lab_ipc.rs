@@ -1,14 +1,14 @@
 //! Bounded, private pipe format between the lab UI and its transport-only child.
 //! No path, profile, cookie, renderer command, or operating-system handle crosses it.
 use super::lab_transport::{
-    Error, Failure, Origin, Packet, Partition, Payload, HTML_LIMIT, IMAGE_LIMIT, MAX_URL,
-    RESOURCE_LIMIT, RETAINED_ASSET_LIMIT, STYLE_LIMIT,
+    CertIssue, Error, Failure, Origin, Packet, Partition, Payload, HTML_LIMIT, IMAGE_LIMIT,
+    MAX_URL, RESOURCE_LIMIT, RETAINED_ASSET_LIMIT, STYLE_LIMIT,
 };
 use katakage::web_document::ImageMedia;
 use std::io::{self, Read, Write};
 use url::Url;
 
-const MAGIC: [u8; 4] = *b"KTH2";
+const MAGIC: [u8; 4] = *b"KTH3";
 pub(super) const COMMAND_CAP: usize = 65_536 + 32;
 pub(super) const RECEIPT_CAP: usize = HTML_LIMIT + RETAINED_ASSET_LIMIT + 125_000;
 pub(super) const CA_CAP: usize = 65_536;
@@ -203,7 +203,9 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
                 Error::DeniedOrigin => (1, 0),
                 Error::InvalidTrust => (2, 0),
                 Error::Transport => (3, 0),
-                Error::CertificateRejected => (4, 0),
+                Error::CertificateRejected(issue) => (4, issue as u16),
+                Error::Timeout => (12, 0),
+                Error::LayoutLimit => (13, 0),
                 Error::Http(code) => (5, code),
                 Error::Redirect => (6, 0),
                 Error::Format => (7, 0),
@@ -271,7 +273,11 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                 (1, 0) => Error::DeniedOrigin,
                 (2, 0) => Error::InvalidTrust,
                 (3, 0) => Error::Transport,
-                (4, 0) => Error::CertificateRejected,
+                (4, issue) => {
+                    Error::CertificateRejected(CertIssue::from_wire(issue).ok_or_else(invalid)?)
+                }
+                (12, 0) => Error::Timeout,
+                (13, 0) => Error::LayoutLimit,
                 (5, 100..=599) => Error::Http(http),
                 (6, 0) => Error::Redirect,
                 (7, 0) => Error::Format,

@@ -3,7 +3,7 @@ use crate::{
     assets_cache::Assets,
     controls::{self, ChoiceKey},
     dom::Document,
-    layout::{layout_cached, layout_cancelable, DisclosureKey, Scene},
+    layout::{layout_cached, layout_cancelable, DisclosureKey, LayoutFailure, Scene},
     resource::{self, Location},
 };
 use std::{
@@ -217,7 +217,7 @@ impl View {
         height: i32,
         density: f32,
         canceled: &AtomicBool,
-    ) -> Option<Scene> {
+    ) -> Result<Scene, LayoutFailure> {
         layout_cancelable(
             &self.page.document,
             width,

@@ -154,7 +154,12 @@ fn compact_error_panel_owns_focus_and_provider_nodes() {
     assert!(named().iter().any(|(l, _)| l == "Previous document link"));
     let url = url::Url::parse("https://localhost:8449/article").unwrap();
     app.borrow_mut().show_https_error(
-        ErrorPage::from_failure(Error::CertificateRejected, url.clone(), url.clone()).unwrap(),
+        ErrorPage::from_failure(
+            Error::CertificateRejected(crate::lab_transport::CertIssue::UnknownIssuer),
+            url.clone(),
+            url.clone(),
+        )
+        .unwrap(),
         false,
     );
     scene(&off, &u, &app, tmp.path(), "compact-certificate.png").unwrap();
@@ -209,6 +214,7 @@ pub(crate) enum Scenario {
     Article,
     Certificate,
     Network,
+    Timeout,
 }
 
 fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
@@ -328,6 +334,13 @@ impl Flow {
                 "PAGE NOT LOADED"
             };
             error_visible(u, &format!("{}/start", self.origin), state, !cert)?;
+            if self.scenario == Scenario::Timeout {
+                expect(
+                    u.get_error_title() == "The connection timed out",
+                    "a timed-out HTTPS response was misclassified",
+                )?;
+            }
+            let details = u.get_error_details();
             expect(
                 app.borrow().browser.active().place() == &model::Place::New
                     && app.borrow().view.is_none()
@@ -382,6 +395,7 @@ impl Flow {
                     "entry": "real address field",
                     "state": state,
                     "keyboard_details": true,
+                    "details": details.as_str(),
                     "back_restored_original": true,
                     "retry_permitted": !cert,
                     "document_mounted": false,
@@ -868,7 +882,7 @@ impl Flow {
                 )?;
                 self.hold = Instant::now() + Duration::from_millis(1150);
             }
-            _ => {
+            35 => {
                 if Instant::now() < self.hold {
                     return Ok(false);
                 }
@@ -885,7 +899,53 @@ impl Flow {
                         .is_some_and(|s| s.find("Late canceled response", 1).is_empty()),
                     "a stopped request replaced a previously committed page",
                 )?;
-                println!("PASS real input, history, container selection, background preparation, retained newer draft, and Stop while a request was outstanding.");
+                enter(u, &format!("{}/compressed-reading", self.origin))?;
+            }
+            36 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/compressed-reading", self.origin),
+                    "Compressed reading note",
+                )?;
+                frame("06-decoded-html-and-style.png")?;
+                pixels(&out.join("06-decoded-html-and-style.png"))?;
+                enter(u, &format!("{}/compressed-too-large", self.origin))?;
+            }
+            37 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/compressed-reading", self.origin),
+                    "Compressed reading note",
+                )?;
+                expect(
+                    note().contains("page size limit"),
+                    "decoded HTML exceeded its budget without a refusal",
+                )?;
+                enter(u, &format!("{}/complex-line", self.origin))?;
+            }
+            _ => {
+                error_visible(
+                    u,
+                    &format!("{}/complex-line", self.origin),
+                    "DISPLAY LIMIT",
+                    true,
+                )?;
+                expect(
+                    app.borrow().browser.active().address()
+                        == format!("{}/compressed-reading", self.origin)
+                        && u.get_error_details().contains("No partial article"),
+                    "layout limit committed an incomplete page or failed to explain its cause",
+                )?;
+                error_back(u);
+                page(
+                    u,
+                    app,
+                    &format!("{}/compressed-reading", self.origin),
+                    "Compressed reading note",
+                )?;
+                println!("PASS address, history, isolation, cancellation, gzip representation limits and first-party display-limit page.");
                 return Ok(true);
             }
         }
