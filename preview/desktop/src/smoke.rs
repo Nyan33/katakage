@@ -1954,6 +1954,31 @@ pub fn choices(out: &Path) -> Result<(), String> {
             "Arrow key did not wrap to the next enabled radio and move the actual page focus",
         )?;
     }
+    key(&u, Key::Tab.into());
+    {
+        let a = app.borrow();
+        let target = a.scene.as_ref().and_then(|s| a.page_focus.target(s));
+        expect(
+            matches!(
+                target.map(|t| t.interaction),
+                Some(katakage::layout::Interaction::Link("gallery.html"))
+            ),
+            "Tab did not leave the radio group in a single step",
+        )?;
+    }
+    chord(&u, Key::Shift, SharedString::from(Key::Tab).as_str());
+    {
+        let a = app.borrow();
+        let c = a.scene.as_ref().and_then(|sc| {
+            sc.choices()
+                .iter()
+                .find(|c| Some(c.node_id()) == a.page_focus.id)
+        });
+        expect(
+            c.and_then(|c| c.label.as_deref()) == Some("Cream"),
+            "Shift+Tab did not return to selected member",
+        )?;
+    }
     clicked("Unavailable")?;
     expect(!state("Unavailable")?, "disabled checkbox was modified")?;
     scene(&off, &u, &app, out, "02-chosen.png")?;

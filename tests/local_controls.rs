@@ -197,3 +197,56 @@ fn checkbox_has_a_single_inline_gap_without_changing_label_or_hit_box() {
         }
     }
 }
+
+#[test]
+fn tab_visits_just_one_rendered_radio_in_each_form_in_both_directions() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/radio-order.html");
+    let mut v = View::open(&path).unwrap();
+    let scene = v.layout(480);
+    let id = |name: &str| input(&scene, name).node_id();
+    let forward = |v: &View, sc: &Scene, reverse: bool| {
+        let mut ids = Vec::new();
+        while let Some(next) = v.next_tab_stop(sc, ids.last().copied(), reverse) {
+            assert!(ids.len() < 12);
+            ids.push(next)
+        }
+        ids
+    };
+    assert_eq!(
+        forward(&v, &scene, false),
+        vec![
+            id("Beginning"),
+            id("A"),
+            id("Other form"),
+            id("Unnamed"),
+            id("End")
+        ]
+    );
+    assert_eq!(
+        forward(&v, &scene, true),
+        vec![
+            id("End"),
+            id("Unnamed"),
+            id("Other form"),
+            id("B"),
+            id("Beginning")
+        ]
+    );
+    assert_eq!(
+        v.next_tab_stop(&scene, Some(id("A")), false),
+        Some(id("Other form"))
+    );
+    v.toggle_choice(input(&scene, "B").key).unwrap();
+    let after = v.layout(480);
+    assert_eq!(
+        forward(&v, &after, false),
+        vec![
+            id("Beginning"),
+            id("B"),
+            id("Other form"),
+            id("Unnamed"),
+            id("End")
+        ]
+    );
+    assert!(after.keyboard_items().iter().any(|i| i.id == id("A")));
+}

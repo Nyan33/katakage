@@ -105,6 +105,31 @@ fn first_choice_under(doc: &Document, items: &BTreeMap<Id, Spec>, label: Id) -> 
     None
 }
 impl Book {
+    /// One sequential focus stop per *visible, enabled* named radio group. No
+    /// strings or IDs are exposed by this private projection. When no member
+    /// is selected, enter on the first or the last in traversal direction.
+    pub(crate) fn radio_stops(
+        &self,
+        visible: &[ChoiceControl],
+        page: u64,
+        backward: bool,
+    ) -> std::collections::HashSet<Id> {
+        let mut groups = HashMap::<&Group, (Id, bool)>::new();
+        for control in visible.iter().filter(|v| !v.disabled && v.key.page == page) {
+            let id = control.node_id();
+            let Some(spec) = self.items.get(&id) else {
+                continue;
+            };
+            let Some(group) = spec.group.as_ref() else {
+                continue;
+            };
+            let entry = groups.entry(group).or_insert((id, spec.checked));
+            if spec.checked || (!entry.1 && if backward { id > entry.0 } else { id < entry.0 }) {
+                *entry = (id, spec.checked);
+            }
+        }
+        groups.into_values().map(|(id, _)| id).collect()
+    }
     pub(crate) fn same_named_radio_group(&self, a: Id, b: Id) -> bool {
         self.items
             .get(&a)

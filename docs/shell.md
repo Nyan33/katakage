@@ -123,3 +123,5 @@ Use **Menu → Page zoom** or **Ctrl/Cmd +**, **−** and **0** to enlarge, redu
 Double-click a word in the document to highlight its original text. A split inline style does not break the word; whitespace outside text does not select a neighbouring line. Only an explicit Copy writes the selected text to the clipboard. The engine uses Unicode word boundaries, not a language-specific dictionary.
 
 When the document has focus, Home/End (or Ctrl+Home/End) goes to the first/last part of that page. In the address or Find field, those keys continue to edit the text instead. Hold Shift to leave selection commands to the text control.
+
+Tab enters each named radio group once. It lands on the selected enabled option. For a group with no visible selection, Tab enters on its first enabled option and Shift+Tab on its last. Use arrow keys to select another option; Tab then moves on to the next control or link. Disabled and hidden options are skipped.

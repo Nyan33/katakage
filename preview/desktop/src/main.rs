@@ -718,7 +718,10 @@ impl App {
         let Some(scene) = self.scene.as_ref() else {
             return false;
         };
-        let captured = self.page_focus.step(scene, back);
+        let Some(view) = self.view.as_ref() else {
+            return false;
+        };
+        let captured = self.page_focus.step(view, scene, back);
         let new = self
             .page_focus
             .reveal(scene, self.browser.active().scroll, self.size.1);

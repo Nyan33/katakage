@@ -201,6 +201,44 @@ impl View {
             && state.source_fingerprint == self.page.source_fingerprint
             && self.page.choices.restore(&state.changes)
     }
+    /// The browser's sequential Tab order, distinct from the full list of
+    /// accessible actions. Arrow keys and assistive actions may still focus
+    /// other options in a visible named group.
+    pub fn next_tab_stop(
+        &self,
+        scene: &Scene,
+        from: Option<usize>,
+        backward: bool,
+    ) -> Option<usize> {
+        let book = &self.page.choices;
+        let stops = book.radio_stops(scene.choices(), self.page.instance, backward);
+        let all = scene.keyboard_items();
+        let eligible = |item: &&crate::layout::KeyboardItem<'_>| {
+            if from.is_some_and(|id| {
+                if backward {
+                    item.id >= id
+                } else {
+                    item.id <= id
+                }
+            }) {
+                return false;
+            }
+            match item.interaction {
+                crate::layout::Interaction::Choice(k) => {
+                    k.page == self.page.instance
+                        && !from.is_some_and(|id| book.same_named_radio_group(id, k.node))
+                        && (!book.same_named_radio_group(k.node, k.node) || stops.contains(&k.node))
+                }
+                _ => true,
+            }
+        };
+        if backward {
+            all.iter().rev().find(eligible)
+        } else {
+            all.iter().find(eligible)
+        }
+        .map(|v| v.id)
+    }
     /// Next keyboard choice in the same form + named radio group. Only controls
     /// actually laid out by this same document are eligible (not display:none
     /// or inside a closed disclosure). The returned key grants no file access.

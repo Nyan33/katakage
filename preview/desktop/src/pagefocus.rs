@@ -5,16 +5,8 @@ pub struct PageFocus {
     pub id: Option<usize>,
 }
 impl PageFocus {
-    pub fn step(&mut self, scene: &Scene, backward: bool) -> bool {
-        let links = scene.keyboard_items();
-        let pos = self.id.and_then(|id| links.iter().position(|v| v.id == id));
-        let next = match (pos, backward) {
-            (None, false) => Some(0),
-            (None, true) => links.len().checked_sub(1),
-            (Some(i), true) => i.checked_sub(1),
-            (Some(i), false) => i.checked_add(1),
-        };
-        self.id = next.and_then(|i| links.get(i)).map(|l| l.id);
+    pub fn step(&mut self, view: &katakage::view::View, scene: &Scene, backward: bool) -> bool {
+        self.id = view.next_tab_stop(scene, self.id, backward);
         self.id.is_some()
     }
     pub fn target<'a>(&self, s: &'a Scene) -> Option<katakage::layout::KeyboardItem<'a>> {
@@ -114,17 +106,17 @@ mod tests {
         let s = view.layout(120);
         let wide = view.layout(660);
         let mut f = PageFocus::default();
-        assert!(f.step(&s, false));
+        assert!(f.step(&view, &s, false));
         let first = f.id;
         assert!(f.target(&s).unwrap().rects.len() > 1);
         assert!(f.target(&wide).is_some());
-        assert!(f.step(&s, false));
+        assert!(f.step(&view, &s, false));
         assert_ne!(f.id, first);
-        assert!(!f.step(&s, false));
+        assert!(!f.step(&view, &s, false));
         assert!(f.id.is_none());
-        assert!(f.step(&s, true));
-        assert!(f.step(&s, true));
+        assert!(f.step(&view, &s, true));
+        assert!(f.step(&view, &s, true));
         assert_eq!(f.id, first);
-        assert!(!f.step(&s, true));
+        assert!(!f.step(&view, &s, true));
     }
 }
