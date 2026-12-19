@@ -149,6 +149,7 @@ struct Pending {
     preparing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
     draft_edited: bool,
+    history: Option<model::WebHistory>,
     response: Receiver<LoadResult>,
 }
 impl Drop for Pending {
@@ -331,7 +332,33 @@ impl App {
         self.start_https(result);
         true
     }
+    pub(super) fn restore_uncached_https_tab(&mut self) -> bool {
+        let history = self.browser.uncached_active_web();
+        self.restore_https_entry(history)
+    }
+    pub(super) fn restore_uncached_https_history(&mut self, delta: i32) -> bool {
+        let history = self.browser.uncached_web_history(delta);
+        self.restore_https_entry(history)
+    }
+    fn restore_https_entry(&mut self, plan: Option<model::WebHistory>) -> bool {
+        let Some(history) = plan else {
+            return false;
+        };
+        let Some(worker) = &self.lab.worker else {
+            return false;
+        };
+        let target = worker.origin.typed(&history.address);
+        self.start_https_in_history(target, Some(history));
+        true
+    }
     fn start_https(&mut self, target: Result<Url, Error>) {
+        self.start_https_in_history(target, None);
+    }
+    fn start_https_in_history(
+        &mut self,
+        target: Result<Url, Error>,
+        history: Option<model::WebHistory>,
+    ) {
         self.cancel_https();
         self.clear_https_error();
         let target = match target {
@@ -341,9 +368,15 @@ impl App {
                 return;
             }
         };
-        self.enqueue_https(target.clone(), Load::Network(target), false);
+        self.enqueue_https(target.clone(), Load::Network(target), false, history);
     }
-    fn enqueue_https(&mut self, original: Url, load: Load, draft_edited: bool) {
+    fn enqueue_https(
+        &mut self,
+        original: Url,
+        load: Load,
+        draft_edited: bool,
+        history: Option<model::WebHistory>,
+    ) {
         let Some(worker) = self.lab.worker.as_ref() else {
             return;
         };
@@ -352,10 +385,13 @@ impl App {
         let preparing = Arc::new(AtomicBool::new(false));
         let tab = self.browser.active();
         let viewport = self.ui.upgrade().and_then(|u| Target::screen(self, &u));
-        let current = tab
-            .place()
-            .web_address()
-            .map(|addr| (addr.to_owned(), tab.stored_scroll().unwrap_or(tab.scroll)));
+        let current = if let Some(step) = &history {
+            step.scroll.map(|y| (step.address.clone(), y))
+        } else {
+            tab.place()
+                .web_address()
+                .map(|addr| (addr.to_owned(), tab.stored_scroll().unwrap_or(tab.scroll)))
+        };
         self.lab.pending = Some(Pending {
             target: original,
             tab: tab.id,
@@ -363,6 +399,7 @@ impl App {
             preparing: preparing.clone(),
             canceled: canceled.clone(),
             draft_edited,
+            history,
             response,
         });
         worker.enqueue(Job {
@@ -393,7 +430,7 @@ impl App {
         self.sync_views(!draft_edited);
     }
     pub(super) fn poll_https(&mut self) {
-        let (original, draft_edited, result) = match self.lab.pending.as_ref() {
+        let (original, draft_edited, history, result) = match self.lab.pending.as_ref() {
             None => return,
             Some(p)
                 if p.tab != self.browser.active().id
@@ -403,11 +440,12 @@ impl App {
                 return;
             }
             Some(p) => match p.response.try_recv() {
-                Ok(v) => (p.target.clone(), p.draft_edited, v),
+                Ok(v) => (p.target.clone(), p.draft_edited, p.history.clone(), v),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => (
                     p.target.clone(),
                     p.draft_edited,
+                    p.history.clone(),
                     Err(Failure {
                         reason: Error::WorkerUnavailable,
                         at: p.target.clone(),
@@ -428,14 +466,21 @@ impl App {
                         // This consumes the old layout, not the verified document.
                         // No extra network and no fallback layout on the UI thread.
                         self.lab.geometry_retries = self.lab.geometry_retries.saturating_add(1);
-                        self.enqueue_https(original, Load::Reflow(article, view), draft_edited);
+                        self.enqueue_https(
+                            original,
+                            Load::Reflow(article, view),
+                            draft_edited,
+                            history,
+                        );
                         return;
                     }
                     layout = None;
                 }
                 let skipped = article.missing_assets;
-                let prepared = self.browser.open_web_with_view(article, view);
-                self.commit_https_view(Ok(Some(prepared)), skipped, layout, draft_edited);
+                let prepared = self
+                    .browser
+                    .open_web_with_view(article, view, history.as_ref());
+                self.commit_https_view(prepared.map(Some), skipped, layout, draft_edited);
             }
             Err(ref f) if f.reason == Error::Superseded => {}
             Err(Failure { reason, at }) => {
@@ -487,6 +532,15 @@ impl App {
         }
         if back {
             self.clear_https_error();
+            if self.view.is_none() && self.browser.active().place().web_address().is_some() {
+                if self.browser.active().can_back() {
+                    return false; // Back should leave the unmounted history entry.
+                }
+                if let Ok(v) = self.browser.open_place(model::Place::New) {
+                    self.reset_view(v);
+                    self.save();
+                }
+            }
             self.sync_views(true);
             self.restore_content_focus();
         }
@@ -504,7 +558,7 @@ impl App {
                 }
             }
             "back" => {
-                self.leave_https_error(true);
+                self.handle("back");
             }
             "retry" => {
                 if let Some(address) = page.retry() {

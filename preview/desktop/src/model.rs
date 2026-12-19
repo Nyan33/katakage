@@ -24,6 +24,15 @@ pub(super) fn web_document_key(s: &str) -> &str {
     s.split_once('#').map_or(s, |(url, _)| url)
 }
 #[cfg(feature = "https-lab")]
+#[derive(Clone)]
+pub(super) struct WebHistory {
+    from: usize,
+    to: usize,
+    pub(super) address: String,
+    pub(super) scroll: Option<i32>,
+}
+
+#[cfg(feature = "https-lab")]
 fn bounded_web_cache_prefix(charges: impl IntoIterator<Item = usize>) -> usize {
     const CACHE_CHARGE_LIMIT: usize = 24 * 1024 * 1024;
     let mut running = 0usize;
@@ -170,6 +179,9 @@ impl Tab {
     }
     pub fn can_back(&self) -> bool {
         self.cursor > 0
+    }
+    fn travel_index(&self, delta: i32) -> usize {
+        (self.cursor as i32 + delta).clamp(0, self.trail.len() as i32 - 1) as usize
     }
     pub fn can_forward(&self) -> bool {
         self.cursor + 1 < self.trail.len()
@@ -614,13 +626,53 @@ impl Browser {
             .any(|(identity, saved, _)| *identity == self.active().container && saved == key)
     }
     #[cfg(feature = "https-lab")]
+    pub(super) fn uncached_active_web(&self) -> Option<WebHistory> {
+        let t = self.active();
+        let address = t.place().web_address()?;
+        if self.has_web_document(address) {
+            return None;
+        }
+        Some(WebHistory {
+            from: t.cursor,
+            to: t.cursor,
+            address: address.to_owned(),
+            scroll: t.stored_scroll(),
+        })
+    }
+
+    #[cfg(feature = "https-lab")]
+    pub(super) fn uncached_web_history(&self, delta: i32) -> Option<WebHistory> {
+        let t = self.active();
+        let to = t.travel_index(delta);
+        let address = t.trail[to].web_address()?;
+        if to == t.cursor || self.has_web_document(address) {
+            return None;
+        }
+        Some(WebHistory {
+            from: t.cursor,
+            to,
+            address: address.to_owned(),
+            scroll: t.offsets.get(to).copied().flatten(),
+        })
+    }
+
+    #[cfg(feature = "https-lab")]
     pub(crate) fn open_web_with_view(
         &mut self,
         article: super::lab_transport::Article,
         view: View,
-    ) -> View {
+        history: Option<&WebHistory>,
+    ) -> Result<View, String> {
         use std::sync::Arc;
-        let container = self.active().container;
+        let t = self.active();
+        if let Some(step) = history {
+            if t.cursor != step.from
+                || t.trail.get(step.to).and_then(Place::web_address) != Some(&step.address)
+            {
+                return Err("The previous page changed before its response arrived.".into());
+            }
+        }
+        let container = t.container;
         let address = article.url.as_str().to_owned();
         let key = web_document_key(&address).to_owned();
         self.web_documents
@@ -630,8 +682,20 @@ impl Browser {
         let keep =
             bounded_web_cache_prefix(self.web_documents.iter().map(|(_, _, a)| a.cache_charge()));
         self.web_documents.truncate(keep);
-        self.commit_place(Place::Web(address), Some(&view));
-        view
+        let place = Place::Web(address);
+        if let Some(step) = history {
+            let t = self.active_mut();
+            t.set_scroll(t.scroll);
+            t.cursor = step.to;
+            if t.trail[t.cursor] != place {
+                t.trail[t.cursor] = place;
+                t.offsets[t.cursor] = None;
+            }
+            Self::update(t, Some(&view));
+        } else {
+            self.commit_place(place, Some(&view));
+        }
+        Ok(view)
     }
     pub fn load(&self, p: &Place) -> Result<Option<View>, String> {
         #[cfg(feature = "https-lab")]
@@ -694,7 +758,7 @@ impl Browser {
     }
     pub fn travel(&mut self, direction: i32) -> Result<Option<View>, String> {
         let t = self.active();
-        let n = (t.cursor as i32 + direction).clamp(0, t.trail.len() as i32 - 1) as usize;
+        let n = t.travel_index(direction);
         let v = self.load(&t.trail[n])?;
         let t = self.active_mut();
         t.set_scroll(t.scroll);

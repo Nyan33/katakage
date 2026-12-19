@@ -91,7 +91,11 @@ chain and server-name checks still apply.
   eight cached articles across the lab session without parsing their HTML
   again. The cache's estimated total charge is also limited (HTML, node
   metadata, resources and reusable CSS programs); it is not an RSS claim.
-  An older evicted document can be typed again. No remote URL or title is written to a local profile,
+  Back or Forward to an evicted entry reloads its approved address without
+  inserting another entry; the previously saved offset is restored if the
+  final location is the same. Selecting an evicted tab reloads its own page;
+  the previous tab's frame and accessibility tree are cleared before it loads.
+  No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab. The transport also retains
   separate TLS/HTTP client instances per active identity container (at most
   six), with an expiring idle connection per origin. Moving a tab between

@@ -451,6 +451,14 @@ impl App {
         self.scene = None;
         self.clean_frame = None;
         self.size = (0, 0);
+        self.semantic_viewport = None;
+        self.semantic_generation = self.semantic_generation.wrapping_add(1);
+        // No previously mounted frame or provider node may be left in an
+        // empty tab (including while an evicted web tab is being restored).
+        if let Some(u) = self.ui.upgrade() {
+            u.set_page_image(slint::Image::default());
+            u.set_page_semantics(rows(Vec::new()));
+        }
         self.panel.clear();
         self.notice.clear();
         self.query.clear();
@@ -461,6 +469,10 @@ impl App {
             Ok(v) => self.reset_view(v),
             Err(_) => {
                 self.reset_view(None);
+                #[cfg(feature = "https-lab")]
+                if self.restore_uncached_https_tab() {
+                    return;
+                }
                 self.notice = if self.browser.active().place().web_address().is_some() {
                     "This lab page is no longer in memory. Choose Reload to request it again."
                 } else {
@@ -1161,7 +1173,12 @@ impl App {
                 if self.leave_https_error(act == "back") {
                     return Ok(());
                 }
-                let v = self.browser.travel(if act == "back" { -1 } else { 1 })?;
+                let direction = if act == "back" { -1 } else { 1 };
+                #[cfg(feature = "https-lab")]
+                if self.restore_uncached_https_history(direction) {
+                    return Ok(());
+                }
+                let v = self.browser.travel(direction)?;
                 self.reset_view(v);
                 sync_addr = true;
                 focus = self.browser.active().place() == &Place::New;

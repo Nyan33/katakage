@@ -287,6 +287,8 @@ struct Flow {
     tabs_before: usize,
     old_tab: model::Id,
     resize_sent: bool,
+    history_number: usize,
+    history_scroll: i32,
 }
 impl Flow {
     fn new(port: u16, scenario: Scenario) -> Self {
@@ -300,6 +302,8 @@ impl Flow {
             tabs_before: 0,
             old_tab: 0,
             resize_sent: false,
+            history_number: 0,
+            history_scroll: 0,
         }
     }
     fn tick(
@@ -969,14 +973,146 @@ impl Flow {
                 page(u, app, &second, "Inland contour lines")?;
                 native_back(u, false);
             }
-            _ => {
+            41 => {
                 page(
                     u,
                     app,
                     &format!("{}/base/entry#reference-section", self.origin),
                     "Reference details",
                 )?;
-                println!("PASS approved same-origin base, retained response address and fragment, along with isolation, error views and cancellation.");
+                enter(u, &format!("{}/evicted-tab", self.origin))?;
+            }
+            42 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/evicted-tab", self.origin),
+                    "Old tab's own observation",
+                )?;
+                self.old_tab = app.borrow().browser.active().id;
+                chord(u, Key::Control, "t");
+                expect(
+                    app.borrow().browser.active().id != self.old_tab,
+                    "New Tab did not create an independent browsing entry",
+                )?;
+                enter(u, &format!("{}/history/0", self.origin))?;
+            }
+            43 => {
+                let i = self.history_number;
+                page(
+                    u,
+                    app,
+                    &format!("{}/history/{i}", self.origin),
+                    &format!("Archive page {i}"),
+                )?;
+                if i == 0 {
+                    key(u, Key::End.into());
+                    self.history_scroll = app.borrow().browser.active().scroll;
+                    expect(
+                        self.history_scroll > 30,
+                        "fixture did not reach a meaningful scroll offset",
+                    )?;
+                }
+                if i < 8 {
+                    self.history_number += 1;
+                    enter(
+                        u,
+                        &format!("{}/history/{}", self.origin, self.history_number),
+                    )?;
+                    return Ok(false);
+                }
+            }
+            44 => {
+                for i in (1..=7).rev() {
+                    native_back(u, false);
+                    page(
+                        u,
+                        app,
+                        &format!("{}/history/{i}", self.origin),
+                        &format!("Archive page {i}"),
+                    )?;
+                    expect(
+                        !app.borrow().https_pending(),
+                        "warm history unexpectedly requested the server",
+                    )?;
+                }
+                native_back(u, false);
+                expect(app.borrow().https_pending()
+                    && u.get_address().as_str() == format!("{}/history/1", self.origin),
+                    "Back did not fetch the evicted page without changing the last verified address")?;
+            }
+            45 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/history/0", self.origin),
+                    "Archive page 0",
+                )?;
+                expect(
+                    app.borrow().browser.active().scroll == self.history_scroll
+                        && u.get_forward_enabled(),
+                    "Refetch failed to restore scroll and the original Forward history",
+                )?;
+                native_back(u, true);
+                expect(
+                    app.borrow().https_pending(),
+                    "Forward must refetch the next evicted history entry",
+                )?;
+            }
+            46 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/history/1", self.origin),
+                    "Archive page 1",
+                )?;
+                expect(
+                    u.get_forward_enabled(),
+                    "Forward refetch wrongly appended a new history entry",
+                )?;
+                native_back(u, false);
+            }
+            47 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/history/0", self.origin),
+                    "Archive page 0",
+                )?;
+                expect(
+                    !app.borrow().https_pending(),
+                    "a now-cached page needed an extra request",
+                )?;
+                let tabs = u.get_tabs();
+                let (i, tab) = tabs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, x)| x.id == self.old_tab as i32)
+                    .ok_or("The old tab is missing from the actual tab rail")?;
+                click(
+                    u,
+                    24.,
+                    80. + i as f32 * 40. + if tab.below_divider { 8. } else { 0. },
+                );
+                let b = app.borrow();
+                expect(b.browser.active().id == self.old_tab && b.https_pending()
+                    && b.view.is_none() && b.scene.is_none() && b.clean_frame.is_none()
+                    && u.get_page_image().size().width == 0 && u.get_page_semantics().row_count() == 0,
+                    "Selecting an evicted tab did not clear the other tab's frame and semantic provider")?;
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/evicted-tab", self.origin),
+                    "Old tab's own observation",
+                )?;
+                expect(
+                    app.borrow().browser.active().id == self.old_tab,
+                    "Restored the wrong tab",
+                )?;
+                frame("08-restored-evicted-tab.png")?;
+                println!("PASS real tab click clears the old frame/accessibility and refetches only its own evicted page; Back/Forward preserve history and scroll.");
                 return Ok(true);
             }
         }
