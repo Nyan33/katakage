@@ -1461,7 +1461,14 @@ pub fn chooser(out: &Path) -> Result<(), String> {
         dir: RefCell<PathBuf>,
     }
     impl picker::DocumentPicker for Choose {
-        fn pick(&self, _: &ShellWindow, dir: &Path, done: ReturnPath) -> Result<(), String> {
+        fn pick(
+            &self,
+            _: &ShellWindow,
+            dir: &Path,
+            kind: picker::Kind,
+            done: ReturnPath,
+        ) -> Result<(), String> {
+            assert_eq!(kind, picker::Kind::Document);
             self.calls.set(self.calls.get() + 1);
             *self.dir.borrow_mut() = dir.into();
             *self.cb.borrow_mut() = Some(done);
@@ -1747,5 +1754,202 @@ pub fn choices(out: &Path) -> Result<(), String> {
         "reload failed to restore authored defaults",
     )?;
     println!("PASS local HTML controls: clicked labels, Tab/Space, disabled choice, radio exclusivity, retained state in original tab only, reload defaults. No submission/network/storage.");
+    Ok(())
+}
+
+/// OS dialogs are injected, but these actions use the actual menu, keyboard and document loader.
+pub fn folders(out: &Path) -> Result<(), String> {
+    use slint::Model;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).map_err(|e| e.to_string())?;
+    let u = ShellWindow::new().map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let old = tmp.path().join("first");
+    let fresh = tmp.path().join("second");
+    fs::create_dir_all(&old)
+        .and_then(|_| fs::create_dir_all(&fresh))
+        .map_err(|e| e.to_string())?;
+    let first = old.join("notes.html");
+    let second = fresh.join("notes.html");
+    fs::write(
+        &first,
+        "<title>Old sketchbook</title><h1>Private first folder</h1>",
+    )
+    .and_then(|_| {
+        fs::write(
+            &second,
+            "<title>Second sketchbook</title><h1>New folder</h1>",
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    type Done = Box<dyn FnOnce(Option<PathBuf>)>;
+    #[derive(Default)]
+    struct Picker(RefCell<Option<(picker::Kind, Done)>>);
+    impl picker::DocumentPicker for Picker {
+        fn pick(
+            &self,
+            _u: &ShellWindow,
+            _dir: &Path,
+            k: picker::Kind,
+            done: Done,
+        ) -> Result<(), String> {
+            if self.0.borrow().is_some() {
+                return Err("duplicate chooser".into());
+            }
+            *self.0.borrow_mut() = Some((k, done));
+            Ok(())
+        }
+    }
+    let adapter = Rc::new(Picker::default());
+    let last_take = std::cell::Cell::new(0usize);
+    let take = |kind| -> Result<Done, String> {
+        let step = last_take.get() + 1;
+        last_take.set(step);
+        let (actual, cb) = adapter.0.borrow_mut().take().ok_or_else(|| {
+            format!(
+                "no chooser at step {step}, panel={}, notice={}",
+                u.get_panel(),
+                u.get_notice()
+            )
+        })?;
+        expect(actual == kind, "wrong chooser kind")?;
+        Ok(cb)
+    };
+    let a = Rc::new(RefCell::new(App::new(&u, &first, true)?));
+    let prof = tmp.path().join("profile");
+    a.borrow_mut().bind_profile(Profile(prof.clone()), true);
+    wire_with_picker(&u, &a, adapter.clone());
+    u.show().map_err(|e| e.to_string())?;
+    u.window().set_size(LogicalSize::new(850., 600.));
+    u.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    a.borrow_mut().sync_views(true);
+    u.invoke_action("bookmark".into());
+    let select_folder = |save: Option<&str>| -> Result<(), String> {
+        click(&u, 25., 546.);
+        expect(
+            u.get_panel() == "menu",
+            "ellipsis did not open the actual menu",
+        )?;
+        let menu = u.get_menu_items();
+        let row = (0..menu.row_count())
+            .find(|&n| {
+                menu.row_data(n)
+                    .is_some_and(|r| r.action == "choose-folder")
+            })
+            .ok_or("folder selection missing from actual menu")?;
+        if let Some(name) = save {
+            scene(&off, &u, &a, out, name)?;
+        }
+        let h = (66. + 36. * menu.row_count() as f32).min(582.);
+        click(&u, 126., 600. - 10. - h + 47. + row as f32 * 36. + 17.);
+        Ok(())
+    };
+    select_folder(Some("01-menu.png"))?;
+    take(picker::Kind::Folder)?(None);
+    expect(
+        a.borrow().browser.active().title == "Old sketchbook",
+        "Cancel lost the active document",
+    )?;
+    select_folder(None)?;
+    take(picker::Kind::Folder)?(Some(first.clone()));
+    expect(
+        a.borrow().browser.active().title == "Old sketchbook" && u.get_notice().contains("folder"),
+        "a file was accepted as a directory",
+    )?;
+    // A regular file cannot hold a writable profile directory on any platform,
+    // even when a test process happens to have elevated privileges.
+    let bad_profile = tmp.path().join("not-a-directory");
+    fs::write(&bad_profile, b"preserve").map_err(|e| e.to_string())?;
+    a.borrow_mut().profile = Some(Profile(bad_profile.clone()));
+    select_folder(None)?;
+    take(picker::Kind::Folder)?(Some(fresh.clone()));
+    expect(
+        a.borrow().browser.active().title == "Old sketchbook"
+            && a.borrow().browser.bookmarks.len() == 1
+            && u.get_notice().contains("Nothing was changed")
+            && fs::read(&bad_profile).map_err(|e| e.to_string())? == b"preserve",
+        "failed durable save lost the old folder's state or altered an unrelated file",
+    )?;
+    a.borrow_mut().profile = Some(Profile(prof.clone()));
+    chord(&u, Key::Control, "o");
+    take(picker::Kind::Document)?(Some(second.clone()));
+    expect(
+        a.borrow().browser.active().title == "Old sketchbook",
+        "Ctrl+O widened scope before permission",
+    )?;
+    select_folder(None)?;
+    take(picker::Kind::Folder)?(Some(fresh.clone()));
+    {
+        let b = a.borrow();
+        expect(
+            b.browser.document_root() == fresh.canonicalize().unwrap()
+                && b.browser.tabs.len() == 1
+                && b.browser.active().place() == &Place::New,
+            "fresh root did not start as a blank independent tab",
+        )?;
+        expect(
+            b.browser.bookmarks.is_empty()
+                && b.browser.completions("old", false).is_empty()
+                && b.view.is_none()
+                && b.icons.is_empty()
+                && b.query.is_empty()
+                && b.document_states.is_empty(),
+            "old root retained a document, icon, query or bookmark",
+        )?;
+        expect(
+            u.get_page_semantics().row_count() == 0 && u.get_page_image().size().width == 0,
+            "old page projection survived the root change",
+        )?;
+    }
+    key(&u, "r".into());
+    expect(
+        u.get_address() == "r",
+        "new root failed to focus the real address field",
+    )?;
+    scene(&off, &u, &a, out, "02-new-root.png")?;
+    chord(&u, Key::Control, "o");
+    take(picker::Kind::Document)?(Some(first.clone()));
+    expect(
+        a.borrow().view.is_none(),
+        "original document remained authorized after changing folder",
+    )?;
+    chord(&u, Key::Control, "o");
+    take(picker::Kind::Document)?(Some(second.clone()));
+    expect(
+        a.borrow().browser.active().title == "Second sketchbook",
+        "same-named file in the selected folder was not loaded",
+    )?;
+    scene(&off, &u, &a, out, "03-open-second.png")?;
+    // A previous callback must not consume or overwrite a NEW root's valid pending dialog.
+    chord(&u, Key::Control, "o");
+    let stale = take(picker::Kind::Document)?;
+    a.borrow_mut().choose_root(&old)?;
+    expect(
+        a.borrow().browser.active().place() == &Place::New
+            && a.borrow().browser.bookmarks.len() == 1,
+        "returning to root lost its saved bookmark or opened an old page",
+    )?;
+    chord(&u, Key::Control, "o");
+    let live = take(picker::Kind::Document)?;
+    stale(Some(second));
+    expect(
+        a.borrow().pending_document.is_some() && a.borrow().view.is_none(),
+        "stale callback canceled the current root's chooser",
+    )?;
+    live(Some(first));
+    expect(
+        a.borrow().browser.active().title == "Old sketchbook",
+        "live chooser was overwritten by a stale one",
+    )?;
+    let stored = Profile(prof)
+        .read()?
+        .ok_or("scoped sessions were not saved")?;
+    expect(
+        stored.sessions.len() == 2,
+        "the two scopes were not saved independently",
+    )?;
+    println!("PASS explicit folder chooser: actual menu click; cancel and non-folder safe; fresh scoped tabs, address focus and no old bookmarks, suggestions, paint or accessibility tree; same-named documents isolated, stale callbacks ignored, original bookmarks retained upon explicit return. Injected dialog, not a native OS picker test.");
     Ok(())
 }

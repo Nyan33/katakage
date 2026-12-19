@@ -68,6 +68,7 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --tab-smoke out/tabs
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --address-smoke out/address
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --chooser-smoke out/chooser
+      - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --folder-smoke out/folder
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --choice-smoke out/choices
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --semantic-smoke out/semantics
       - if: runner.os == 'Linux'

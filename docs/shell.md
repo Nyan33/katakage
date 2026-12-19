@@ -95,3 +95,7 @@ Middle-click or Ctrl/Cmd-click opens a local link in a background tab with the s
 The native accessibility build enables Slint/Winit's AccessKit backend. The document exposes its visible headings as named text with a heading-level description and links as named actionable buttons. They are not native HTML heading/link roles or a complete web accessibility tree. `--semantic-smoke` exercises the component; `tests/native_accessibility_windows.ps1` separately requires the operating system UI Automation provider to locate and invoke actual shell controls. A passing component test is not a screen-reader or physical IME test.
 
 The ordinary Ctrl+O component smoke selects an authored local article, paints it, changes only the font family in its disposable fixture, and verifies a changed render after F5. It does not change the default UI or clock font.
+
+### Choose a local project folder
+
+Menu → **Open local folder…** selects one folder with the platform's folder chooser. A new folder starts on a focused, blank tab; no index file is required, and the folder is not scanned. Ctrl/Cmd+O opens HTML only *inside* the currently selected folder. Selecting another folder never grants that document command access to both. Returning explicitly to a previously selected folder restores only its own bookmarks and tabs, with a blank tab in front; appearance and clock preferences are shared. Cancel or an invalid selection leaves the current session alone. A restart does not grant access to another stored folder just because it appears in the profile.

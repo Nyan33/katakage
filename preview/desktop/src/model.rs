@@ -146,10 +146,49 @@ pub struct Browser {
 impl Browser {
     pub fn new(entry: &Path) -> Result<Self, String> {
         let view = View::open(entry)?;
+        let spellings = trusted_chooser_spellings(entry, &view.root);
+        Self::blank(view.root, view.page.path, spellings)
+    }
+    /// Only the explicit, parented system folder chooser calls this constructor.
+    /// No scan, index lookup or document load happens when selecting a folder.
+    pub fn from_selected_folder(folder: &Path) -> Result<Self, String> {
+        use std::path::Component;
+        if !folder.is_absolute()
+            || folder
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err("Choose an absolute local project folder.".into());
+        }
+        #[cfg(windows)]
+        if !matches!(folder.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err("Choose a local project folder, not a network or device path.".into());
+        }
+        let root = folder
+            .canonicalize()
+            .map_err(|_| "This folder is no longer available.")?;
+        if !root.is_dir() || root.parent().is_none() {
+            return Err("Choose a project folder, not a file or an entire drive.".into());
+        }
+        #[cfg(windows)]
+        if !matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err("The selected folder does not resolve to a local drive.".into());
+        }
+        let spellings = trusted_chooser_spellings(&folder.join("index.html"), &root);
+        let reference_base = root.join("index.html");
+        Self::blank(root, reference_base, spellings)
+    }
+    fn blank(
+        root: PathBuf,
+        entry: PathBuf,
+        chooser_spellings: Vec<PathBuf>,
+    ) -> Result<Self, String> {
         let mut b = Self {
-            chooser_spellings: trusted_chooser_spellings(entry, &view.root),
-            root: view.root,
-            entry: view.page.path,
+            chooser_spellings,
+            root,
+            entry,
             workspaces: vec![Workspace {
                 id: 0,
                 name: "Personal".into(),
@@ -1181,5 +1220,28 @@ mod chooser_paths {
         assert_eq!(b.active().title, "Leaf");
         b.travel(-1).unwrap();
         assert_eq!(b.active().title, "Notebook");
+    }
+}
+
+#[cfg(test)]
+mod selected_folders {
+    use super::*;
+    #[test]
+    fn chosen_empty_root_needs_no_index_and_folder_name_is_not_a_url_permission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("quiet");
+        std::fs::create_dir(&dir).unwrap();
+        let mut local = Browser::from_selected_folder(&dir).unwrap();
+        assert_eq!(local.active().place(), &Place::New);
+        assert!(local.bookmarks.is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let page = dir.join("page.html");
+        std::fs::write(&page, "<title>In this folder</title>").unwrap();
+        assert!(Browser::from_selected_folder(&page).is_err());
+        assert!(Browser::from_selected_folder(Path::new("relative")).is_err());
+        assert!(Browser::from_selected_folder(&dir.join("../quiet")).is_err());
+        assert!(Browser::from_selected_folder(dir.ancestors().last().unwrap()).is_err());
+        assert!(local.open_chosen(&page).is_ok());
+        assert_eq!(local.active().title, "In this folder");
     }
 }
