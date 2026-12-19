@@ -158,7 +158,9 @@ An owned synthetic article in the engine tests asserts a heading/section outline
 tables, figure geometry and pixels, and link destinations at narrow and wide
 viewports. Static infoboxes now reserve cells across rows and columns, stop
 spans at their row group, and keep table-row backgrounds below spanning text.
-Definitions and figure captions use separate readable blocks. Table tracks are
+Definitions and figure captions use separate readable blocks. Horizontal
+logical CSS margins, padding and size aliases use the authored LTR/RTL
+direction and share the ordinary physical-property cascade. Table tracks are
 still simplified; neither intrinsic column sizing nor full CSS table layout
 is claimed. It uses no Wikipedia content or public network. Common static
 adjacent/general sibling relationships, attribute prefix/suffix/substring

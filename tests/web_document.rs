@@ -132,6 +132,27 @@ fn an_owned_static_article_keeps_references_layout_and_selector_order() {
 }
 
 #[test]
+fn static_reading_can_mirror_logical_spacing_without_moving_glyph_hit_boxes() {
+    let source = r##"<style>.reading{padding-inline:5px 21px;padding-block-start:9px;text-align:left;}
+       .alternate{direction:rtl} .left{direction:ltr}
+       </style><section class="reading left"><a href="#left-note">Left article</a></section>
+       <section class="reading alternate"><a href="#right-note">Right article</a></section>
+       <p id="left-note">Left citation</p><p id="right-note">Right citation</p>"##;
+    let markup = WebMarkup::parse(source).unwrap();
+    let v = View::web(&markup, "Directions", Arc::new(StaticResources::default()));
+    for width in [360, 720] {
+        let scene = v.layout(width);
+        let at = |label| scene.find(label, 1).first().unwrap().bounds[0];
+        let left = at("Left article");
+        let right = at("Right article");
+        assert_eq!(right.x - left.x, 16);
+        assert!(right.y > left.y + left.h);
+        assert_eq!(scene.hit(left.x + 1, left.y + 1), Some("#left-note"));
+        assert_eq!(scene.hit(right.x + 1, right.y + 1), Some("#right-note"));
+    }
+}
+
+#[test]
 fn responsive_web_image_uses_received_src_when_the_selected_candidate_is_unavailable() {
     let source = r#"<h1>Reading illustration</h1><picture><source media="(min-width:500px)" srcset="undelivered.svg 2x">
     <img src="owned.svg" srcset="also-undelivered.svg 1000w" sizes="500px" alt="Replacement caption"></picture>"#;

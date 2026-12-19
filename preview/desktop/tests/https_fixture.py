@@ -220,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             case "/compressed-too-large":
                 self.send(200, "text/html", b" " * 2_000_001, compressed=True)
             case "/base/entry":
-                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' srcset='unavailable-large.png 1200w' sizes='600px' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p>")
+                self.send(200, "text/html", b"<head><title>Owned Base</title><base href='/articles/'><link rel=stylesheet href='palette.css'></head><h1>Owned base reading</h1><img src='map.png' srcset='unavailable-large.png 1200w' sizes='600px' width=132 height=64 alt='Coast map'><p><a href='#reference-section'>Read inline reference</a></p><h2 id=reference-section>Reference details</h2><p><a href='second.html'>Read selected article</a></p><table style='border-spacing:4px;width:95%'><caption>Owned survey</caption><tbody><tr><th rowspan=2>Highland district</th><td>May average</td></tr><tr><td>June average</td></tr></tbody><tbody><tr><th>Next district</th><td>July average</td></tr></tbody></table><p class=import-proof>Document grid proof</p><p class=main-wins>Root stylesheet priority</p><section dir=ltr class=align-proof>Western article example</section><section dir=rtl class=align-proof>Eastern article example</section>")
             case "/articles/palette.css":
                 self.send(302, "text/plain", b"", location="/styles/window/article.css")
             case "/styles/window/article.css":
@@ -231,7 +231,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "@import 'file:///synthetic-styles.css';"
                     "@import './article.css';"
                 ).encode("ascii")
-                self.send(200, "text/css", imports + CSS + b".main-wins{color:#9e86a2}")
+                self.send(200, "text/css", imports + CSS + b".main-wins{color:#9e86a2}.align-proof{padding-inline:4px 24px;padding-block-start:8px;text-align:left}")
             case "/styles/plate/theme.css":
                 self.send(200, "text/css", b"@import 'unsupported-nested.css'; .import-proof{color:#55ae87} .main-wins{color:#dc373b}")
             case "/articles/map.png":

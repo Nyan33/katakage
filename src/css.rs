@@ -316,6 +316,48 @@ const PAD: [&str; 4] = [
     "padding-bottom",
     "padding-left",
 ];
+const EDGE_PAIRS: [[&str; 2]; 4] = [
+    ["margin-inline-start", "margin-inline-end"],
+    ["margin-block-start", "margin-block-end"],
+    ["padding-inline-start", "padding-inline-end"],
+    ["padding-block-start", "padding-block-end"],
+];
+
+/// This engine currently lays out horizontal writing modes. Map author
+/// logical edges to the same ranked longhands as physical declarations.
+fn logical_key(key: &str, dir: Direction) -> &str {
+    let (start, end) = if dir == Direction::Rtl {
+        (1, 3)
+    } else {
+        (3, 1)
+    };
+    match key {
+        "margin-inline-start" => MARGIN[start],
+        "margin-inline-end" => MARGIN[end],
+        "margin-block-start" => MARGIN[0],
+        "margin-block-end" => MARGIN[2],
+        "padding-inline-start" => PAD[start],
+        "padding-inline-end" => PAD[end],
+        "padding-block-start" => PAD[0],
+        "padding-block-end" => PAD[2],
+        "inline-size" => "width",
+        "min-inline-size" => "min-width",
+        "max-inline-size" => "max-width",
+        "block-size" => "height",
+        "min-block-size" => "min-height",
+        "max-block-size" => "max-height",
+        _ => key,
+    }
+}
+fn declared_direction(value: &str, parent: Direction) -> Option<Direction> {
+    match value.to_ascii_lowercase().as_str() {
+        "rtl" => Some(Direction::Rtl),
+        "ltr" | "initial" => Some(Direction::Ltr),
+        "inherit" | "unset" => Some(parent),
+        _ => None,
+    }
+}
+
 fn component_words(v: &str) -> Vec<&str> {
     let mut start = 0;
     let mut nesting = 0u32;
@@ -409,6 +451,29 @@ fn decls(t: &str) -> Vec<Declaration> {
                 {
                     for (k, v) in part {
                         push(k, v)
+                    }
+                }
+            }
+            "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
+                let pairs = match k.as_str() {
+                    "margin-inline" => 0,
+                    "margin-block" => 1,
+                    "padding-inline" => 2,
+                    _ => 3,
+                };
+                let pair = component_words(value);
+                let valid = |v| {
+                    if pairs < 2 {
+                        Margin::parse(v).is_some()
+                    } else {
+                        Length::parse(v).is_some()
+                    }
+                };
+                if let [a] | [a, _] = pair.as_slice() {
+                    let b = pair.get(1).copied().unwrap_or(a);
+                    if valid(a) && valid(b) {
+                        push(EDGE_PAIRS[pairs][0], a);
+                        push(EDGE_PAIRS[pairs][1], b);
                     }
                 }
             }
@@ -673,13 +738,6 @@ fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
                 _ => return false,
             };
         }
-        "direction" => {
-            s.dir = match v {
-                "ltr" => Direction::Ltr,
-                "rtl" => Direction::Rtl,
-                _ => return false,
-            }
-        }
         "white-space" => {
             s.whitespace = match v {
                 "normal" => WhiteSpace::Normal,
@@ -897,10 +955,6 @@ impl Sheet {
         }
         match n.tag() {
             "th" | "caption" => s.align = Align::Center,
-            "dd" => {
-                let start = if s.dir == Direction::Rtl { 1 } else { 3 };
-                s.box_model.margin[start] = Margin::Length(Length::Px(26000));
-            }
             "dl" => {
                 s.box_model.margin[0] = Margin::Length(Length::Px(6000));
                 s.box_model.margin[2] = Margin::Length(Length::Px(6000));
@@ -975,10 +1029,21 @@ impl Sheet {
             })
             .chain(inline.iter().map(|d| (d, true, (0, 0, 0))));
         let mut local = palette_vars::Decls::new();
+        let mut direction_rank = None;
         for (i, (d, inside, sp)) in declarations.clone().enumerate() {
+            let priority = (d.important, inside, sp, i);
             if d.key.starts_with("--") {
-                palette_vars::consider(&mut local, &d.key, &d.value, (d.important, inside, sp, i));
+                palette_vars::consider(&mut local, &d.key, &d.value, priority);
+            } else if d.key == "direction" && direction_rank.is_none_or(|old| priority >= old) {
+                if let Some(dir) = declared_direction(&d.value, parent.dir) {
+                    direction_rank = Some(priority);
+                    s.dir = dir;
+                }
             }
+        }
+        if n.tag() == "dd" {
+            let start = if s.dir == Direction::Rtl { 1 } else { 3 };
+            s.box_model.margin[start] = Margin::Length(Length::Px(26000));
         }
         s.palette = parent.palette.cascade(&local);
         let mut rank: BTreeMap<String, (bool, bool, (u16, u16, u16), usize)> = BTreeMap::new();
@@ -988,10 +1053,13 @@ impl Sheet {
         let mut consider = |d: &Declaration, inline: bool, sp: (u16, u16, u16)| {
             idx += 1;
             let r = (d.important, inline, sp, idx);
+            if d.key == "direction" {
+                return;
+            }
             let key = if d.key == "background" {
                 "background-color"
             } else {
-                d.key.as_str()
+                logical_key(d.key.as_str(), s.dir)
             };
             if rank.get(key).is_some_and(|old| r < *old) {
                 return;
@@ -1089,6 +1157,41 @@ mod tests {
         );
         assert_eq!(s.color, Color(170, 187, 204));
         assert_eq!(s.box_model.block(200, 18).margin_t, 8);
+    }
+    #[test]
+    fn logical_edges_share_physical_cascade_in_fixed_writing_directions() {
+        let doc = Document::parse("<p id=r>Right</p><p id=l dir=ltr>Left</p>").unwrap();
+        let sheet = Sheet::parse(
+            "#r{ margin-inline:24px 12px; margin-block:4px 8px; padding-inline:5px 9px;
+                 padding-block:7px 11px; direction:RTL; max-inline-size:240px;
+                 margin-left:3px !important; padding-right:7px !important;
+                 padding-inline-start:13px !important; padding-block:50px broken;}
+              p{direction:ltr;margin-inline-start:77px;}
+              #l{padding-inline-start:15px; padding-left:5px; padding-inline-end:20px;
+                  inline-size:180px; block-size:44px; direction:inherit;}",
+        );
+        let at = |name| {
+            doc.nodes
+                .iter()
+                .position(|n| n.attr("id") == Some(name))
+                .unwrap()
+        };
+        let parent = Style::default();
+        let r = sheet.style(&doc, at("r"), &parent);
+        assert_eq!(r.dir, Direction::Rtl);
+        assert_eq!(r.box_model.max, Some(Length::Px(240000)));
+        let b = r.box_model.block(500, 18);
+        assert_eq!((b.margin_t, b.margin_b, b.margin_l), (4, 8, 3));
+        assert_eq!(r.box_model.margin[1], Margin::Length(Length::Px(24000)));
+        assert_eq!(b.pad, [7, 13, 11, 9]);
+        let l = sheet.style(&doc, at("l"), &parent);
+        assert_eq!(l.dir, Direction::Ltr);
+        assert_eq!(l.box_model.width, Some(Length::Px(180000)));
+        assert_eq!(l.box_model.block(500, 18).pad, [0, 20, 0, 5]);
+        assert_eq!(
+            l.box_model.vertical(None, Some(600), 18, 0).outer_height(0),
+            44
+        );
     }
     fn matching_positions(sheet: &Sheet, doc: &Document, id: Id, indexed: bool) -> Vec<usize> {
         let matches = |i: &usize| sheet.rules[*i].selector.matches(doc, id);

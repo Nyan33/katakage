@@ -1082,6 +1082,10 @@ impl Flow {
                     let may = at("May average")?;
                     let june = at("June average")?;
                     let next = at("Next district")?;
+                    let west = at("Western article example")?;
+                    let east = at("Eastern article example")?;
+                    expect(east.x - west.x == 20 && east.y > west.y,
+                        "Authenticated HTML did not mirror its logical padding in the real renderer")?;
                     expect(district.x < june.x && may.x == june.x && may.y < june.y && next.x < june.x && next.y > june.y,
                         "Verified article drew a rowspan over a neighboring row or beyond its group")?;
                     for (word, rgb) in [("Document", (85, 174, 135)), ("Root", (158, 134, 162))] {
