@@ -2335,6 +2335,7 @@ dependencies = [
  "katakage",
  "libc",
  "nix",
+ "percent-encoding",
  "raw-window-handle",
  "reqwest",
  "rfd",

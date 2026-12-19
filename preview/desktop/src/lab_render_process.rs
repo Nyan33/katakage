@@ -400,7 +400,8 @@ fn paint(spec: Spec, packet: Packet, origin: Origin) -> Result<Frame, Rejection>
         article
             .url
             .fragment()
-            .and_then(|f| scene.anchor(f))
+            .and_then(super::lab_transport::decoded_fragment)
+            .and_then(|f| scene.anchor(&f))
             .unwrap_or(0)
     } else {
         spec.scroll

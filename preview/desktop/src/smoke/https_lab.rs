@@ -552,10 +552,52 @@ impl Flow {
                         first_frame != last_frame,
                         "scrolling presented the previous viewport",
                     )?;
+                    key(u, Key::Home.into());
+                }
+                7 => {
+                    let hit = {
+                        let b = app.borrow();
+                        let sc = b.scene.as_ref().ok_or("missing archive projection")?;
+                        let published = sc
+                            .keyboard_links()
+                            .iter()
+                            .find(|l| l.accessible_name.as_deref() == Some("К описанию"))
+                            .ok_or("the Cyrillic section link is not visible at the top")?;
+                        let r = published.rects[0];
+                        (
+                            u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+                            u.get_page_origin_y()
+                                + (r.y + r.h / 2 - b.browser.active().scroll) as f32,
+                        )
+                    };
+                    click(u, hit.0, hit.1);
+                }
+                8 => {
+                    let fragment = url::Url::parse(&format!("{}/history/0#описание", self.origin))
+                        .map_err(|e| e.to_string())?;
+                    expected(fragment.as_str(), "Описание архива")?;
+                    let b = app.borrow();
+                    expect(
+                        b.browser.active().scroll > 200
+                            && b.scene.as_ref().is_some_and(|s| {
+                                s.outline().iter().any(|h| h.name == "Описание архива")
+                            }),
+                        "the isolated viewport did not reveal the Cyrillic anchor",
+                    )?;
+                    drop(b);
+                    frame("04b-isolated-cyrillic-anchor.png")?;
+                    native_back(u, false);
+                }
+                9 => {
+                    expected(&format!("{}/history/0", self.origin), "Archive page 0")?;
+                    expect(
+                        app.borrow().browser.active().scroll == 0,
+                        "Back after an isolated anchor did not restore the prior top position",
+                    )?;
                     u.window().set_size(LogicalSize::new(1140., 620.));
                     enter(u, &format!("{}/responsive", self.origin))?;
                 }
-                7 => {
+                10 => {
                     expected(
                         &format!("{}/responsive", self.origin),
                         "Responsive research notes",
@@ -572,7 +614,7 @@ impl Flow {
                     frame("05-isolated-wide.png")?;
                     u.window().set_size(LogicalSize::new(684., 580.));
                 }
-                8 => {
+                11 => {
                     let b = app.borrow();
                     let p = b
                         .view
@@ -601,7 +643,7 @@ impl Flow {
                     }
                     enter(u, &format!("{}/isolation-assets", self.origin))?;
                 }
-                9 => {
+                12 => {
                     expected(
                         &format!("{}/isolation-assets", self.origin),
                         "Restricted assets do not enter this page",
@@ -612,7 +654,7 @@ impl Flow {
                     drop(b);
                     enter(u, &format!("{}/cross", self.origin))?;
                 }
-                10 => {
+                13 => {
                     expected(
                         &format!("{}/isolation-assets", self.origin),
                         "Restricted assets do not enter this page",
@@ -623,7 +665,7 @@ impl Flow {
                     )?;
                     enter(u, &format!("{}/downgrade", self.origin))?;
                 }
-                11 => {
+                14 => {
                     expected(
                         &format!("{}/isolation-assets", self.origin),
                         "Restricted assets do not enter this page",
@@ -637,6 +679,7 @@ impl Flow {
                         "png_observed_in_actual_window": true, "same_origin_link_clicked": true,
                         "back_and_forward_used": true, "no_local_authority": true,
                         "keyboard_scrolled_and_changed_actual_pixels": true,
+                        "cyrillic_anchor_and_back_reuse_same_loaded_article": true,
                         "native_resize_reapplied_css_media_query": true,
                         "unsafe_asset_and_document_redirects_denied": true,
                         "isolated_renderer_landlock_abi": app.borrow().isolated_projection_abi(),

@@ -82,7 +82,13 @@ pub(super) fn prepare(
             .filter(|(address, _)| address == article.url.as_str())
             .map(|(_, y)| y)
             .or_else(|| view.projected().map(|p| p.offset()))
-            .or_else(|| article.url.fragment().and_then(|f| scene.anchor(f)))
+            .or_else(|| {
+                article
+                    .url
+                    .fragment()
+                    .and_then(super::lab_transport::decoded_fragment)
+                    .and_then(|f| scene.anchor(&f))
+            })
             .unwrap_or(0)
             .clamp(0, (scene.height - t.h).max(0));
         let surface = Surface::render_while_current(&scene, t.h, scroll, t.scale, canceled)

@@ -657,6 +657,16 @@ impl App {
             if model::web_document_key(current) == model::web_document_key(target.as_str())
                 && self.browser.has_web_document(target.as_str())
             {
+                #[cfg(target_os = "linux")]
+                if self
+                    .lab
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| w.lane == Lane::Isolated)
+                {
+                    self.start_https(Ok(target.clone()));
+                    return true;
+                }
                 let done = self
                     .browser
                     .open_place(model::Place::Web(target.as_str().to_owned()));
@@ -695,6 +705,16 @@ impl App {
                 let Ok(target) = worker.origin.typed(&step.address) else {
                     return false;
                 };
+                #[cfg(target_os = "linux")]
+                if worker.lane == Lane::Isolated {
+                    if let Some(retained) = self.browser.cached_isolated(target.as_str()) {
+                        self.cancel_https();
+                        self.clear_stopped_projection();
+                        self.clear_https_error();
+                        self.enqueue_https(target, Load::Retained(retained), false, history);
+                        return true;
+                    }
+                }
                 let Some(retained) = self.browser.retained_article_for_background(&target) else {
                     return false; // Small or same-document history stays immediate.
                 };
@@ -736,6 +756,28 @@ impl App {
                 return;
             }
         };
+        #[cfg(target_os = "linux")]
+        if self
+            .lab
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.lane == Lane::Isolated)
+            && self
+                .browser
+                .active()
+                .place()
+                .web_address()
+                .is_some_and(|current| {
+                    current != target.as_str()
+                        && model::web_document_key(current)
+                            == model::web_document_key(target.as_str())
+                })
+        {
+            if let Some(retained) = self.browser.cached_isolated(target.as_str()) {
+                self.enqueue_https(target, Load::Retained(retained), false, history);
+                return;
+            }
+        }
         self.enqueue_https(target.clone(), Load::Network(target), false, history);
     }
     fn enqueue_https(

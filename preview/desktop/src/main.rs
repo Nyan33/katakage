@@ -785,7 +785,14 @@ impl App {
         let t = self.browser.active();
         let off = t
             .stored_scroll()
-            .or_else(|| t.place().fragment().and_then(|f| s.anchor(f)))
+            .or_else(|| {
+                let fragment = t.place().fragment()?;
+                #[cfg(feature = "https-lab")]
+                if t.place().web_address().is_some() {
+                    return lab_transport::decoded_fragment(fragment).and_then(|f| s.anchor(&f));
+                }
+                s.anchor(fragment)
+            })
             .unwrap_or(t.scroll)
             .clamp(0, (s.height - h).max(0));
         self.browser.active_mut().set_scroll(off);

@@ -1,10 +1,12 @@
 # Controlled HTTPS reading milestone
 
-This is an isolated development fixture on the road to opening a real
+This is a private loopback development fixture on the road to opening a real
 Wikipedia article. It is not support for Wikipedia or the public web yet.
 Katakage still performs HTML parsing, style calculation, layout, paint, text
 selection and accessibility itself, with no Chromium or system webview.
-Rustls and Reqwest provide standard TLS validation and HTTP framing only.
+Rustls provides ordinary TLS certificate validation. The portable lab uses
+Reqwest for HTTP framing. The separately enabled Linux lane uses Hyper over a
+socket already opened by the fixed-endpoint broker. Neither is a public client.
 
 ## Verification
 
@@ -41,9 +43,13 @@ A successful test article has a browser-owned connection details button beside
 its exact committed address. It explains that the certificate was verified
 when the page loaded, not that the site or its content is safe. The button
 is absent on a different typed draft or an error; errors have their own
-Details action. The lab cannot produce DNS-not-found: its IPv4 loopback address is pinned, and
-an out-of-scope address, refusal or timeout is not classified as a negative DNS
-result.
+Details action. The ordinary lab pins its HTTPS address and does not resolve it.
+The dedicated DNS test sends real queries to its own authoritative TCP loopback
+resolver using Hickory, with no system fallback. It distinguishes authoritative
+NXDOMAIN, a name with no IPv4 answer, resolver failure and a positive lookup.
+Even a positive answer cannot authorize an HTTPS request. An address outside
+the fixture, a refusal, or a timeout is never presented as NXDOMAIN. Run just
+this address-field scenario with `https_fixture.py BINARY FRESH_OUTPUT --dns-only`.
 
 To open a manually launched fixture session with the special build, use
 `katakage-desktop --https-lab PORT ABSOLUTE_CA_PEM`, then type
@@ -56,6 +62,45 @@ sample manually using `https_fixture.py BINARY FRESH_OUTPUT --interactive`
 the ordinary field; it removes its ephemeral certificate directory and
 stops its loopback servers after the browser is closed. Automation must
 use verification mode instead of opening the interactive window.
+
+## Linux: fixed socket and confined renderer
+
+The explicit Linux mode is not used by the normal browser or by the portable
+test. It requires a working Landlock ABI of at least 6 and seccomp. If either
+policy cannot be installed, this mode stops rather than using the portable lane.
+
+* An unprivileged broker opens only the predeclared IPv4 loopback endpoint. The
+  transport gets an already connected TCP descriptor through its own private
+  channel. The worker cannot make sockets, dial even the approved endpoint
+  itself, open local files or create another process. It carries out ordinary
+  Rustls certificate and hostname verification over the received stream. The
+  approved origin, redirect and body limits still apply with this transport.
+* A different process parses and draws the approved static document. It has no
+  network descriptors and cannot make connections or open local files. A
+  default-deny syscall policy, packet deadline and resource limits apply before
+  it receives document bytes. The browser only consumes bounded raster pixels
+  and rechecks plain titles, headings and same-origin links with geometry. It
+  does not parse the remote HTML, stylesheets or encoded pictures in this mode.
+* Remote markup stays out of persistent profiles. Scrolling and viewport changes
+  can reuse the current tab's in-memory packet through the renderer instead of
+  making new network requests. There is deliberately no JavaScript, form or
+  extension support in this mode.
+
+The controlled Linux checks use the worker's real operating-system policy,
+throwaway files and exclusively owned loopback endpoints:
+
+~~~text
+python3 preview/desktop/tests/https_fixture.py BINARY FRESH_OUTPUT --renderer-only
+python3 preview/desktop/tests/https_fixture.py BINARY FRESH_OUTPUT --isolated-browser
+~~~
+
+Both modes can run offscreen. With a disposable X display, add --native to the
+second command to test the native address field, clickable projection and
+Back/Forward. The separate Linux policy fixture confirms file and TCP denial
+and checks that the no-dial worker reaches the approved owned listener only
+through the socket it receives. Windows and macOS portable fixture tests do not
+establish an equivalent operating-system sandbox there. None of these tests
+opens a live public site.
 
 ## Deliberate restrictions
 
@@ -90,16 +135,18 @@ use verification mode instead of opening the interactive window.
   container of the foreground tab. It starts no network while in the
   background, has no saved URL, and is rechecked when you select the tab.
   Only browser chrome actions keep their normal local authority. Remote documents and assets have no local path; the
-  child transport receives only one test port and PEM bytes, never the path to
-  the CA, a fixture directory or a profile. Its environment is cleared (apart
+  child transport receives the owned test port, optional separate DNS fixture
+  port, and PEM bytes, never the path to the CA, a fixture directory or a profile.
+  Its environment is cleared (apart
   from the Windows system directory needed by the native loader). Before any
   request it validates the address, standard TLS trust and all resource URLs.
   Bounded private pipes carry only navigations, cancellations, typed failures,
   and validated static response bytes. No JS, shell command, filesystem
   capability or network policy arrives in an HTTP response. The parent
-  validates the IPC receipt, origin and article's declared resource inventory,
-  then constructs its own document. This process boundary is not an OS
-  sandbox for the network process or the renderer. If the test child stops,
+  validates the IPC receipt and origin. The portable lane reconstructs the
+  document after checking its resource inventory. The explicit Linux lane
+  hands that inventory and rendering to the confined worker described above.
+  If the test child stops,
   the browser shows the committed page behind its own error and does not
   repeat the request. An explicit navigation or Retry can start a fresh
   transport at most twice, with the same pinned port and original CA
@@ -140,7 +187,8 @@ use verification mode instead of opening the interactive window.
   no-store`, it is retained only for live rendering of the active tab and
   discarded when you leave it. `no-cache` is handled conservatively the same
   way because the lab does not yet support conditional revalidation. Same-page
-  anchors do not fetch again; Back from a different page gets a new response.
+  anchors do not fetch again; Back only requests a new response when the stored
+  entry is not available for reuse.
   No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab. The transport also retains
   separate TLS/HTTP client instances per active identity container (at most

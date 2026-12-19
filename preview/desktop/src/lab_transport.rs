@@ -155,6 +155,16 @@ impl Origin {
         self.approve(base.join(reference).map_err(|_| Error::InvalidUrl)?)
     }
 }
+pub(super) fn decoded_fragment(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?;
+    if decoded.len() > MAX_URL || decoded.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(decoded)
+}
+
 fn parse_https_address(raw: &str) -> Result<Url, Error> {
     let raw = raw.trim();
     strict_reference(raw)?;

@@ -8,11 +8,12 @@ description = "Native local-fixture shell for the Katakage engine"
 
 [features]
 default = []
-https-lab = ["dep:bytes", "dep:flate2", "dep:hickory-resolver", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:nix", "dep:reqwest", "dep:rustls", "dep:seccompiler", "dep:tokio", "dep:tokio-rustls", "dep:url"]
+https-lab = ["dep:bytes", "dep:flate2", "dep:hickory-resolver", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:nix", "dep:percent-encoding", "dep:reqwest", "dep:rustls", "dep:seccompiler", "dep:tokio", "dep:tokio-rustls", "dep:url"]
 qa-local-apps = ["dep:raw-window-handle"]
 
 [dependencies]
 bytes = { version = "=1.12.2", optional = true }
+percent-encoding = { version = "=2.3.2", optional = true }
 # Both the on-wire bytes and the decoded representation are bounded before rendering.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 # A real resolver for the dedicated, owned loopback DNS test, with no system resolver fallback.

@@ -275,7 +275,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.send(404, "text/html", b"<title>No archive for this request</title>")
                 body = f"<title>Archive {number}</title><h1>Archive page {number}</h1>"
                 if number == 0:
+                    body += '<p><a href="#описание">К описанию</a></p>'
                     body += "".join(f"<p>Archive description line {i}. This is a repeatable scrollbar test.</p>" for i in range(65))
+                    body += '<h2 id="описание">Описание архива</h2><p>Краткая заметка в конце статьи.</p>'
                 self.send(200, "text/html", body.encode())
             case "/complex-line":
                 self.send(200, "text/html", b"<title>Static long-line test</title><p>" + b"R" * 34_000 + b"</p>")
