@@ -11,7 +11,7 @@ component WindowTriangle inherits Rectangle {
     callback activated;
     callback shortcut(KeyEvent) -> EventResult;
     private property <bool> reveal: root.group-hot || key.has-focus;
-    width:26px;height:23px;
+    width:28px;height:23px;
     background:transparent;
     accessible-role:button;
     accessible-label:root.label;
@@ -20,19 +20,19 @@ component WindowTriangle inherits Rectangle {
     forward-focus:key;
 
     Rectangle {
-        x:2px;y:1px;width:22px;height:21px;border-radius:6px;
+        x:(parent.width - self.width)/2;y:1px;width:22px;height:21px;border-radius:6px;
         background:transparent;
         border-width:key.has-focus ? 1px : 0px;
         border-color:#f6ccdb;
     }
     Image {
-        x:3.5px;y:1.5px;width:19px;height:19px;
+        x:(parent.width - self.width)/2;y:1.5px;width:19px;height:19px;
         source:@image-url("icons/window-triangle.svg");
         colorize:root.reveal ? root.tint : #777479;
         accessible-role:none;
     }
     Image {
-        x:7px;y:7px;width:12px;height:12px;
+        x:(parent.width - self.width)/2;y:7px;width:12px;height:12px;
         source:root.symbol;visible:root.reveal;
         colorize:#2a2328;accessible-role:none;
     }
@@ -57,32 +57,32 @@ export component WindowCommandStrip inherits Rectangle {
     in property <bool> live;
     in property <bool> maximized;
     out property <bool> hot:root.live && (group-hover.has-hover || close.hot || minimize.hot || maximize.hot);
-    out property <int> focused:!root.live ? -1 : close.focused ? 0 : minimize.focused ? 1 : maximize.focused ? 2 : -1;
+    out property <int> focused:!root.live ? -1 : minimize.focused ? 0 : maximize.focused ? 1 : close.focused ? 2 : -1;
     callback command(string);
     callback shortcut(KeyEvent) -> EventResult;
     background:#222023;
 
     group-hover:=TouchArea {
-        x:6px;y:0px;width:78px;height:parent.height;enabled:root.live;
-        close:=WindowTriangle {
-            x:0px;y:0px;live:root.live;group-hot:root.hot;
-            label:"Close window";tint:#ee89ae;symbol:@image-url("icons/window-close.svg");
-            activated=>{root.command("close");} shortcut(ev)=>{root.shortcut(ev)}
-        }
+        x:parent.width - self.width - 6px;y:0px;width:84px;height:parent.height;enabled:root.live;
         minimize:=WindowTriangle {
-            x:26px;y:0px;live:root.live;group-hot:root.hot;
+            x:0px;y:0px;live:root.live;group-hot:root.hot;
             label:"Minimize window";tint:#e4b776;symbol:@image-url("icons/window-minimize.svg");
             activated=>{root.command("minimize");} shortcut(ev)=>{root.shortcut(ev)}
         }
         maximize:=WindowTriangle {
-            x:52px;y:0px;live:root.live;group-hot:root.hot;
+            x:28px;y:0px;live:root.live;group-hot:root.hot;
             label:root.maximized ? "Restore window" : "Maximize window";tint:#91bde5;
             symbol:root.maximized ? @image-url("icons/window-restore.svg") : @image-url("icons/window-maximize.svg");
             activated=>{root.command("maximize");} shortcut(ev)=>{root.shortcut(ev)}
         }
+        close:=WindowTriangle {
+            x:56px;y:0px;live:root.live;group-hot:root.hot;
+            label:"Close window";tint:#ee89ae;symbol:@image-url("icons/window-close.svg");
+            activated=>{root.command("close");} shortcut(ev)=>{root.shortcut(ev)}
+        }
     }
     TouchArea {
-        x:90px;y:0px;width:max(0px,parent.width - 96px);height:parent.height;
+        x:8px;y:0px;width:max(0px,parent.width - 102px);height:parent.height;
         enabled:root.live;
         pointer-event(ev)=>{
             if ev.button==PointerEventButton.left && ev.kind==PointerEventKind.down {

@@ -2,10 +2,13 @@
 //! claims that an OS window was minimized/maximized; hosted native tests own that.
 use super::*;
 
-const TINTS: [[u8; 3]; 3] = [[238, 137, 174], [228, 183, 118], [145, 189, 229]];
+const TINTS: [[u8; 3]; 3] = [[228, 183, 118], [145, 189, 229], [238, 137, 174]];
 const NEUTRAL: [u8; 3] = [119, 116, 121];
 const FOCUS: [u8; 3] = [246, 204, 219];
-const CENTERS: [f32; 3] = [19., 45., 71.];
+const OFFSETS: [f32; 3] = [76., 48., 20.];
+fn centers(width: f32) -> [f32; 3] {
+    OFFSETS.map(|offset| width - offset)
+}
 
 fn picture(path: &Path) -> Result<image::RgbImage, String> {
     image::open(path)
@@ -80,6 +83,7 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
         )
     };
     let original = dims();
+    let centers_100 = centers(800.);
     expect(
         !u.get_window_controls_visible() && u.get_address_top() == 9.,
         "custom controls unexpectedly appeared over existing system decorations",
@@ -94,21 +98,21 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
     )?;
     scene(&off, &u, &app, out, "01-idle-100.png")?;
     let idle = picture(&out.join("01-idle-100.png"))?;
-    for (i, x) in CENTERS.into_iter().enumerate() {
+    for (i, x) in centers_100.into_iter().enumerate() {
         expect(
             near_color(&idle, x, 1., NEUTRAL) > 24 && near_color(&idle, x, 1., TINTS[i]) == 0,
             "a triangle is missing or colored at idle",
         )?;
     }
 
-    center_hover(&u, CENTERS[0], 12.);
+    center_hover(&u, centers_100[0], 12.);
     expect(
         u.get_window_controls_hovered(),
         "hover did not activate the whole group",
     )?;
     scene(&off, &u, &app, out, "02-hover-100.png")?;
     let hovered = picture(&out.join("02-hover-100.png"))?;
-    for (i, x) in CENTERS.into_iter().enumerate() {
+    for (i, x) in centers_100.into_iter().enumerate() {
         expect(
             near_color(&hovered, x, 1., TINTS[i]) > 24
                 && mark_pixels(&hovered, x) > mark_pixels(&idle, x) + 3,
@@ -132,18 +136,18 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
     scene(&off, &u, &app, out, "03-keyboard-focus-100.png")?;
     let keyboard = picture(&out.join("03-keyboard-focus-100.png"))?;
     expect(
-        near_color(&keyboard, CENTERS[focus as usize], 1., FOCUS) > 10,
+        near_color(&keyboard, centers_100[focus as usize], 1., FOCUS) > 10,
         "keyboard focus has no visible outline",
     )?;
     key(&u, Key::Return.into());
-    let button = ["close", "minimize", "maximize"];
+    let button = ["minimize", "maximize", "close"];
     expect(
         commands.borrow().last().map(String::as_str) == Some(button[focus as usize]),
         "Enter did not dispatch the focused window command",
     )?;
 
     commands.borrow_mut().clear();
-    for x in CENTERS {
+    for x in centers_100 {
         click(&u, x, 12.);
     }
     click(&u, 180., 12.);
@@ -152,9 +156,9 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
     expect(
         commands.borrow().as_slice()
             == [
-                "close",
                 "minimize",
                 "maximize",
+                "close",
                 "drag",
                 "resize-n",
                 "resize-se",
@@ -164,12 +168,15 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
             commands.borrow()
         ),
     )?;
-    center_hover(&u, CENTERS[2], 12.);
+    center_hover(&u, centers_100[1], 12.);
     u.set_window_is_maximized(true);
     scene(&off, &u, &app, out, "04-restore-100.png")?;
     let restore = picture(&out.join("04-restore-100.png"))?;
+    let max_x = centers_100[1] as u32;
     expect(
-        (9..17).any(|y| (66..76).any(|x| restore.get_pixel(x, y) != hovered.get_pixel(x, y))),
+        (9..17).any(|y| {
+            ((max_x - 5)..(max_x + 5)).any(|x| restore.get_pixel(x, y) != hovered.get_pixel(x, y))
+        }),
         "maximized control cannot visually distinguish Restore from Maximize",
     )?;
     commands.borrow_mut().clear();
@@ -184,7 +191,18 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
     u.window().set_size(LogicalSize::new(350., 320.));
     u.invoke_focus_address();
-    center_hover(&u, CENTERS[1], 12.);
+    let centers_125 = centers(350.);
+    center_hover(&u, 180., 12.);
+    scene(&off, &u, &app, out, "06-narrow-idle-125.png")?;
+    let idle_125 = picture(&out.join("06-narrow-idle-125.png"))?;
+    expect(
+        centers_125.into_iter().enumerate().all(|(i, x)| {
+            near_color(&idle_125, x, 1.25, NEUTRAL) > 40
+                && near_color(&idle_125, x, 1.25, TINTS[i]) == 0
+        }),
+        "compact triangles do not remain neutral when idle",
+    )?;
+    center_hover(&u, centers_125[1], 12.);
     let small = dims();
     expect(
         u.get_game_visible()
@@ -198,11 +216,29 @@ pub(crate) fn run(out: &Path) -> Result<(), String> {
     expect(
         compact.width() >= 437
             && compact.height() >= 400
-            && CENTERS
+            && centers_125
                 .into_iter()
                 .enumerate()
                 .all(|(i, x)| near_color(&compact, x, 1.25, TINTS[i]) > 34),
         "custom controls do not render together at fractional DPI",
+    )?;
+    center_hover(&u, 180., 12.);
+    for _ in 0..28 {
+        key(&u, Key::Tab.into());
+        if u.get_window_control_focus() >= 0 {
+            break;
+        }
+    }
+    let focus = u.get_window_control_focus();
+    expect(
+        (0..3).contains(&focus) && !u.get_window_controls_hovered(),
+        "compact keyboard focus is not independent of hover",
+    )?;
+    scene(&off, &u, &app, out, "07-narrow-focus-125.png")?;
+    let keyboard_125 = picture(&out.join("07-narrow-focus-125.png"))?;
+    expect(
+        near_color(&keyboard_125, centers_125[focus as usize], 1.25, FOCUS) > 12,
+        "compact keyboard focus lacks a visible outline",
     )?;
     u.set_custom_window_chrome(false);
     expect(
