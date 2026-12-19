@@ -10,9 +10,24 @@ using System.Text;
 public static class OwnCaption {
  [StructLayout(LayoutKind.Sequential)] public struct Rect {public int X,Y,R,B;}
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
- [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr h,int idx);
- public static bool HasSystemCaption(IntPtr h){return (GetWindowLong(h,-16)&0x00c00000)==0x00c00000;}
 
+ [StructLayout(LayoutKind.Sequential)] struct Pt {public int X,Y;}
+ [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Pt p);
+ [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+ [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int nIndex,uint dpi);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+ // Winit 0.30 intentionally keeps WS_CAPTION so the OS remains in charge of
+ // minimize/maximize; its WM_NCCALCSIZE removes the standard title bar. Verify
+ // the physical caption cost and a point in the actual top chrome, not that bit.
+ public static bool HasSingleClientTitleStrip(IntPtr h,out int top,out int caption,out int hit){
+   top=-1;caption=-1;hit=-1;Rect rect;Pt client=new Pt();uint dpi=GetDpiForWindow(h);
+   if(dpi==0||!GetWindowRect(h,out rect)||!ClientToScreen(h,ref client))return false;
+   top=client.Y-rect.Y;caption=GetSystemMetricsForDpi(4,dpi);
+   Pt sample=new Pt(){X=(int)(125*dpi/96),Y=(int)(12*dpi/96)};
+   if(!ClientToScreen(h,ref sample))return false;UIntPtr result;int xy=(sample.X&65535)|(sample.Y<<16);
+   if(SendMessageTimeout(h,0x84,UIntPtr.Zero,(IntPtr)xy,2,1000,out result)==IntPtr.Zero)return false;
+   hit=(int)result.ToUInt64();return top>=0 && top<caption && hit==1;
+ }
  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
@@ -53,7 +68,9 @@ try{
  if([int]$ready.pid -ne $child.Id -or -not $ready.undecorated){throw 'Wrong window receipt.'}
  $child.Refresh();$script:handle=$child.MainWindowHandle;Require-Owner
  $normal=[OwnCaption]::Bounds($script:handle)
- if([OwnCaption]::HasSystemCaption($script:handle)){throw 'Windows still has the system title-bar style.'}
+ $top=0;$caption=0;$hit=0
+ if(-not [OwnCaption]::HasSingleClientTitleStrip($script:handle,[ref]$top,[ref]$caption,[ref]$hit)){throw "Native caption overlap: top=$top nominalCaption=$caption hitTest=$hit"}
+ Write-Output "Confirmed one title strip: non-client top=$top, normal caption=$caption, actual hit=$hit (HTCLIENT)."
  if([OwnCaption]::IsZoomed($script:handle) -or [OwnCaption]::IsIconic($script:handle)){throw 'Unexpected initial state.'}
  Invoke-Button 'Maximize window';Wait-For {Require-Owner;[OwnCaption]::IsZoomed($script:handle)} 'Maximize did not reach Windows.'
  $large=[OwnCaption]::Bounds($script:handle)
