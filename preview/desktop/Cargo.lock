@@ -2326,10 +2326,14 @@ dependencies = [
  "chrono",
  "flate2",
  "hickory-resolver",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "i-slint-core",
  "image",
  "katakage",
  "libc",
+ "nix",
  "raw-window-handle",
  "reqwest",
  "rfd",
@@ -2340,6 +2344,7 @@ dependencies = [
  "slint",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "url",
  "windows-sys 0.60.2",
 ]
@@ -2704,6 +2709,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

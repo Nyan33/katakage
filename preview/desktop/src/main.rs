@@ -22,6 +22,8 @@ mod lab_render_process;
 mod lab_render_wire;
 #[cfg(feature = "https-lab")]
 mod lab_session;
+#[cfg(all(feature = "https-lab", target_os = "linux"))]
+mod lab_socketbroker;
 #[cfg(feature = "https-lab")]
 mod lab_transport;
 mod model;
@@ -1623,6 +1625,23 @@ fn run() -> Result<(), String> {
         }
         return lab_render_process::run_worker(port)
             .map_err(|e| format!("The isolated renderer ended: {e}"));
+    }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if let Some(mode @ ("--https-linux-broker-probe" | "--https-linux-broker-child-probe")) =
+        first.as_deref().and_then(|a| a.to_str())
+    {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("Missing owned endpoint port.")?;
+        if args.next().is_some() {
+            return Err("The fixed endpoint probe accepts only its own loopback port.".into());
+        }
+        if mode == "--https-linux-broker-child-probe" {
+            return lab_socketbroker::owned_probe_child(port)
+                .map_err(|e| format!("The endpoint worker failed closed: {e}"));
+        }
+        return lab_socketbroker::owned_probe_port(port);
     }
     #[cfg(all(feature = "https-lab", target_os = "linux"))]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-linux-policy-probe")) {

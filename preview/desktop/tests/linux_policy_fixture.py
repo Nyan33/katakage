@@ -56,6 +56,21 @@ def run(binary, output):
             assert_no_connection(other)
             assert file.read_bytes() == data
             reports[mode] = receipt
+    with listen() as endpoint, listen() as unrelated:
+        result = subprocess.run(
+            [str(binary), "--https-linux-broker-probe", str(endpoint.getsockname()[1])],
+            capture_output=True, check=True, text=True, timeout=15,
+        )
+        broker = json.loads(result.stdout)
+        assert broker == {"direct_network_denied_by_kernel": True,
+                          "exact_endpoint_capability_issued": 1,
+                          "broker_child_reaped": True}, broker
+        conn, peer = endpoint.accept()
+        with conn:
+            assert peer[0] == "127.0.0.1"
+        assert_no_connection(endpoint)
+        assert_no_connection(unrelated)
+        reports["exact-endpoint-broker"] = broker
     output.parent.mkdir(exist_ok=True, parents=True)
     output.write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
     print("PASS: child kernel policy denies owned private file read/write, directory listing and unapproved TCP.")

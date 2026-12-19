@@ -245,6 +245,117 @@ pub(super) fn restrict_renderer_only() -> io::Result<u32> {
     Ok(abi)
 }
 
+pub(super) fn close_except_broker() -> io::Result<()> {
+    let fd = super::lab_socketbroker::CHILD_FD as u32;
+    sys_result(unsafe { libc::syscall(libc::SYS_close_range, 3u32, fd - 1, 0u32) })?;
+    sys_result(unsafe { libc::syscall(libc::SYS_close_range, fd + 1, u32::MAX, 0u32) })?;
+    Ok(())
+}
+
+/// Apply after the runtime and private pipe reader exist, before reading any
+/// network data. The existing TCP and anonymous IPC descriptors support I/O,
+/// but the process cannot create any socket, dial, bind, or launch a process.
+pub(super) fn filter_brokered_transport() -> io::Result<()> {
+    use seccompiler::{
+        BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+        SeccompRule, TargetArch,
+    };
+    use std::collections::BTreeMap;
+
+    let fail = |e| io::Error::other(format!("Cannot build transport policy: {e}"));
+    let arch: TargetArch = std::env::consts::ARCH
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| fail(e.to_string()))?;
+    let mut rules = BTreeMap::new();
+    for syscall in [
+        libc::SYS_read,
+        libc::SYS_write,
+        libc::SYS_readv,
+        libc::SYS_writev,
+        libc::SYS_close,
+        libc::SYS_brk,
+        libc::SYS_munmap,
+        libc::SYS_mremap,
+        libc::SYS_madvise,
+        libc::SYS_futex,
+        libc::SYS_sched_yield,
+        libc::SYS_clock_gettime,
+        libc::SYS_getrandom,
+        libc::SYS_rt_sigaction,
+        libc::SYS_rt_sigprocmask,
+        libc::SYS_rt_sigreturn,
+        libc::SYS_sigaltstack,
+        libc::SYS_getpid,
+        libc::SYS_gettid,
+        libc::SYS_exit,
+        libc::SYS_exit_group,
+        libc::SYS_epoll_ctl,
+        libc::SYS_epoll_pwait,
+        libc::SYS_getsockname,
+        libc::SYS_getpeername,
+        libc::SYS_getsockopt,
+        libc::SYS_shutdown,
+        libc::SYS_sched_getaffinity,
+    ] {
+        rules.insert(syscall, Vec::new());
+    }
+    #[cfg(target_arch = "x86_64")]
+    rules.insert(libc::SYS_epoll_wait, Vec::new());
+    let allow = |conditions| SeccompRule::new(conditions).map_err(|e| fail(e.to_string()));
+    let exact = |index, value| {
+        SeccompCondition::new(index, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, value)
+            .map_err(|e| fail(e.to_string()))
+    };
+    let masked = |index, mask, value| {
+        SeccompCondition::new(
+            index,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::MaskedEq(mask),
+            value,
+        )
+        .map_err(|e| fail(e.to_string()))
+    };
+    let null = |index| {
+        SeccompCondition::new(index, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0)
+            .map_err(|e| fail(e.to_string()))
+    };
+    let fd = super::lab_socketbroker::CHILD_FD as u64;
+    rules.insert(libc::SYS_recvmsg, vec![allow(vec![exact(0, fd)?])?]);
+    // The transport can only receive capabilities. Never allow SCM_RIGHTS in
+    // the opposite direction. Ordinary connected-stream I/O sends no address.
+    rules.insert(libc::SYS_sendto, vec![allow(vec![null(4)?, exact(5, 0)?])?]);
+    rules.insert(libc::SYS_recvfrom, vec![allow(vec![null(4)?, null(5)?])?]);
+    rules.insert(
+        libc::SYS_fcntl,
+        vec![
+            allow(vec![exact(1, libc::F_GETFD as u64)?])?,
+            allow(vec![exact(1, libc::F_GETFL as u64)?])?,
+        ],
+    );
+    rules.insert(
+        libc::SYS_mmap,
+        vec![allow(vec![
+            masked(3, libc::MAP_ANONYMOUS as u64, libc::MAP_ANONYMOUS as u64)?,
+            masked(2, libc::PROT_EXEC as u64, 0)?,
+        ])?],
+    );
+    rules.insert(
+        libc::SYS_mprotect,
+        vec![allow(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?],
+    );
+    let program: BpfProgram = SeccompFilter::new(
+        rules,
+        SeccompAction::Errno(libc::EPERM as u32),
+        SeccompAction::Allow,
+        arch,
+    )
+    .map_err(|e| fail(e.to_string()))?
+    .try_into()
+    .map_err(|e: seccompiler::BackendError| fail(e.to_string()))?;
+    seccompiler::apply_filter_all_threads(&program)
+        .map_err(|e| io::Error::other(format!("Cannot synchronize transport policy: {e}")))
+}
+
 pub(super) fn owned_policy_probe(
     sentinel: &std::path::Path,
     allowed: u16,
