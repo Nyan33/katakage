@@ -1512,6 +1512,30 @@ pub fn address(out: &Path) -> Result<(), String> {
     )?;
     scene(&off, &u, &app, out, "04-narrow-results.png")?;
     key(&u, Key::Escape.into());
+    chord(&u, Key::Control, "l");
+    type_text("engawa");
+    let row = u
+        .get_completions()
+        .row_data(0)
+        .ok_or("Missing bundled art study in the address catalog")?;
+    expect(
+        row.title == "The engawa",
+        "Wrong bundled picture suggestion",
+    )?;
+    key(&u, Key::DownArrow.into());
+    key(&u, Key::Return.into());
+    scene(&off, &u, &app, out, "05-local-picture.png")?;
+    let a = app.borrow();
+    let sc = a.scene.as_ref().ok_or("Bundled picture did not open")?;
+    expect(
+        a.browser.active().title == "The engawa"
+            && sc.warnings.is_empty()
+            && sc
+                .ops()
+                .iter()
+                .any(|op| matches!(op,katakage::layout::Op::Image(_,im) if im.width>100)),
+        "Bundled gallery was present in the checkout but missing from a clean user profile",
+    )?;
     println!("PASS address + Classic: genuine edit focus, scoped bundled titles, Up/Down + Enter, Escape preserving raw input, click result, independent Classic field, no network on unsupported address.");
     Ok(())
 }

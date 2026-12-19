@@ -168,7 +168,27 @@ impl Profile {
         let seed = self.0.join("fixture-v1");
         Self(seed.clone()).ensure()?;
         Self(seed.join("workbench/styles")).ensure()?;
+        Self(seed.join("workbench/reading-images")).ensure()?;
         for (f, bytes) in [
+            (
+                "workbench/picture.html",
+                include_bytes!("../../../fixtures/workbench/picture.html").as_slice(),
+            ),
+            (
+                "workbench/reading-images/porch-close.svg",
+                include_bytes!("../../../fixtures/workbench/reading-images/porch-close.svg")
+                    .as_slice(),
+            ),
+            (
+                "workbench/reading-images/porch-close-2x.svg",
+                include_bytes!("../../../fixtures/workbench/reading-images/porch-close-2x.svg")
+                    .as_slice(),
+            ),
+            (
+                "workbench/reading-images/porch-wide.svg",
+                include_bytes!("../../../fixtures/workbench/reading-images/porch-wide.svg")
+                    .as_slice(),
+            ),
             (
                 "workbench/choices.html",
                 include_bytes!("../../../fixtures/workbench/choices.html").as_slice(),
@@ -237,10 +257,43 @@ impl Profile {
             let p = seed.join(f);
             if !p.exists() {
                 atomic(&p, bytes)?
+            } else if f == "workbench/gallery.html" && prior_builtin_gallery(&p, bytes) {
+                atomic(&p, bytes)?;
             }
         }
         Ok(seed.join("index.html"))
     }
+}
+/// Refresh the small last-shipped stock gallery only; leave an edited profile
+/// fixture (or a link/non-file) alone. No other user document is considered.
+fn prior_builtin_gallery(path: &Path, current: &[u8]) -> bool {
+    const NEW_CARD:&str="<article><h2>The engawa</h2><p><a href=\"picture.html\">An evening light study</a></p></article>\n";
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > 8192 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(current) else {
+        return false;
+    };
+    let text = text.replace("\r\n", "\n");
+    if text.matches(NEW_CARD).count() != 1 {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut existing = String::new();
+    if std::io::Read::by_ref(&mut file)
+        .take(8193)
+        .read_to_string(&mut existing)
+        .is_err()
+        || existing.len() > 8192
+    {
+        return false;
+    }
+    existing.replace("\r\n", "\n") == text.replacen(NEW_CARD, "", 1)
 }
 pub fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("Invalid settings directory")?;
@@ -293,6 +346,39 @@ mod tests {
         assert_eq!(n.active().container, 0);
         assert!(n.marked());
         assert!(n.mount().unwrap().is_some());
+    }
+    #[test]
+    fn builtin_picture_is_packed_and_only_an_untouched_old_index_is_refreshed() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = Profile(temp.path().join("fresh"));
+        let entry = profile.built_in().unwrap();
+        let root = entry.parent().unwrap();
+        let gallery = root.join("workbench/gallery.html");
+        let text = fs::read_to_string(&gallery).unwrap();
+        let old = text
+            .lines()
+            .filter(|l| !l.contains("An evening light study"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert!(!old.contains("picture.html"));
+        fs::write(&gallery, old.replace("\n", "\r\n")).unwrap();
+        profile.built_in().unwrap();
+        assert_eq!(fs::read_to_string(&gallery).unwrap(), text);
+        let mut view = katakage::view::View::open_in(root, &gallery).unwrap();
+        view.follow("picture.html").unwrap();
+        for (width, density, expected) in [(320, 1., 200), (320, 1.25, 400), (700, 1., 540)] {
+            let sc = view.layout_viewport_at_scale(width, 300, density);
+            assert!(sc.warnings.is_empty());
+            assert!(sc
+                .ops()
+                .iter()
+                .any(|op| matches!(op,katakage::layout::Op::Image(_,im) if im.width==expected)));
+        }
+        let custom = format!("{old}<!-- my edits -->");
+        fs::write(&gallery, &custom).unwrap();
+        profile.built_in().unwrap();
+        assert_eq!(fs::read_to_string(gallery).unwrap(), custom);
     }
     #[test]
     fn rejected_future_profile_unchanged() {

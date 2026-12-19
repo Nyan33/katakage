@@ -1171,6 +1171,7 @@ impl Browser {
                 ("workbench/cards.html", "Specimen Cards"),
                 ("workbench/typography.html", "Letterforms"),
                 ("workbench/gallery.html", "Sketch Index"),
+                ("workbench/picture.html", "The engawa"),
                 ("workbench/records.html", "Materials Ledger"),
                 ("workbench/disclosure.html", "Folded plan"),
                 ("workbench/choices.html", "Local choices"),
