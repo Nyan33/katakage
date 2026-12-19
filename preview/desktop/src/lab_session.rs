@@ -377,7 +377,7 @@ impl App {
     /// cached remote markup. A wheel, zoom or resize asks the no-network
     /// renderer for exactly the newest viewport, using its opaque saved packet.
     #[cfg(target_os = "linux")]
-    pub(super) fn refresh_isolated_projection(&mut self, u: &ShellWindow) -> bool {
+    pub(super) fn refresh_isolated_projection(&mut self, u: &crate::ShellWindow) -> bool {
         let Some(p) = self.view.as_ref().and_then(|v| v.projected()) else {
             return false;
         };
