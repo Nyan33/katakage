@@ -337,11 +337,12 @@ def main():
     mode.add_argument("--interactive", action="store_true", help="open a private lab only when manually requested on the intended desktop")
     parser.add_argument("--dns-only", action="store_true", help="run only the owned browser/DNS verification")
     parser.add_argument("--renderer-only", action="store_true", help="run the Linux isolated renderer test without a desktop")
+    parser.add_argument("--isolated-browser", action="store_true", help="run only the Linux browser with the isolated renderer")
     opts = parser.parse_args()
-    if opts.interactive and (opts.dns_only or opts.renderer_only):
+    if opts.interactive and (opts.dns_only or opts.renderer_only or opts.isolated_browser):
         parser.error("verification modes cannot be combined with --interactive")
-    if opts.dns_only and opts.renderer_only:
-        parser.error("select either DNS or renderer verification")
+    if sum((opts.dns_only, opts.renderer_only, opts.isolated_browser)) > 1:
+        parser.error("select one dedicated verification mode")
     tool = opts.openssl or (Path(cmd) if (cmd := shutil.which("openssl")) else None)
     if tool is None:
         raise RuntimeError("The test fixture needs the installed openssl executable")
@@ -359,8 +360,9 @@ def main():
         if opts.dns_only:
             verify_dns_only(binary, fixture, foreign, work, out, opts.native)
             return
-        if opts.renderer_only:
-            subprocess.run([str(binary), "--https-isolated-renderer-smoke",
+        if opts.renderer_only or opts.isolated_browser:
+            command = ("--https-isolated-lab-native-smoke" if opts.native else "--https-isolated-lab-smoke") if opts.isolated_browser else "--https-isolated-renderer-smoke"
+            subprocess.run([str(binary), command,
                             str(fixture.server_port), str(work / "trusted.pem"), str(out / "isolated-renderer")],
                            cwd=work, timeout=40, check=True)
             actual = sorted(e["path"] for e in fixture.events)

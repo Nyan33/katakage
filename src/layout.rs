@@ -219,6 +219,55 @@ impl Scene {
         v
     }
     /// Visible semantic heading metadata in document order, not a platform accessibility tree.
+    pub(crate) fn from_remote_projection(
+        width: i32,
+        height: Option<i32>,
+        scale: f32,
+        p: &crate::remote_projection::RemoteProjection,
+    ) -> Self {
+        let w = width.clamp(1, 4096);
+        let mut scene = Self::empty(w, vec![], false);
+        scene.height = p.page_height;
+        scene.has_responsive_images = true;
+        // A geometry change cannot reinterpret the old snapshot. The shell
+        // asks the isolated process for a new frame at the new viewport.
+        if w != p.css_width || height.is_some_and(|h| h != p.css_height) || scale != p.scale {
+            return scene;
+        }
+        let doc = |r: Rect| Rect {
+            y: r.y + p.offset,
+            ..r
+        };
+        scene.ops.push(Op::Image(
+            Rect {
+                x: 0,
+                y: p.offset,
+                w: p.css_width,
+                h: p.css_height,
+            },
+            p.image.clone(),
+        ));
+        for (i, l) in p.links.iter().enumerate() {
+            if !l.destination.is_empty() {
+                let id = i + 1;
+                scene.add_link(doc(l.rect), id, l.destination.clone());
+                if !l.label.is_empty() {
+                    scene.set_link_name(id, l.label.clone());
+                }
+            }
+        }
+        scene
+            .headings
+            .extend(p.headings.iter().enumerate().map(|(i, h)| crate::Heading {
+                id: 20_000 + i,
+                level: h.level,
+                name: h.label.clone(),
+                bounds: doc(h.rect),
+                fragment: None,
+            }));
+        scene
+    }
+
     pub fn outline(&self) -> &[crate::Heading] {
         &self.headings
     }

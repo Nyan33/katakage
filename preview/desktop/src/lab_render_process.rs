@@ -5,7 +5,7 @@ use super::{
     lab_render_wire::{self as parcel, Frame, Heading, HitRect, Link, Meta, Rejection, Spec},
     lab_transport::{Error, Failure, Origin, Packet},
 };
-use katakage::{layout::Op, paint::Surface, view::View};
+use katakage::{layout::Op, paint::Surface};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter},
@@ -164,6 +164,96 @@ pub(super) fn run_worker(port: u16) -> io::Result<()> {
     wire::write_frame(&mut output, &frame, parcel::RENDER_REPLY_MAX)
 }
 
+pub(super) fn project_article(
+    origin: Origin,
+    packet: std::sync::Arc<Packet>,
+    at: url::Url,
+    viewport: super::lab_preparation::Target,
+    scroll: Option<i32>,
+    cancel: &AtomicBool,
+) -> Result<super::lab_transport::Article, Failure> {
+    use katakage::remote_projection::{
+        ProjectedHeading, ProjectedLink, RemoteProjection, RemoteRaster, RemoteSemantics,
+    };
+    let fail = |reason| Failure {
+        reason,
+        at: at.clone(),
+    };
+    let mut candidate = (*packet).clone();
+    let mut article_address = at.clone();
+    article_address.set_fragment(None);
+    let mut packet_address = candidate.url.clone();
+    packet_address.set_fragment(None);
+    if article_address != packet_address || origin.typed(at.as_str()).is_err() {
+        return Err(fail(Error::DeniedOrigin));
+    }
+    candidate.url = at;
+    let spec = Spec {
+        width: viewport.w,
+        height: viewport.h,
+        scale: viewport.scale,
+        scroll: scroll.unwrap_or(-1),
+    };
+    let packet = if candidate.url == packet.url {
+        packet
+    } else {
+        std::sync::Arc::new(candidate)
+    };
+    let receipt = render(origin, (*packet).clone(), spec, cancel)?;
+    let frame = receipt.frame;
+    let rect = |r: HitRect| katakage::layout::Rect {
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+    };
+    let missing_assets = usize::from(frame.meta.missing_assets);
+    let raster = RemoteRaster {
+        css_width: spec.width,
+        css_height: spec.height,
+        scale: spec.scale,
+        offset: frame.meta.active_scroll,
+        page_height: frame.meta.page_height,
+        width: frame.width,
+        height: frame.height,
+        rgb: frame.rgb,
+    };
+    let semantics = RemoteSemantics {
+        title: frame.meta.title,
+        text: frame.meta.text,
+        links: frame
+            .meta
+            .links
+            .into_iter()
+            .map(|l| ProjectedLink {
+                rect: rect(l.rect),
+                label: l.label,
+                destination: l.address,
+            })
+            .collect(),
+        headings: frame
+            .meta
+            .headings
+            .into_iter()
+            .map(|h| ProjectedHeading {
+                rect: rect(h.rect),
+                label: h.label,
+                level: h.level,
+            })
+            .collect(),
+    };
+    let projection = RemoteProjection::from_raster(raster, semantics).ok_or_else(|| Failure {
+        at: packet.url.clone(),
+        reason: Error::WorkerUnavailable,
+    })?;
+    Ok(super::lab_transport::Article::isolated(
+        packet,
+        projection,
+        receipt.abi,
+        missing_assets,
+    ))
+}
+
 pub(super) fn owned_verification(
     port: u16,
     ca: &std::path::Path,
@@ -301,7 +391,7 @@ fn paint(spec: Spec, packet: Packet, origin: Origin) -> Result<Frame, Rejection>
     let article = packet
         .mount(origin)
         .map_err(|_| Rejection::InvalidDocument)?;
-    let view = View::web(&article.markup, article.url.as_str(), article.resources);
+    let view = article.view();
     let live = AtomicBool::new(false);
     let scene = view
         .layout_while_current(spec.width, spec.height, spec.scale, &live)
@@ -377,6 +467,7 @@ fn paint(spec: Spec, packet: Packet, origin: Origin) -> Result<Frame, Rejection>
             links,
             headings,
             image_ops,
+            missing_assets: article.missing_assets.min(u16::MAX as usize) as u16,
         },
     })
 }

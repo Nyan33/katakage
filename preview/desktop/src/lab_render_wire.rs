@@ -111,6 +111,7 @@ pub(super) struct Meta {
     pub(super) links: Vec<Link>,
     pub(super) headings: Vec<Heading>,
     pub(super) image_ops: u16,
+    pub(super) missing_assets: u16,
 }
 pub(super) struct Frame {
     pub(super) width: usize,

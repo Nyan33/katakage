@@ -23,6 +23,12 @@ use std::{
 use url::Url;
 
 type LoadResult = Result<Arrival, Failure>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Portable,
+    #[cfg(target_os = "linux")]
+    Isolated,
+}
 enum Load {
     Network(Url),
     Retained(Article),
@@ -47,11 +53,15 @@ struct Queue {
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
 struct Worker {
     queue: Shared,
+    #[cfg(target_os = "linux")]
+    lane: Lane,
     origin: Origin,
     task: Option<thread::JoinHandle<bool>>,
 }
 impl Worker {
-    fn new(process: TransportProcess, ca: Arc<[u8]>) -> Result<Self, String> {
+    fn new(process: TransportProcess, ca: Arc<[u8]>, lane: Lane) -> Result<Self, String> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = lane;
         let origin = process.origin();
         let mut transport = TransportLifecycle::new(process, ca);
         let queue: Shared = Default::default();
@@ -103,6 +113,67 @@ impl Worker {
                         reply,
                     } = job;
                     let ready = match load {
+                        #[cfg(target_os = "linux")]
+                        Load::Network(target) if lane == Lane::Isolated => transport
+                            .load_packet(target, partition, &canceled)
+                            .and_then(|packet| {
+                                let at = packet.url.clone();
+                                let view = viewport.ok_or_else(|| Failure {
+                                    at: at.clone(),
+                                    reason: Error::LayoutLimit,
+                                })?;
+                                let scroll = current
+                                    .as_ref()
+                                    .filter(|(url, _)| url == at.as_str())
+                                    .map(|(_, y)| *y);
+                                super::lab_render_process::project_article(
+                                    origin,
+                                    Arc::new(packet),
+                                    at,
+                                    view,
+                                    scroll,
+                                    &canceled,
+                                )
+                            })
+                            .map(|a| (a, None)),
+                        #[cfg(target_os = "linux")]
+                        Load::Retained(article) | Load::Reflow(article, _)
+                            if lane == Lane::Isolated =>
+                        {
+                            let at = article.url.clone();
+                            let fail = |reason| Failure {
+                                at: at.clone(),
+                                reason,
+                            };
+                            (|| {
+                                let view = viewport.ok_or_else(|| fail(Error::LayoutLimit))?;
+                                let scroll = current
+                                    .as_ref()
+                                    .filter(|(url, _)| url == at.as_str())
+                                    .map(|(_, y)| *y);
+                                let (packet, projection, _) = article
+                                    .isolated_parts()
+                                    .ok_or_else(|| fail(Error::WorkerUnavailable))?;
+                                if projection.fits(
+                                    view.w,
+                                    view.h,
+                                    view.scale,
+                                    scroll.unwrap_or(projection.offset()),
+                                ) && packet.url == article.url
+                                {
+                                    return Ok((article, None));
+                                }
+                                super::lab_render_process::project_article(
+                                    origin,
+                                    packet.clone(),
+                                    at,
+                                    view,
+                                    scroll,
+                                    &canceled,
+                                )
+                                .map(|a| (a, None))
+                            })()
+                        }
                         Load::Network(target) => transport
                             .load(target, partition, &canceled)
                             .map(|a| (a, None)),
@@ -122,6 +193,8 @@ impl Worker {
             .map_err(|_| "Cannot start the HTTPS lab worker.")?;
         Ok(Self {
             queue,
+            #[cfg(target_os = "linux")]
+            lane,
             origin,
             task: Some(task),
         })
@@ -210,6 +283,25 @@ pub(super) fn configure_dns_fixture(
     ca: &Path,
     dns_port: Option<u16>,
 ) -> Result<(), String> {
+    configure_lane(app, port, ca, dns_port, Lane::Portable)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn configure_isolated(
+    app: &Rc<RefCell<App>>,
+    port: u16,
+    ca: &Path,
+) -> Result<(), String> {
+    configure_lane(app, port, ca, None, Lane::Isolated)
+}
+
+fn configure_lane(
+    app: &Rc<RefCell<App>>,
+    port: u16,
+    ca: &Path,
+    dns_port: Option<u16>,
+    lane: Lane,
+) -> Result<(), String> {
     let origin = Origin::new(port)
         .and_then(|o| o.with_dns_fixture(dns_port))
         .map_err(|e| e.to_string())?;
@@ -229,25 +321,43 @@ pub(super) fn configure_dns_fixture(
     if a.standalone_name.is_some() || a.lab.worker.is_some() {
         return Err("The lab requires a fresh ordinary browser window.".into());
     }
-    a.lab.worker = Some(Worker::new(transport, pem.into())?);
+    a.lab.worker = Some(Worker::new(transport, pem.into(), lane)?);
     a.lab.owner = Rc::downgrade(app);
     a.sync_views(true);
     Ok(())
 }
 
 pub(super) fn manual(port: u16, ca: &Path) -> Result<(), String> {
+    manual_lane(port, ca, Lane::Portable)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn manual_isolated(port: u16, ca: &Path) -> Result<(), String> {
+    manual_lane(port, ca, Lane::Isolated)
+}
+
+fn manual_lane(port: u16, ca: &Path, lane: Lane) -> Result<(), String> {
     // No persistent authority, and never reads the ordinary user's profile.
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let profile = Profile(scratch.path().join("https-lab-profile"));
     let seed = profile.built_in()?;
     let (ui, app) = super::open_native(&seed, Some(profile), false)?;
-    configure(&app, port, ca)?;
+    configure_lane(&app, port, ca, None, lane)?;
     let result = ui.run().map_err(|e| e.to_string());
     let _ = app.borrow_mut().close_https_service();
     result
 }
 
 impl App {
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolated_projection_abi(&self) -> Option<u32> {
+        if self.lab.worker.as_ref()?.lane != Lane::Isolated {
+            return None;
+        }
+        let url = self.browser.active().place().web_address()?;
+        let article = self.browser.cached_isolated(url)?;
+        article.isolated_parts().map(|(_, _, abi)| abi)
+    }
     pub(super) fn cancel_https(&mut self) {
         self.lab.pending = None;
         self.lab.poll.stop();
@@ -619,9 +729,15 @@ impl App {
                     layout = None;
                 }
                 let skipped = article.missing_assets;
+                let projected_scroll = view.projected().map(|p| p.offset());
                 let prepared = self
                     .browser
                     .open_web_with_view(article, view, history.as_ref());
+                if prepared.is_ok() {
+                    if let Some(offset) = projected_scroll {
+                        self.browser.active_mut().set_scroll(offset);
+                    }
+                }
                 self.commit_https_view(prepared.map(Some), skipped, layout, draft_edited);
             }
             Err(ref f) if f.reason == Error::Superseded => {}

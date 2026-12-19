@@ -126,6 +126,7 @@ struct LocalHistory {
 enum ViewSource {
     Local(LocalHistory),
     Web,
+    Projected(Arc<crate::remote_projection::RemoteProjection>),
 }
 pub struct View {
     pub page: Page,
@@ -184,16 +185,42 @@ impl View {
             source: ViewSource::Web,
         }
     }
+    /// Display an already validated remote raster and inert metadata rather
+    /// than parsing a remote stylesheet, document, or compressed image.
+    pub fn remote_projection(p: Arc<crate::remote_projection::RemoteProjection>) -> Self {
+        let placeholder = Document::parse("").expect("empty, browser-owned document must parse");
+        let page = Page::with_document(
+            Arc::new(placeholder),
+            None,
+            &p.title,
+            Assets::web(Arc::new(crate::web_document::StaticResources::default())),
+            None,
+            None,
+        );
+        Self {
+            page,
+            source: ViewSource::Projected(p),
+        }
+    }
+    pub fn projected(&self) -> Option<&crate::remote_projection::RemoteProjection> {
+        match &self.source {
+            ViewSource::Projected(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub fn projected_text(&self) -> Option<&str> {
+        self.projected().map(|p| p.text.as_str())
+    }
     pub fn local_root(&self) -> Option<&Path> {
         match &self.source {
             ViewSource::Local(s) => Some(&s.root),
-            ViewSource::Web => None,
+            ViewSource::Web | ViewSource::Projected(_) => None,
         }
     }
     pub fn local_location(&self) -> Option<&Location> {
         match &self.source {
             ViewSource::Local(s) => Some(&s.current),
-            ViewSource::Web => None,
+            ViewSource::Web | ViewSource::Projected(_) => None,
         }
     }
     pub fn local_path(&self) -> Option<&Path> {
@@ -218,6 +245,17 @@ impl View {
         density: f32,
         canceled: &AtomicBool,
     ) -> Result<Scene, LayoutFailure> {
+        if let Some(p) = self.projected() {
+            if canceled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(LayoutFailure::Superseded);
+            }
+            return Ok(Scene::from_remote_projection(
+                width,
+                Some(height),
+                density,
+                p,
+            ));
+        }
         layout_cancelable(
             &self.page.document,
             width,
@@ -231,6 +269,9 @@ impl View {
         )
     }
     fn layout_size(&self, width: i32, height: Option<i32>, density: f32) -> Scene {
+        if let Some(p) = self.projected() {
+            return Scene::from_remote_projection(width, height, density, p);
+        }
         layout_cached(
             &self.page.document,
             width,
@@ -403,7 +444,9 @@ impl View {
     fn local_history(&mut self) -> Result<&mut LocalHistory, String> {
         match &mut self.source {
             ViewSource::Local(s) => Ok(s),
-            ViewSource::Web => Err("A web view has no local navigation authority.".into()),
+            ViewSource::Web | ViewSource::Projected(_) => {
+                Err("A web view has no local navigation authority.".into())
+            }
         }
     }
     fn visit(&mut self, mut next: Location) -> Result<Location, String> {

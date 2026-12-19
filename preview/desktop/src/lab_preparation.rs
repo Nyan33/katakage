@@ -64,13 +64,7 @@ pub(super) fn prepare(
     if canceled.load(Ordering::Acquire) {
         return Err(fail());
     }
-    let view = existing.unwrap_or_else(|| {
-        View::web(
-            &article.markup,
-            article.url.as_str(),
-            article.resources.clone(),
-        )
-    });
+    let view = existing.unwrap_or_else(|| article.view());
     let layout = if let Some(t) = target {
         let scene = view
             .layout_while_current(t.w, t.h, t.scale, canceled)
@@ -87,6 +81,7 @@ pub(super) fn prepare(
         let scroll = current
             .filter(|(address, _)| address == article.url.as_str())
             .map(|(_, y)| y)
+            .or_else(|| view.projected().map(|p| p.offset()))
             .or_else(|| article.url.fragment().and_then(|f| scene.anchor(f)))
             .unwrap_or(0)
             .clamp(0, (scene.height - t.h).max(0));

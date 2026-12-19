@@ -617,6 +617,15 @@ impl Browser {
     pub(crate) fn web_link_base(&self, address: &str) -> Option<&str> {
         self.web_article(address).map(|a| a.link_base.as_str())
     }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    pub(super) fn cached_isolated(&self, address: &str) -> Option<super::lab_transport::Article> {
+        let current = self.web_article(address)?;
+        current.isolated_parts()?;
+        let mut current = current.clone();
+        let packet_url = url::Url::parse(address).ok()?;
+        current.url = packet_url;
+        Some(current)
+    }
     #[cfg(feature = "https-lab")]
     pub(crate) fn has_web_document(&self, address: &str) -> bool {
         self.web_article(address).is_some()
@@ -704,7 +713,7 @@ impl Browser {
         let cached = self.web_article(address)?;
         if cached.no_store
             || same_document
-            || (cached.markup.source_bytes() < 32 * 1024 && cached.cache_charge() < 256 * 1024)
+            || (cached.source_bytes() < 32 * 1024 && cached.cache_charge() < 256 * 1024)
         {
             return None;
         }
@@ -767,11 +776,7 @@ impl Browser {
             let a = self
                 .web_article(address)
                 .ok_or("This lab page is no longer in memory. Enter its HTTPS address again.")?;
-            return Ok(Some(View::web(
-                &a.markup,
-                a.url.as_str(),
-                a.resources.clone(),
-            )));
+            return Ok(Some(a.view()));
         }
         let Some(path) = p.path() else {
             return Ok(None);

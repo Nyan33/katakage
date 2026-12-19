@@ -217,6 +217,8 @@ pub(crate) enum Scenario {
     Timeout,
     Http,
     Dns(u16),
+    #[cfg(target_os = "linux")]
+    Isolated,
     Large,
     Disabled,
 }
@@ -437,6 +439,98 @@ impl Flow {
                     return Ok(true);
                 }
                 _ => return Err("Invalid DNS test phase.".into()),
+            };
+            self.phase += 1;
+            self.phase_began = Instant::now();
+            return Ok(false);
+        }
+        #[cfg(target_os = "linux")]
+        if self.scenario == Scenario::Isolated {
+            let expected = |addr: &str, phrase: &str| {
+                let b = app.borrow();
+                let loaded = b.view.as_ref().and_then(|v| v.projected_text());
+                expect(
+                    b.browser.active().address() == addr && u.get_address().as_str() == addr
+                        && loaded.is_some_and(|text| text.contains(phrase))
+                        && b.view.as_ref().is_some_and(|v| v.local_root().is_none())
+                        && b.isolated_projection_abi().is_some_and(|abi| abi >= 6)
+                        && b.scene.as_ref().is_some_and(|s| s.ops().len() == 1)
+                        && !u.get_error_visible(),
+                    &format!("The actual address field did not mount only a validated isolated projection for {addr}"),
+                )
+            };
+            match self.phase {
+                0 => enter(u, &format!("{}/start", self.origin))?,
+                1 => {
+                    expected(&first, HEADING)?;
+                    let hit = {
+                        let b = app.borrow();
+                        let sc = b.scene.as_ref().ok_or("missing isolated scene")?;
+                        let link = sc
+                            .keyboard_links()
+                            .iter()
+                            .find(|l| {
+                                l.accessible_name.as_deref() == Some("Read the second article")
+                            })
+                            .ok_or("missing isolated link")?;
+                        expect(
+                            link.href == second,
+                            "isolated link did not resolve to the exact approved second article",
+                        )?;
+                        expect(
+                            sc.keyboard_links()
+                                .iter()
+                                .all(|l| l.href.starts_with(self.origin.as_str())),
+                            "isolated projection published a link outside the fixture",
+                        )?;
+                        let r = link
+                            .rects
+                            .first()
+                            .ok_or("isolated link lacks hit geometry")?;
+                        (
+                            u.get_page_origin_x() + (r.x + r.w / 2) as f32,
+                            u.get_page_origin_y()
+                                + (r.y + r.h / 2 - b.browser.active().scroll) as f32,
+                        )
+                    };
+                    frame("01-isolated-reading.png")?;
+                    let p = image::open(out.join("01-isolated-reading.png"))
+                        .map_err(|e| e.to_string())?
+                        .to_rgb8();
+                    let mint = p.pixels().filter(|v| v.0 == [51, 173, 116]).count();
+                    expect(
+                        mint >= 100,
+                        "the real UI frame did not display the isolated PNG's actual mint pixels",
+                    )?;
+                    click(u, hit.0, hit.1);
+                }
+                2 => {
+                    expected(&second, "Inland contour lines")?;
+                    frame("02-isolated-linked-article.png")?;
+                    native_back(u, false);
+                }
+                3 => {
+                    expected(&first, HEADING)?;
+                    expect(
+                        u.get_forward_enabled(),
+                        "Back in the isolated path did not preserve Forward",
+                    )?;
+                    native_back(u, true);
+                }
+                4 => {
+                    expected(&second, "Inland contour lines")?;
+                    let proof = serde_json::json!({
+                        "typed_real_address": true, "isolated_projection_only": true,
+                        "png_observed_in_actual_window": true, "same_origin_link_clicked": true,
+                        "back_and_forward_used": true, "no_local_authority": true,
+                        "isolated_renderer_landlock_abi": app.borrow().isolated_projection_abi(),
+                    });
+                    fs::write(out.join("isolated-ui-receipt.json"), proof.to_string())
+                        .map_err(|e| e.to_string())?;
+                    println!("PASS the real address field displays confined renderer pixels, follows the approved link and preserves Back/Forward.");
+                    return Ok(true);
+                }
+                _ => return Err("Invalid isolated browser phase.".into()),
             };
             self.phase += 1;
             self.phase_began = Instant::now();
@@ -1691,6 +1785,22 @@ fn service_closed(app: &Rc<RefCell<App>>, out: &Path) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+fn configure_scenario(
+    app: &Rc<RefCell<App>>,
+    port: u16,
+    ca: &Path,
+    dns_port: Option<u16>,
+    scenario: Scenario,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if scenario == Scenario::Isolated {
+        return crate::lab_session::configure_isolated(app, port, ca);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = scenario;
+    crate::lab_session::configure_dns_fixture(app, port, ca, dns_port)
+}
+
 pub(crate) fn run(
     port: u16,
     ca: &Path,
@@ -1723,7 +1833,7 @@ pub(crate) fn run(
     let mut flow = Flow::new(port, scenario);
     if native {
         let (u, a) = crate::open_native(&seed, Some(profile.clone()), false)?;
-        crate::lab_session::configure_dns_fixture(&a, port, ca, dns_port)?;
+        configure_scenario(&a, port, ca, dns_port, scenario)?;
         let weak = u.as_weak();
         let owner = a.clone();
         let od = out.to_owned();
@@ -1782,7 +1892,7 @@ pub(crate) fn run(
         u.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
         if scenario != Scenario::Disabled {
-            crate::lab_session::configure_dns_fixture(&a, port, ca, dns_port)?;
+            configure_scenario(&a, port, ca, dns_port, scenario)?;
         }
         loop {
             slint::platform::update_timers_and_animations();

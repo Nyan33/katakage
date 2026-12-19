@@ -1840,6 +1840,45 @@ fn run() -> Result<(), String> {
             .unwrap_or_else(|| PathBuf::from("fixtures/index.html"));
         return smoke::run(&seed, &dir);
     }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if let Some(mode @ ("--https-isolated-lab-smoke" | "--https-isolated-lab-native-smoke")) =
+        first.as_deref().and_then(|s| s.to_str())
+    {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("Isolated browser verification needs PORT ABSOLUTE_CA_PEM OUT")?;
+        let ca = PathBuf::from(args.next().ok_or("Missing owned HTTPS CA.")?);
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("Missing isolated browser output directory.")?,
+        );
+        if args.next().is_some() {
+            return Err("Isolated browser verification needs PORT ABSOLUTE_CA_PEM OUT".into());
+        }
+        return smoke::https_lab::run(
+            port,
+            &ca,
+            &out,
+            mode == "--https-isolated-lab-native-smoke",
+            smoke::https_lab::Scenario::Isolated,
+        );
+    }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-isolated-lab")) {
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u16>().ok())
+            .ok_or("--https-isolated-lab PORT ABSOLUTE_CA_PEM")?;
+        let ca = PathBuf::from(
+            args.next()
+                .ok_or("--https-isolated-lab PORT ABSOLUTE_CA_PEM")?,
+        );
+        if args.next().is_some() {
+            return Err("--https-isolated-lab PORT ABSOLUTE_CA_PEM".into());
+        }
+        return lab_session::manual_isolated(port, &ca);
+    }
     #[cfg(feature = "https-lab")]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-lab")) {
         let port = args

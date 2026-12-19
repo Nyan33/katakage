@@ -40,6 +40,10 @@ jobs:
         name: Verify the actual address field on the private X11 window
         run: |
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/https-native --native
+      - if: runner.os == 'Linux'
+        name: Verify the real Linux address field presents only the confined renderer output
+        run: |
+          xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/linux-isolated-browser --native --isolated-browser
       - if: runner.os == 'macOS'
         name: Verify the actual address field on the hosted macOS window
         run: |
@@ -66,5 +70,7 @@ jobs:
             out/linux-policy/*.json
             out/linux-renderer/**/*.png
             out/linux-renderer/**/*.json
+            out/linux-isolated-browser/**/*.png
+            out/linux-isolated-browser/**/*.json
           if-no-files-found: error
           retention-days: 7

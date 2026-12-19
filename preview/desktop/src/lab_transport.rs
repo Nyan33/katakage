@@ -256,28 +256,114 @@ pub(super) struct Transport {
     client: Client,
 }
 #[derive(Clone)]
+enum Content {
+    Parsed {
+        markup: WebMarkup,
+        resources: Arc<StaticResources>,
+    },
+    #[cfg(target_os = "linux")]
+    Projected {
+        projection: Arc<katakage::remote_projection::RemoteProjection>,
+        /// Opaque wire input kept only for a new child viewport. Never parsed
+        /// in the desktop process when this lane was selected.
+        packet: Arc<Packet>,
+        abi: u32,
+    },
+}
+#[derive(Clone)]
 pub(super) struct Article {
     pub(super) url: Url,
     pub(super) link_base: Url,
-    pub(super) markup: WebMarkup,
-    pub(super) resources: Arc<StaticResources>,
+    content: Content,
     pub(super) missing_assets: usize,
     /// Retain the live document only while its owning tab is active.
     pub(super) no_store: bool,
 }
 
 impl Article {
+    pub(super) fn view(&self) -> katakage::view::View {
+        match &self.content {
+            Content::Parsed { markup, resources } => {
+                katakage::view::View::web(markup, self.url.as_str(), resources.clone())
+            }
+            #[cfg(target_os = "linux")]
+            Content::Projected { projection, .. } => {
+                katakage::view::View::remote_projection(projection.clone())
+            }
+        }
+    }
+
+    pub(super) fn source_bytes(&self) -> usize {
+        match &self.content {
+            Content::Parsed { markup, .. } => markup.source_bytes(),
+            #[cfg(target_os = "linux")]
+            Content::Projected { packet, .. } => packet.source.len(),
+        }
+    }
     pub(super) fn cache_charge(&self) -> usize {
-        self.markup
-            .cache_charge()
-            .saturating_add(self.resources.cache_charge())
+        match &self.content {
+            Content::Parsed { markup, resources } => markup
+                .cache_charge()
+                .saturating_add(resources.cache_charge()),
+            #[cfg(target_os = "linux")]
+            Content::Projected {
+                projection, packet, ..
+            } => {
+                let assets = packet
+                    .assets
+                    .iter()
+                    .map(|(key, value)| key.len() + value.len())
+                    .sum::<usize>();
+                projection
+                    .cache_charge()
+                    .saturating_add(packet.source.len())
+                    .saturating_add(assets)
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolated(
+        packet: Arc<Packet>,
+        projection: katakage::remote_projection::RemoteProjection,
+        abi: u32,
+        missing_assets: usize,
+    ) -> Self {
+        Self {
+            url: packet.url.clone(),
+            link_base: packet.url.clone(),
+            missing_assets,
+            no_store: packet.no_store,
+            content: Content::Projected {
+                projection: Arc::new(projection),
+                packet,
+                abi,
+            },
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolated_parts(
+        &self,
+    ) -> Option<(
+        &Arc<Packet>,
+        &katakage::remote_projection::RemoteProjection,
+        u32,
+    )> {
+        match &self.content {
+            Content::Projected {
+                packet,
+                projection,
+                abi,
+            } => Some((packet, projection.as_ref(), *abi)),
+            Content::Parsed { .. } => None,
+        }
     }
 }
 
 impl fmt::Debug for Article {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LabArticle")
-            .field("size", &self.markup.source_bytes())
+            .field("size", &self.source_bytes())
             .finish_non_exhaustive()
     }
 }
@@ -423,6 +509,7 @@ impl Payload {
     }
 }
 /// Verified transport output, not a document/view or browser-state mutation.
+#[derive(Clone)]
 pub(super) struct Packet {
     pub(super) url: Url,
     pub(super) source: String,
@@ -461,8 +548,10 @@ impl Packet {
         Ok(Article {
             url,
             link_base,
-            markup,
-            resources: Arc::new(resources),
+            content: Content::Parsed {
+                markup,
+                resources: Arc::new(resources),
+            },
             missing_assets: inventory.len() + skipped_imports,
             no_store: self.no_store,
         })
