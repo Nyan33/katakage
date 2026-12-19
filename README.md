@@ -22,6 +22,8 @@ cargo run --manifest-path preview/desktop/Cargo.toml --locked -- fixtures/workbe
 
 Open the workbench, click a link and resize the window. **Ctrl/Cmd+L** focuses the address; **Ctrl/Cmd+T** opens a tab and **Ctrl/Cmd+F** finds rendered text. The new tab can show the logo and bookmarks or a clock and wallpaper. Select **Menu → New tab settings** to change the layout, photo, clock font and time format. [Shell controls, profile boundaries and native test instructions](docs/shell.md).
 
+Open `katakage://tictactoe` for the [built-in offline game](docs/game.md). You play X; the board stays in its own tab.
+
 The separate engine CLI needs no window. Its screenshots and link maps use the same local layout as the desktop:
 
 ```sh

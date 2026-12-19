@@ -46,6 +46,7 @@ pub(crate) fn run(out: &Path, require_offline: bool) -> Result<(), String> {
     if initial == Connectivity::Offline {
         expect(
             u.get_game_visible()
+                && u.get_game_opened_offline()
                 && app.borrow().browser.active().address() == model::TIC_TAC_TOE
                 && u.get_address() == model::TIC_TAC_TOE,
             "Real OS offline hint + address + Enter did not show the internal game",
@@ -63,9 +64,12 @@ pub(crate) fn run(out: &Path, require_offline: bool) -> Result<(), String> {
         )?;
         scene(&off, &u, &app, out, "01-no-false-offline.png")?;
     }
+    chord(&u, Key::Control, "t");
     enter(model::TIC_TAC_TOE);
     expect(
-        u.get_game_visible() && app.borrow().browser.active().address() == model::TIC_TAC_TOE,
+        u.get_game_visible()
+            && !u.get_game_opened_offline()
+            && app.borrow().browser.active().address() == model::TIC_TAC_TOE,
         "Manual built-in address failed independently of connectivity",
     )?;
     scene(&off, &u, &app, out, "02-direct-game.png")?;
