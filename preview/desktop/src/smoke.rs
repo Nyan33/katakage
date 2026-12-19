@@ -3103,6 +3103,39 @@ pub(super) fn tictactoe(out: &Path) -> Result<(), String> {
         "playing again on a completed draw altered the board",
     )?;
     scene(&off, &u, &a, out, "05-draw.png")?;
+    let drawn_tab = a.borrow().browser.active().id;
+    let mut separate = vec![(drawn_tab, drawn.clone())];
+    for human in [0usize, 2, 4, 8] {
+        chord(&u, Key::Control, "t");
+        enter(model::TIC_TAC_TOE);
+        expect(
+            marks().iter().all(String::is_empty) && !u.get_game_opened_offline(),
+            "a newly opened tab inherited another tab's game",
+        )?;
+        press(human);
+        separate.push((a.borrow().browser.active().id, marks()));
+    }
+    expect(
+        a.borrow().games.len() == 5,
+        "incorrect number of transient independent boards",
+    )?;
+    while separate.len() > 1 {
+        let closed = separate.pop().unwrap().0;
+        chord(&u, Key::Control, "w");
+        let (expected, board) = separate.last().unwrap();
+        expect(
+            a.borrow().browser.active().id == *expected
+                && marks() == *board
+                && !a.borrow().games.contains_key(&closed)
+                && a.borrow().games.len() == separate.len(),
+            "closing an active game changed another board or retained a closed tab's state",
+        )?;
+    }
+    expect(
+        u.get_game_status() == "Draw" && a.borrow().browser.active().id == drawn_tab,
+        "the original completed round was lost after closing four distinct games",
+    )?;
+
     println!("PASS native tic-tac-toe route with actual address, keyboard, click, tab history, independent rounds, complete drawn game, restart and scope cleanup. Software backend; no OS connection evidence.");
     Ok(())
 }

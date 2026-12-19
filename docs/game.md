@@ -1,6 +1,6 @@
 # Tic-tac-toe in Katakage
 
-Type `katakage://tictactoe` in the address bar and press Enter. It opens an internal browser page, not a website or a downloaded document. You play X; Katakage replies as O. Choose an empty square, or choose **New game** to start over. Other tabs do not share the current board. Starting a new game changes which equally strong reply it prefers: playing the center again can lead to a different corner, without making the bot weaker.
+Type `katakage://tictactoe` in the address bar and press Enter. It opens an internal browser page, not a website or a downloaded document. You play X; Katakage replies as O. Choose an empty square, or choose **New game** to start over. Other tabs do not share the current board. Closing a tab discards its round. Reopening the browser can restore the game address, but not the moves or an old offline notice. Starting a new game changes which equally strong reply it prefers: playing the center again can lead to a different corner, without making the bot weaker.
 
 Use the arrow keys to move around the board, then Enter or Space to play. Tab moves focus to **New game**. The highlights identify the winning squares; the result also appears as text. Assistive technology can identify the winning squares and the last reply without relying on color.
 

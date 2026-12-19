@@ -127,3 +127,57 @@ fn simulated_positive_policy_opens_only_the_internal_page_and_forgets_the_site()
     assert!(!u.get_game_visible());
     assert_eq!(a.borrow().browser.active().address(), home);
 }
+
+/// Recreate the application model from its actual disposable on-disk profile.
+/// A durable address is useful, but a prior board and historical offline
+/// indicator must not masquerade as observations in the new session.
+#[cfg(test)]
+#[test]
+fn a_saved_internal_route_reopens_fresh_while_an_explicit_file_still_wins() {
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile(dir.path().join("disposable-profile"));
+    let seed = profile.built_in().unwrap();
+    let u = ShellWindow::new().unwrap();
+    {
+        let mut a = App::new(&u, &seed, false).unwrap();
+        a.bind_profile(profile.clone(), false);
+        a.apply_typed_address("https://example.org/never-store-this-marker", || {
+            Connectivity::Offline
+        });
+        a.play_game(4);
+        assert!(u.get_game_opened_offline());
+        assert_eq!(
+            a.games[&a.browser.active().id]
+                .board()
+                .into_iter()
+                .flatten()
+                .count(),
+            2
+        );
+        a.save();
+    }
+    let raw = fs::read_to_string(profile.0.join("shell-v1.json")).unwrap();
+    assert!(!raw.contains("never-store-this-marker") && !raw.contains("example.org"));
+    {
+        let mut reopened = App::new(&u, &seed, false).unwrap();
+        reopened.bind_profile(profile.clone(), false);
+        reopened.sync_views(true);
+        assert!(reopened.game_active() && u.get_game_visible() && !u.get_game_opened_offline());
+        assert_eq!(reopened.browser.active().address(), model::TIC_TAC_TOE);
+        assert!(reopened.games[&reopened.browser.active().id]
+            .board()
+            .iter()
+            .all(Option::is_none));
+        assert_eq!(u.get_game_status(), "Your turn (X)");
+    }
+    let mut explicit = App::new(&u, &seed, true).unwrap();
+    explicit.bind_profile(profile, true);
+    explicit.sync_views(true);
+    assert!(!explicit.game_active() && !u.get_game_visible() && !u.get_game_opened_offline());
+    assert_eq!(
+        explicit.browser.active().place().path(),
+        seed.file_name().map(Path::new)
+    );
+}
