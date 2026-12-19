@@ -26,7 +26,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: Verify the Linux kernel denies the worker access to our own private fixture
         run: |
-          python3 preview/desktop/tests/linux_policy_fixture.py preview/desktop/target/debug/katakage-desktop out/https-native/linux-policy.json
+          python3 preview/desktop/tests/linux_policy_fixture.py preview/desktop/target/debug/katakage-desktop out/linux-policy/kernel-policy.json
       - if: runner.os == 'Linux'
         name: Prepare disposable X display for the fixture
         run: |
@@ -59,5 +59,6 @@ jobs:
           path: |
             out/https-native/**/*.png
             out/https-native/**/*.json
+            out/linux-policy/*.json
           if-no-files-found: error
           retention-days: 7
