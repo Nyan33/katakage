@@ -1,0 +1,118 @@
+// Drawn entirely in vectors at the current display scale. No platform fallback
+// is implied: the shell only exposes these items when its backend opts in.
+component WindowTriangle inherits Rectangle {
+    in property <string> label;
+    in property <image> symbol;
+    in property <color> tint;
+    in property <bool> live;
+    in property <bool> group-hot;
+    out property <bool> hot: hit.has-hover;
+    out property <bool> focused: key.has-focus;
+    callback activated;
+    callback shortcut(KeyEvent) -> EventResult;
+    private property <bool> reveal: root.group-hot || key.has-focus;
+    width:26px;height:23px;
+    background:transparent;
+    accessible-role:button;
+    accessible-label:root.label;
+    accessible-enabled:root.live;
+    accessible-action-default=>{if root.live { root.activated(); }}
+    forward-focus:key;
+
+    Rectangle {
+        x:2px;y:1px;width:22px;height:21px;border-radius:6px;
+        background:transparent;
+        border-width:key.has-focus ? 1px : 0px;
+        border-color:#f6ccdb;
+    }
+    Image {
+        x:3.5px;y:1.5px;width:19px;height:19px;
+        source:@image-url("icons/window-triangle.svg");
+        colorize:root.reveal ? root.tint : #777479;
+        accessible-role:none;
+    }
+    Image {
+        x:7.5px;y:7.5px;width:11px;height:11px;
+        source:root.symbol;visible:root.reveal;
+        colorize:#2a2328;accessible-role:none;
+    }
+    hit:=TouchArea {
+        width:parent.width;height:parent.height;
+        enabled:root.live;mouse-cursor:pointer;
+        clicked=>{key.focus();root.activated();}
+    }
+    key:=FocusScope {
+        enabled:root.live;focus-on-click:false;
+        key-pressed(ev)=>{
+            if !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt && !ev.modifiers.shift
+                && (ev.text==Key.Return || ev.text==" ") {
+                root.activated();return accept;
+            }
+            return root.shortcut(ev);
+        }
+    }
+}
+
+export component WindowCommandStrip inherits Rectangle {
+    in property <bool> live;
+    in property <bool> maximized;
+    out property <bool> hot:root.live && (group-hover.has-hover || close.hot || minimize.hot || maximize.hot);
+    out property <int> focused:!root.live ? -1 : close.focused ? 0 : minimize.focused ? 1 : maximize.focused ? 2 : -1;
+    callback command(string);
+    callback shortcut(KeyEvent) -> EventResult;
+    background:#222023;
+
+    group-hover:=TouchArea {
+        x:6px;y:0px;width:78px;height:parent.height;enabled:root.live;
+        close:=WindowTriangle {
+            x:0px;y:0px;live:root.live;group-hot:root.hot;
+            label:"Close window";tint:#ee89ae;symbol:@image-url("icons/window-close.svg");
+            activated=>{root.command("close");} shortcut(ev)=>{root.shortcut(ev)}
+        }
+        minimize:=WindowTriangle {
+            x:26px;y:0px;live:root.live;group-hot:root.hot;
+            label:"Minimize window";tint:#e4b776;symbol:@image-url("icons/window-minimize.svg");
+            activated=>{root.command("minimize");} shortcut(ev)=>{root.shortcut(ev)}
+        }
+        maximize:=WindowTriangle {
+            x:52px;y:0px;live:root.live;group-hot:root.hot;
+            label:root.maximized ? "Restore window" : "Maximize window";tint:#91bde5;
+            symbol:root.maximized ? @image-url("icons/window-restore.svg") : @image-url("icons/window-maximize.svg");
+            activated=>{root.command("maximize");} shortcut(ev)=>{root.shortcut(ev)}
+        }
+    }
+    TouchArea {
+        x:90px;y:0px;width:max(0px,parent.width - 96px);height:parent.height;
+        enabled:root.live;
+        pointer-event(ev)=>{
+            if ev.button==PointerEventButton.left && ev.kind==PointerEventKind.down {
+                root.command("drag");
+            }
+        }
+    }
+}
+
+component WindowResizeGrip inherits TouchArea {
+    in property <string> edge;
+    callback command(string);
+    pointer-event(ev)=>{
+        if ev.button==PointerEventButton.left && ev.kind==PointerEventKind.down {
+            root.command(root.edge);
+        }
+    }
+}
+
+export component WindowResizeZones inherits Rectangle {
+    in property <bool> live;
+    callback command(string);
+    private property <length> edge:4px;
+    private property <length> corner:8px;
+    WindowResizeGrip{x:root.corner;y:0px;width:max(0px,parent.width - 2*root.corner);height:root.edge;enabled:root.live;edge:"resize-n";mouse-cursor:n-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:root.corner;y:parent.height - root.edge;width:max(0px,parent.width - 2*root.corner);height:root.edge;enabled:root.live;edge:"resize-s";mouse-cursor:s-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:0px;y:root.corner;width:root.edge;height:max(0px,parent.height - 2*root.corner);enabled:root.live;edge:"resize-w";mouse-cursor:w-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:parent.width - root.edge;y:root.corner;width:root.edge;height:max(0px,parent.height - 2*root.corner);enabled:root.live;edge:"resize-e";mouse-cursor:e-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:0px;y:0px;width:root.corner;height:root.corner;enabled:root.live;edge:"resize-nw";mouse-cursor:nw-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:parent.width - root.corner;y:0px;width:root.corner;height:root.corner;enabled:root.live;edge:"resize-ne";mouse-cursor:ne-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:0px;y:parent.height - root.corner;width:root.corner;height:root.corner;enabled:root.live;edge:"resize-sw";mouse-cursor:sw-resize;command(e)=>{root.command(e);}}
+    WindowResizeGrip{x:parent.width - root.corner;y:parent.height - root.corner;width:root.corner;height:root.corner;enabled:root.live;edge:"resize-se";mouse-cursor:se-resize;command(e)=>{root.command(e);}}
+}
