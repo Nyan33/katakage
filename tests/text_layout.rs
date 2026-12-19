@@ -35,3 +35,49 @@ fn paragraphs_and_preformatted_lines_keep_their_own_axis() {
     assert_eq!(t[1].1.x, 0);
     assert_eq!(t[2].1.x, 0);
 }
+
+#[test]
+fn root_rem_and_relative_line_height_cascade_before_text_reflows() {
+    fn sample(style: &str) -> Vec<(String, i32, i32)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let page = root.join("index.html");
+        let d = Document::parse(&format!(
+            "<style>{style} div,p{{margin:0}}</style><div><p>one<br>two</p></div>"
+        ))
+        .unwrap();
+        layout(&d, 500, &root, &page)
+            .ops()
+            .iter()
+            .filter_map(|op| match op {
+                Op::Text {
+                    text,
+                    style,
+                    baseline,
+                    ..
+                } => Some((text.clone(), style.font, *baseline)),
+                _ => None,
+            })
+            .collect()
+    }
+    for p in [
+        "font-size:1.5rem;line-height:125%",
+        "line-height:125%;font-size:1.5rem",
+    ] {
+        let t = sample(&format!(
+            "html{{font-size:20px}}div{{font-size:11px}}p{{{p}}}"
+        ));
+        assert_eq!(t[0].1, 30);
+        assert_eq!(t[1].2 - t[0].2, 38);
+    }
+    let t = sample("html{font-size:2rem}div{line-height:1.5rem;font-size:12px}p{font-size:25px}");
+    assert_eq!(t[1].2 - t[0].2, 54);
+    let absolute =
+        sample("html{font-size:20px}div{font-size:2rem;line-height:125%}p{font-size:20px}");
+    let relative =
+        sample("html{font-size:20px}div{font-size:2rem;line-height:1.25}p{font-size:20px}");
+    assert_eq!(absolute[1].2 - absolute[0].2, 50);
+    assert_eq!(relative[1].2 - relative[0].2, 25);
+    let invalid=sample("html{font-size:20px}p{font-size:1.1rem;font-size:-2rem;line-height:2em;line-height:NaNrem}");
+    assert_eq!(invalid[0].1, 22);
+    assert_eq!(invalid[1].2 - invalid[0].2, 44);
+}

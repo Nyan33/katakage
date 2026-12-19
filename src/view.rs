@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod app_name;
 mod page_icon;
 pub use page_icon::PageIcon;
 
@@ -36,6 +37,7 @@ pub struct Page {
     pub path: PathBuf,
     pub title: String,
     icon: Option<PageIcon>,
+    application_name: Option<String>,
     instance: u64,
     disclosures: HashMap<usize, bool>,
     choices: controls::Book,
@@ -44,6 +46,11 @@ pub struct Page {
     assets: Assets,
 }
 impl Page {
+    /// A short, visible label for this local page, if the HTML author supplied one.
+    /// It is not a launch URL, identity, permission or manifest.
+    pub fn application_name(&self) -> Option<&str> {
+        self.application_name.as_deref()
+    }
     /// Explicit, bounded local <link rel="icon"> only. No fallback I/O or URLs.
     pub fn icon(&self) -> Option<&PageIcon> {
         self.icon.as_ref()
@@ -75,12 +82,14 @@ impl Page {
                     .into()
             });
         let icon = page_icon::load(root, &path, &doc);
+        let application_name = app_name::from_head(&doc);
         let assets = Assets::new(root, &path);
         let choices = controls::Book::new(&doc);
         Ok(Self {
             path,
             title,
             icon,
+            application_name,
             instance: crate::text_selection::epoch(),
             disclosures: HashMap::new(),
             choices,

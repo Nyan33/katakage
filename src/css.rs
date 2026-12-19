@@ -65,6 +65,8 @@ pub(crate) enum Marker {
 }
 #[derive(Clone, Debug)]
 pub struct Style {
+    // Computed font pixel size of this local document's <html>, not of the application window.
+    root_font: i32,
     pub display: Display,
     pub color: Color,
     pub(crate) ink_alpha: u8,
@@ -96,6 +98,7 @@ impl Default for Style {
             bg: None,
             bg_alpha: 255,
             font: 18,
+            root_font: 18,
             font_family: Family::SansSerif,
             font_weight: 400,
             leading: Leading::Normal,
@@ -303,15 +306,6 @@ fn decls(t: &str) -> Vec<Declaration> {
     }
     list
 }
-fn px(v: &str) -> Option<i32> {
-    let x = v
-        .strip_suffix("px")
-        .or_else(|| (v == "0").then_some(v))?
-        .trim()
-        .parse::<i32>()
-        .ok()?;
-    (0..=4096).contains(&x).then_some(x)
-}
 fn font_family(v: &str, inherited: Family) -> Option<Family> {
     if v.eq_ignore_ascii_case("inherit") || v.eq_ignore_ascii_case("unset") {
         return Some(inherited);
@@ -353,6 +347,50 @@ fn font_family(v: &str, inherited: Family) -> Option<Family> {
     }
     Some(first.unwrap_or_default())
 }
+#[derive(Clone, Copy)]
+enum SpecifiedLeading {
+    Computed(Leading),
+    Element(Length),
+    Root(Length),
+}
+impl SpecifiedLeading {
+    fn parse(value: &str, parent: Leading) -> Option<Self> {
+        match value {
+            "normal" | "initial" => return Some(Self::Computed(Leading::Normal)),
+            "inherit" | "unset" => return Some(Self::Computed(parent)),
+            _ => {}
+        }
+        if let Some(q) = value.strip_suffix("rem") {
+            return rem_factor(q).map(Self::Root);
+        }
+        if let Some(l) = Length::parse(value) {
+            // Unitless zero is a <number>, not an inherited absolute length.
+            if value != "0" {
+                return Some(Self::Element(l));
+            }
+        }
+        value
+            .parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite() && (0.0..=32.0).contains(x))
+            .map(|x| Self::Computed(Leading::Unitless((x * 1000.).round() as i32)))
+    }
+    fn compute(self, font: i32, root_font: i32) -> Leading {
+        match self {
+            Self::Computed(v) => v,
+            Self::Element(l) => Leading::Px(l.resolve(font, font)),
+            Self::Root(l) => Leading::Px(l.resolve(root_font, root_font)),
+        }
+    }
+}
+fn rem_factor(number: &str) -> Option<Length> {
+    if number.is_empty() || number.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let factor = number.parse::<f32>().ok()?;
+    (factor.is_finite() && (0.0..=4096.0).contains(&factor))
+        .then(|| Length::Em((factor * 1000.).round() as i32))
+}
 fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
     match key {
         "color" => {
@@ -383,11 +421,24 @@ fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
             }
         }
         "font-size" => {
-            if let Some(n) = Length::parse(v) {
-                s.font = n.resolve(parent.font, parent.font).clamp(1, 128);
-            } else {
-                return false;
-            }
+            s.font = match v {
+                "inherit" | "unset" => parent.font,
+                "initial" | "medium" => Style::default().font,
+                _ if v.ends_with("rem") => {
+                    let Some(length) = rem_factor(&v[..v.len() - 3]) else {
+                        return false;
+                    };
+                    length
+                        .resolve(parent.root_font, parent.root_font)
+                        .clamp(1, 128)
+                }
+                _ => {
+                    let Some(length) = Length::parse(v) else {
+                        return false;
+                    };
+                    length.resolve(parent.font, parent.font).clamp(1, 128)
+                }
+            };
         }
         "font-family" => {
             let Some(family) = font_family(v, parent.font_family) else {
@@ -416,21 +467,6 @@ fn apply(s: &mut Style, key: &str, v: &str, parent: &Style) -> bool {
                     Ok(n) if (1.0..=1000.0).contains(&n) => n.ceil() as u16,
                     _ => return false,
                 },
-            };
-        }
-        "line-height" => {
-            s.leading = if v == "normal" {
-                Leading::Normal
-            } else if let Some(p) = px(v) {
-                Leading::Px(p)
-            } else if let Some(q) = v
-                .parse::<f32>()
-                .ok()
-                .filter(|x| x.is_finite() && (0.0..=32.0).contains(x))
-            {
-                Leading::Unitless((q * 1000.0).round() as i32)
-            } else {
-                return false;
             };
         }
         "flex-direction" => {
@@ -714,6 +750,7 @@ impl Sheet {
             color: parent.color,
             ink_alpha: parent.ink_alpha,
             font: parent.font,
+            root_font: parent.root_font,
             font_family: parent.font_family,
             font_weight: parent.font_weight,
             leading: parent.leading,
@@ -726,8 +763,10 @@ impl Sheet {
         };
         match n.tag() {
             "#document" | "html" | "body" | "section" | "article" | "aside" | "main" | "div"
-            | "details" | "summary" | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "pre"
-            | "figure" | "ul" | "ol" | "li" | "nav" | "blockquote" => s.display = Display::Block,
+            | "details" | "summary" | "p" | "header" | "footer" | "h1" | "h2" | "h3" | "h4"
+            | "h5" | "h6" | "pre" | "figure" | "ul" | "ol" | "li" | "nav" | "blockquote" => {
+                s.display = Display::Block
+            }
             "table" => s.display = Display::Table,
             "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" => {
                 s.display = Display::Block
@@ -750,7 +789,20 @@ impl Sheet {
                 s.font = 26;
                 s.box_model.margin = [Margin::Length(Length::Px(6000)); 4]
             }
-            "pre" => s.whitespace = WhiteSpace::Pre,
+            "strong" | "b" => {
+                s.font_weight = match parent.font_weight {
+                    1..=349 => 400,
+                    350..=549 => 700,
+                    550..=899 => 900,
+                    w => w,
+                }
+            }
+            "code" | "kbd" | "samp" => s.font_family = Family::Monospace,
+            "pre" => {
+                s.whitespace = WhiteSpace::Pre;
+                s.font_family = Family::Monospace;
+            }
+
             "p" => s.box_model.margin = [Margin::Length(Length::Px(6000)); 4],
             "a" => {
                 s.color = Color(124, 30, 74);
@@ -768,6 +820,7 @@ impl Sheet {
         }
         let mut rank: BTreeMap<String, (bool, bool, (u16, u16, u16), usize)> = BTreeMap::new();
         let mut idx = 0;
+        let mut specified_leading = None;
         let mut consider = |d: &Declaration, inline: bool, sp: (u16, u16, u16)| {
             idx += 1;
             let r = (d.important, inline, sp, idx);
@@ -776,7 +829,17 @@ impl Sheet {
             } else {
                 d.key.as_str()
             };
-            if rank.get(key).map_or(true, |old| r >= *old) && apply(&mut s, key, &d.value, parent) {
+            if rank.get(key).is_some_and(|old| r < *old) {
+                return;
+            }
+            let valid = if key == "line-height" {
+                SpecifiedLeading::parse(&d.value, parent.leading)
+                    .map(|p| specified_leading = Some(p))
+                    .is_some()
+            } else {
+                apply(&mut s, key, &d.value, parent)
+            };
+            if valid {
                 rank.insert(key.into(), r);
             }
         };
@@ -791,6 +854,12 @@ impl Sheet {
             for d in decls(attr) {
                 consider(&d, true, (0, 0, 0))
             }
+        }
+        if n.tag() == "html" {
+            s.root_font = s.font;
+        }
+        if let Some(leading) = specified_leading {
+            s.leading = leading.compute(s.font, s.root_font);
         }
         s
     }

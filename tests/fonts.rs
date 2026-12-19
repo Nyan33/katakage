@@ -118,3 +118,25 @@ fn weight_selects_actual_font_files_not_a_stroked_simulation() {
         assert_eq!(w("500").1, plain);
     }
 }
+
+#[test]
+fn semantic_inline_faces_have_real_defaults_but_do_not_override_author_css() {
+    let d=scene("<main><strong>Strong</strong> <b style='font-weight:normal'>Quiet</b> <kbd>Ctrl</kbd> <code style='font-family:serif'>Term</code> <samp>Example</samp><h4>Section</h4>End</main>",640);
+    let emitted = d
+        .ops()
+        .iter()
+        .filter_map(|op| match op {
+            Op::Text {
+                text, style, rect, ..
+            } => Some((text.as_str(), style.font_weight, style.font_family, rect.y)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(emitted.len(), 7);
+    assert_eq!((emitted[0].0, emitted[0].1), ("Strong", 700));
+    assert_eq!((emitted[1].0, emitted[1].1), ("Quiet", 400));
+    assert_eq!(emitted[2].2, Family::Monospace);
+    assert_eq!(emitted[3].2, Family::Serif);
+    assert_eq!(emitted[4].2, Family::Monospace);
+    assert!(emitted[4].3 < emitted[5].3 && emitted[5].3 < emitted[6].3);
+}

@@ -270,11 +270,72 @@ impl Scene {
     }
 }
 enum Item {
-    Word(String, Style, Id),
+    // All uses on this line share the exact same measured advance, including
+    // words skipped by the bounded cache or larger than its per-word limit.
+    Word(String, Style, Id, i32),
     Image(Rc<Image>, i32, i32, Id),
     Choice(ChoiceControl, i32, Style),
 }
-struct Flow {
+#[derive(Default)]
+struct Measurements(std::cell::RefCell<MeasuredWidths>);
+#[derive(Default)]
+struct MeasuredWidths {
+    slots: HashMap<(crate::font::Typeface, i32), HashMap<String, i32>>,
+    entries: usize,
+    bytes: usize,
+}
+impl Measurements {
+    /// Cache widths only within this layout invocation. No cross-document text
+    /// storage, and no caching of long or cheap atlas-only runs.
+    fn get(&self, face: crate::font::Typeface, text: &str, size: i32) -> i32 {
+        if text.len() > 192 || !face.shaped(text) {
+            return face.measure(text, size);
+        }
+        let mut m = self.0.borrow_mut();
+        let k = (face, size);
+        if let Some(&v) = m.slots.get(&k).and_then(|b| b.get(text)) {
+            return v;
+        }
+        let width = face.measure(text, size);
+        if m.entries < 768 && m.bytes + text.len() <= 32768 {
+            m.bytes += text.len();
+            m.entries += 1;
+            m.slots.entry(k).or_default().insert(text.to_owned(), width);
+        }
+        width
+    }
+}
+#[cfg(test)]
+mod measured_width_tests {
+    use super::*;
+    use crate::font::Typeface;
+    #[test]
+    fn exact_run_metrics_stay_bounded_and_do_not_mix_faces_or_sizes() {
+        let c = Measurements::default();
+        for font in Typeface::ALL {
+            for size in [11, 18, 33] {
+                for sample in ["日本語", "WiFi", "مرحبا", "Café", " "] {
+                    let direct = font.measure(sample, size);
+                    assert_eq!(c.get(font, sample, size), direct);
+                    assert_eq!(c.get(font, sample, size), direct);
+                }
+            }
+        }
+        let n = c.0.borrow().entries;
+        let long = "日本語".repeat(60);
+        let _ = c.get(Typeface::DEFAULT, &long, 18);
+        assert_eq!(c.0.borrow().entries, n);
+        for i in 0..1000 {
+            let text = format!("élève-{i}");
+            let measured = c.get(Typeface::DEFAULT, &text, 18);
+            assert_eq!(measured, Typeface::DEFAULT.measure(&text, 18));
+        }
+        let inner = c.0.borrow();
+        assert!(inner.entries <= 768 && inner.bytes <= 32768);
+    }
+}
+struct Flow<'m> {
+    metrics: &'m Measurements,
     left: i32,
     width: i32,
     definite_height: Option<i32>,
@@ -289,9 +350,10 @@ struct Flow {
     align: Align,
     dir: Direction,
 }
-impl Flow {
-    fn new(left: i32, y: i32, width: i32, paragraph: Id) -> Self {
+impl<'m> Flow<'m> {
+    fn new(metrics: &'m Measurements, left: i32, y: i32, width: i32, paragraph: Id) -> Self {
         Self {
+            metrics,
             left,
             width: width.max(1),
             definite_height: None,
@@ -332,7 +394,7 @@ impl Flow {
         for (x, i, link, join) in self.items.drain(..) {
             let x = x + self.left + offset;
             let (op, r) = match i {
-                Item::Word(t, s, owner) => {
+                Item::Word(t, s, owner, width) => {
                     sc.text_fragments.push(Fragment {
                         op: sc.ops.len(),
                         paragraph: self.paragraph,
@@ -342,7 +404,7 @@ impl Flow {
                     let r = Rect {
                         x,
                         y: self.y + self.ascent - s.font,
-                        w: s.typeface().measure(&t, s.font),
+                        w: width,
                         h: s.font + s.font / 3,
                     };
                     (
@@ -423,7 +485,7 @@ impl Flow {
                             check.color = Color(255, 255, 255);
                             check.ink_alpha = alpha;
                             let baseline = r.y + size - 2;
-                            let w = check.typeface().measure("✓", check.font);
+                            let w = self.metrics.get(check.typeface(), "✓", check.font);
                             let mark = Rect {
                                 x: r.x + (size - w) / 2,
                                 y: r.y,
@@ -459,7 +521,7 @@ impl Flow {
             && !self
                 .items
                 .iter()
-                .any(|(_, i, _, _)| matches!(i,Item::Word(s,_,_) if !s.is_ascii()))
+                .any(|(_, i, _, _)| matches!(i,Item::Word(s,_,_,_) if !s.is_ascii()))
         {
             return false;
         }
@@ -475,9 +537,9 @@ impl Flow {
             }
             starts.push(combining.len());
             let w = match item {
-                Item::Word(t, s, _) => {
+                Item::Word(t, _, _, width) => {
                     combining.push_str(t);
-                    s.typeface().measure(t, s.font)
+                    *width
                 }
                 Item::Image(_, w, _, _) => {
                     combining.push('\u{fffc}');
@@ -505,13 +567,13 @@ impl Flow {
     }
     fn add(&mut self, item: Item, link: Option<(Id, &str)>, sc: &mut Scene) {
         let (w, a, d, space) = match &item {
-            Item::Word(t, s, _) => {
+            Item::Word(_, s, _, width) => {
                 let leading = s.leading.for_font(s.font);
                 (
-                    s.typeface().measure(t, s.font),
+                    *width,
                     s.font,
                     leading - s.font,
-                    s.typeface().advance(' ', s.font),
+                    self.metrics.get(s.typeface(), " ", s.font),
                 )
             }
             Item::Image(_, w, h, _) => (*w, *h, 0, 4),
@@ -526,7 +588,9 @@ impl Flow {
         };
         let mut gap = if self.space && self.x > 0 { space } else { 0 };
         let wrap = match &item {
-            Item::Word(_, s, _) => matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap),
+            Item::Word(_, s, _, _) => {
+                matches!(s.whitespace, WhiteSpace::Normal | WhiteSpace::PreWrap)
+            }
             _ => true,
         };
         if wrap && self.x > 0 && self.x + gap + w > self.width {
@@ -546,6 +610,17 @@ impl Flow {
         self.hard_break = false;
         self.space = false;
     }
+    fn add_word(
+        &mut self,
+        text: String,
+        style: &Style,
+        owner: Id,
+        link: Option<(Id, &str)>,
+        sc: &mut Scene,
+    ) {
+        let w = self.metrics.get(style.typeface(), &text, style.font);
+        self.add(Item::Word(text, style.clone(), owner, w), link, sc);
+    }
     /// Keep a full font-shaping run for each line, but use Unicode break
     /// boundaries inside a CJK-containing token. In particular punctuation can
     /// stay with its preceding character and a prior Latin word need not leave
@@ -560,7 +635,7 @@ impl Flow {
     ) {
         let face = style.typeface();
         let gap = if self.space && self.x > 0 {
-            face.advance(' ', style.font)
+            self.metrics.get(face, " ", style.font)
         } else {
             0
         };
@@ -570,14 +645,10 @@ impl Flow {
         let mut advance = 0i32;
         for (next, _) in unicode_linebreak::linebreaks(text) {
             let piece = &text[last..next];
-            let used = face.measure(piece, style.font);
+            let used = self.metrics.get(face, piece, style.font);
             if advance.saturating_add(used) > available {
                 if start < last {
-                    self.add(
-                        Item::Word(text[start..last].into(), style.clone(), owner),
-                        link,
-                        sc,
-                    );
+                    self.add_word(text[start..last].into(), style, owner, link, sc);
                     self.flush(sc);
                     start = last;
                 } else if self.x > 0 {
@@ -590,7 +661,7 @@ impl Flow {
                 if used > available {
                     // A tiny viewport or an unusually long unbreakable segment:
                     // retain the existing emergency grapheme wrap.
-                    self.word_fallback(piece, style, owner, link, sc);
+                    self.word_fallback(piece, used, style, owner, link, sc);
                     if next < text.len() {
                         self.flush(sc);
                     }
@@ -603,47 +674,44 @@ impl Flow {
             last = next;
         }
         if start < text.len() {
-            self.add(
-                Item::Word(text[start..].into(), style.clone(), owner),
-                link,
-                sc,
-            );
+            self.add_word(text[start..].into(), style, owner, link, sc);
         }
     }
 
     fn word(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
+        if t.is_empty() {
+            return;
+        }
+        let width = self.metrics.get(s.typeface(), t, s.font);
         let remaining = self.width
             - self.x
             - if self.space && self.x > 0 {
-                s.typeface().advance(' ', s.font)
+                self.metrics.get(s.typeface(), " ", s.font)
             } else {
                 0
             };
         if !matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
             && !t.is_ascii()
             && crate::font_fallback::contains_cjk(t)
-            && s.typeface().measure(t, s.font) > remaining
+            && width > remaining
         {
             self.wrap_cjk(t, s, owner, link, sc);
         } else {
-            self.word_fallback(t, s, owner, link, sc);
+            self.word_fallback(t, width, s, owner, link, sc);
         }
     }
     fn word_fallback(
         &mut self,
         t: &str,
+        word_width: i32,
         s: &Style,
         owner: Id,
         link: Option<(Id, &str)>,
         sc: &mut Scene,
     ) {
-        if t.is_empty() {
-            return;
-        }
-        if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap)
-            || s.typeface().measure(t, s.font) <= self.width
+        if matches!(s.whitespace, WhiteSpace::Pre | WhiteSpace::NoWrap) || word_width <= self.width
         {
-            self.add(Item::Word(t.into(), s.clone(), owner), link, sc);
+            self.add(Item::Word(t.into(), s.clone(), owner, word_width), link, sc);
             return;
         }
         if self.x > 0 {
@@ -654,13 +722,9 @@ impl Flow {
         let mut part = String::new();
         let mut width = 0;
         for cluster in t.graphemes(true) {
-            let adv = s.typeface().measure(cluster, s.font);
+            let adv = self.metrics.get(s.typeface(), cluster, s.font);
             if width + adv > self.width && !part.is_empty() {
-                self.add(
-                    Item::Word(std::mem::take(&mut part), s.clone(), owner),
-                    link,
-                    sc,
-                );
+                self.add_word(std::mem::take(&mut part), s, owner, link, sc);
                 self.flush(sc);
                 width = 0
             }
@@ -668,7 +732,7 @@ impl Flow {
             width += adv
         }
         if !part.is_empty() {
-            self.add(Item::Word(part, s.clone(), owner), link, sc)
+            self.add_word(part, s, owner, link, sc)
         }
     }
     fn text(&mut self, t: &str, s: &Style, owner: Id, link: Option<(Id, &str)>, sc: &mut Scene) {
@@ -888,6 +952,7 @@ impl Builder<'_> {
             }
             let has_box = self.sc.ops.len() > ix;
             let mut b = Flow::new(
+                f.metrics,
                 x + used.pad[3],
                 y + used.pad[0],
                 width - used.pad[3] - used.pad[1],
@@ -965,7 +1030,13 @@ impl Builder<'_> {
             let inset = (text_style.font + 8).min(flow.width.saturating_sub(1));
             let rtl = style.dir == Direction::Rtl;
             let left = if rtl { flow.left } else { flow.left + inset };
-            let mut line = Flow::new(left, at, flow.width - inset, title.unwrap_or(id));
+            let mut line = Flow::new(
+                flow.metrics,
+                left,
+                at,
+                flow.width - inset,
+                title.unwrap_or(id),
+            );
             line.align = style.align;
             line.dir = style.dir;
             let start = self.sc.text_fragments.len();
@@ -1092,7 +1163,7 @@ impl Builder<'_> {
             };
             let rtl = computed.dir == Direction::Rtl;
             let x = if rtl { flow.left } else { flow.left + inset };
-            let mut item_flow = Flow::new(x, flow.y, flow.width - inset, c);
+            let mut item_flow = Flow::new(flow.metrics, x, flow.y, flow.width - inset, c);
             item_flow.align = computed.align;
             item_flow.dir = computed.dir;
             let first = self.sc.ops.len();
@@ -1230,7 +1301,7 @@ impl Builder<'_> {
                 let Some((x, width)) = tracks.cell(position, span) else {
                     break;
                 };
-                let mut area = Flow::new(flow.left + x, top, width, id);
+                let mut area = Flow::new(flow.metrics, flow.left + x, top, width, id);
                 area.align = style.align;
                 area.dir = style.dir;
                 self.node_forced(id, &style, link, &mut area, Some(width));
@@ -1271,7 +1342,7 @@ impl Builder<'_> {
                 col = 0;
             }
             let (x, width) = t.area(col, span);
-            let mut area = Flow::new(flow.left + x, top, width, c);
+            let mut area = Flow::new(flow.metrics, flow.left + x, top, width, c);
             area.align = style.align;
             area.dir = style.dir;
             self.node_forced(c, style, link, &mut area, Some(width));
@@ -1335,7 +1406,8 @@ impl Builder<'_> {
             }
             let mut bottom = flow.y;
             for t in row {
-                let mut area = Flow::new(flow.left + t.x, flow.y, t.width, kids[next]);
+                let mut area =
+                    Flow::new(flow.metrics, flow.left + t.x, flow.y, t.width, kids[next]);
                 area.align = style.align;
                 area.dir = style.dir;
                 self.node_forced(kids[next], style, link, &mut area, Some(t.width));
@@ -1421,7 +1493,8 @@ pub(crate) fn layout_cached(
         viewport_height: height,
         overflow_bottom: 0,
     };
-    let mut flow = Flow::new(0, 0, width, 0);
+    let metrics = Measurements::default();
+    let mut flow = Flow::new(&metrics, 0, 0, width, 0);
     b.node(0, &Style::default(), None, &mut flow);
     flow.flush(&mut b.sc);
     b.sc.height = flow.y.max(b.overflow_bottom);
