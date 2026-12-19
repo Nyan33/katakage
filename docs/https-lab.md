@@ -13,6 +13,9 @@ separate test binary with `cargo build --manifest-path preview/desktop/Cargo.tom
 --locked --features https-lab`. The QA runner uses Python 3.10+ and an installed
 OpenSSL executable to create a disposable test CA, certificates and two test
 origins plus a wrong-hostname fixture. It never writes to the system trust store.
+Verification also types a real HTTPS address into an ordinary launch of the
+lab-capable executable and confirms the owned server receives neither TLS
+connections nor HTTP requests unless the lab was enabled explicitly.
 
 ```text
 python3 preview/desktop/tests/https_fixture.py PATH_TO_KATAKAGE_DESKTOP EMPTY_OUTPUT_DIR

@@ -217,6 +217,7 @@ pub(crate) enum Scenario {
     Timeout,
     Http,
     Large,
+    Disabled,
 }
 
 fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
@@ -343,6 +344,30 @@ impl Flow {
             && app.borrow().https_pending()
         {
             return Ok(false);
+        }
+        if self.scenario == Scenario::Disabled {
+            if self.phase == 0 {
+                expect(
+                    !app.borrow().https_enabled() && !u.get_https_lab_enabled(),
+                    "An ordinary launch of the optional binary already enabled test networking",
+                )?;
+                enter(u, &format!("{}/start", self.origin))?;
+                self.phase = 1;
+                self.phase_began = Instant::now();
+                return Ok(false);
+            }
+            let app = app.borrow();
+            expect(
+                !app.https_enabled()
+                    && !app.https_pending()
+                    && !u.get_connection_info_visible()
+                    && app.browser.active().place().web_address().is_none(),
+                "The ordinary browser gave local network authority to a typed HTTPS address",
+            )?;
+            fs::write(out.join("disabled-network.json"),br#"{"entered_real_address":true,"lab_not_enabled":true,"web_document_mounted":false}"#)
+                .map_err(|e|e.to_string())?;
+            println!("PASS the ordinary launch of the lab-capable binary does not grant network access to a typed HTTPS address.");
+            return Ok(true);
         }
         if self.scenario == Scenario::Large {
             if self.phase == 0 {
@@ -1678,11 +1703,17 @@ pub(crate) fn run(
         }
         u.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
-        crate::lab_session::configure(&a, port, ca)?;
+        if scenario != Scenario::Disabled {
+            crate::lab_session::configure(&a, port, ca)?;
+        }
         loop {
             slint::platform::update_timers_and_animations();
             if flow.tick(&u, &a, &profile, out, |f| scene(&off, &u, &a, out, f))? {
-                return service_closed(&a, out);
+                return if scenario == Scenario::Disabled {
+                    Ok(())
+                } else {
+                    service_closed(&a, out)
+                };
             }
             std::thread::sleep(Duration::from_millis(25));
         }

@@ -413,6 +413,12 @@ def main():
         large_proof = json.loads((out / "large-viewport" / "large-frame.json").read_text(encoding="utf-8"))
         if large_proof["physical_pixels"] <= 2_500_000 or large_proof["worker_frames"] != 1 or foreign.connections:
             raise RuntimeError("Large first paint did not stay in the background and inside its allowed origin")
+        disabled = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
+        subprocess.run([str(binary), "--https-lab-disabled-smoke", str(disabled.server_port),
+                        str(work / "trusted.pem"), str(out / "ordinary-no-network")], cwd=work, timeout=40, check=True)
+        disabled_proof = json.loads((out / "ordinary-no-network" / "disabled-network.json").read_text(encoding="utf-8"))
+        if disabled.connections or disabled.events or not disabled_proof.get("lab_not_enabled"):
+            raise RuntimeError("The ordinary launch contacted the owned HTTPS server without explicit authority")
         archive_counts = [sum(e["path"] == f"/history/{i}" for e in rows) for i in range(9)]
         if archive_counts != [2,3,1,1,1,1,1,1,1]:
             raise RuntimeError(f"History did not refetch only the two evicted entries and retry the failed response: {archive_counts}")
@@ -473,6 +479,7 @@ def main():
             "public_web_requests": 0,
             "distinct_transport_processes_reaped": 9,
             "large_verified_worker_bitmap": large_proof,
+            "ordinary_launch_created_no_tls_or_http_to_the_owned_server": True,
             "verified_http_service_and_sign_in_responses_distinct": True,
             "owned_transport_restarted_only_on_explicit_action_and_bounded": True,
             "known_certificate_reasons_rendered": True,
