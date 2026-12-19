@@ -2,7 +2,9 @@
 //! Origin validation precedes every request; network-controlled data stays in memory.
 use katakage::web_document::{ImageMedia, Kind, StaticResources, WebMarkup};
 use reqwest::{
-    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, LOCATION},
+    header::{
+        HeaderMap, ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, LOCATION,
+    },
     Certificate, Client, Response,
 };
 use std::{
@@ -218,6 +220,8 @@ pub(super) struct Article {
     pub(super) markup: WebMarkup,
     pub(super) resources: Arc<StaticResources>,
     pub(super) missing_assets: usize,
+    /// Retain the live document only while its owning tab is active.
+    pub(super) no_store: bool,
 }
 
 impl Article {
@@ -298,6 +302,7 @@ pub(super) struct Packet {
     pub(super) url: Url,
     pub(super) source: String,
     pub(super) assets: Vec<(String, Payload)>,
+    pub(super) no_store: bool,
 }
 impl Packet {
     // The browser repeats policy checks and confirms membership in the parsed
@@ -328,6 +333,7 @@ impl Packet {
             markup,
             resources: Arc::new(resources),
             missing_assets: inventory.len(),
+            no_store: self.no_store,
         })
     }
 }
@@ -476,6 +482,7 @@ impl Transport {
         if media(&html).as_deref() != Some("text/html") {
             return Err(fail(Error::Format));
         }
+        let mut no_store = restrict_retention(html.headers());
         let source = String::from_utf8(body(html, HTML_LIMIT, &mut budget).await.map_err(fail)?)
             .map_err(|_| fail(Error::Format))?;
         let markup = WebMarkup::parse(&source).map_err(|_| fail(Error::Format))?;
@@ -486,7 +493,7 @@ impl Transport {
         drop(markup);
         let mut assets = Vec::new();
         let mut retained = 0;
-        let mut fetched: HashMap<(Kind, String), Option<Payload>> = HashMap::new();
+        let mut fetched: HashMap<(Kind, String), Option<(Payload, bool)>> = HashMap::new();
         for (kind, raw) in list {
             match budget.check() {
                 Ok(()) => {}
@@ -507,9 +514,10 @@ impl Transport {
                     e.insert(loaded)
                 }
             };
-            if let Some(payload) = payload {
+            if let Some((payload, transient)) = payload {
                 if assets.len() < RESOURCE_LIMIT && payload.len() <= RETAINED_ASSET_LIMIT - retained
                 {
+                    no_store |= *transient;
                     retained += payload.len();
                     assets.push((raw, payload.clone()));
                 }
@@ -522,6 +530,7 @@ impl Transport {
             url,
             source,
             assets,
+            no_store,
         })
     }
     async fn asset(
@@ -529,7 +538,7 @@ impl Transport {
         kind: Kind,
         target: Url,
         budget: &mut Budget<'_>,
-    ) -> Result<Payload, Error> {
+    ) -> Result<(Payload, bool), Error> {
         match kind {
             Kind::Stylesheet => {
                 let (_, response) = self
@@ -539,9 +548,10 @@ impl Transport {
                 if media(&response).as_deref() != Some("text/css") {
                     return Err(Error::Format);
                 }
+                let transient = restrict_retention(response.headers());
                 let s = String::from_utf8(body(response, STYLE_LIMIT, budget).await?)
                     .map_err(|_| Error::Format)?;
-                Ok(Payload::Css(s.into()))
+                Ok((Payload::Css(s.into()), transient))
             }
             Kind::Image => {
                 let (_, response) = self
@@ -554,14 +564,45 @@ impl Transport {
                     Some("image/svg+xml") => ImageMedia::Svg,
                     _ => return Err(Error::Format),
                 };
-                Ok(Payload::Picture(
-                    kind,
-                    body(response, IMAGE_LIMIT, budget).await?.into(),
+                let transient = restrict_retention(response.headers());
+                Ok((
+                    Payload::Picture(kind, body(response, IMAGE_LIMIT, budget).await?.into()),
+                    transient,
                 ))
             }
         }
     }
 }
+// We have no validator/revalidation store in this lab. Treat no-cache as
+// transient too for now, rather than replaying a response without validation.
+fn restrict_retention(headers: &HeaderMap) -> bool {
+    fn directive(value: &str) -> bool {
+        let name = value.split_once('=').map_or(value, |(name, _)| name).trim();
+        name.eq_ignore_ascii_case("no-store") || name.eq_ignore_ascii_case("no-cache")
+    }
+    headers.get_all(CACHE_CONTROL).iter().any(|head| {
+        let Ok(value) = head.to_str() else {
+            return true;
+        };
+        let (mut begin, mut quoted, mut escaped) = (0, false, false);
+        for (i, c) in value.bytes().enumerate() {
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' && quoted {
+                escaped = true;
+            } else if c == b'"' {
+                quoted = !quoted;
+            } else if c == b',' && !quoted {
+                if directive(&value[begin..i]) {
+                    return true;
+                }
+                begin = i + 1;
+            }
+        }
+        quoted || escaped || directive(&value[begin..])
+    })
+}
+
 fn media(res: &Response) -> Option<String> {
     let mut heads = res.headers().get_all(CONTENT_TYPE).iter();
     let mime = heads.next()?.to_str().ok()?.split(';').next()?.trim();
@@ -638,6 +679,27 @@ fn inflate_gzip(encoded: &[u8], cap: usize, budget: &mut Budget<'_>) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_directives_respect_case_duplicates_and_quoted_commas() {
+        let mut h = HeaderMap::new();
+        h.append(
+            CACHE_CONTROL,
+            r#"max-age=900, ext="text,no-store,still text""#.parse().unwrap(),
+        );
+        assert!(!restrict_retention(&h));
+        h.append(CACHE_CONTROL, "private, No-StOrE".parse().unwrap());
+        assert!(restrict_retention(&h));
+        h.clear();
+        h.append(
+            CACHE_CONTROL,
+            "no-cache=extension, max-age=900".parse().unwrap(),
+        );
+        assert!(restrict_retention(&h));
+        h.clear();
+        h.append(CACHE_CONTROL, "ext=\"unclosed".parse().unwrap());
+        assert!(restrict_retention(&h));
+    }
+
     #[test]
     fn validated_gzip_obeys_the_decoded_content_budget() {
         use std::io::Write;

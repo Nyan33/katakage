@@ -180,6 +180,7 @@ pub(super) fn reply(id: u64, result: Result<Packet, Failure>) -> io::Result<Vec<
         Ok(p) => {
             bytes(&mut out, p.url.as_str().as_bytes());
             bytes(&mut out, p.source.as_bytes());
+            out.push(u8::from(p.no_store));
             if p.assets.len() > RESOURCE_LIMIT {
                 return Err(invalid());
             }
@@ -238,6 +239,11 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
     let result = match status {
         b'D' => {
             let source = r.text(HTML_LIMIT)?.to_owned();
+            let no_store = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(invalid()),
+            };
             let count = usize::from(r.u8()?);
             if count > RESOURCE_LIMIT {
                 return Err(invalid());
@@ -263,6 +269,7 @@ pub(super) fn parse_reply(body: &[u8], expected: u64, origin: Origin) -> io::Res
                 url: at,
                 source,
                 assets,
+                no_store,
             })
         }
         b'E' => {
@@ -328,6 +335,7 @@ mod tests {
                 url: loc,
                 source: "<title>Field Reading</title><link rel=stylesheet href=page.css>".into(),
                 assets: vec![("page.css".into(), Payload::Css("body{color:#eef}".into()))],
+                no_store: true,
             }),
         )
         .unwrap();
@@ -338,6 +346,7 @@ mod tests {
         };
         let article = packet.mount(origin).unwrap();
         assert_eq!(article.missing_assets, 0);
+        assert!(article.no_store);
         assert!(parse_reply(&out, 2, origin).is_err());
     }
 }

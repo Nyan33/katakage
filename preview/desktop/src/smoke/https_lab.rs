@@ -1100,7 +1100,7 @@ impl Flow {
                     && u.get_page_image().size().width == 0 && u.get_page_semantics().row_count() == 0,
                     "Selecting an evicted tab did not clear the other tab's frame and semantic provider")?;
             }
-            _ => {
+            48 => {
                 page(
                     u,
                     app,
@@ -1113,6 +1113,110 @@ impl Flow {
                 )?;
                 frame("08-restored-evicted-tab.png")?;
                 println!("PASS real tab click clears the old frame/accessibility and refetches only its own evicted page; Back/Forward preserve history and scroll.");
+                enter(u, &format!("{}/no-store", self.origin))?;
+            }
+            49 => {
+                let url = format!("{}/no-store", self.origin);
+                page(u, app, &url, "Private field note")?;
+                click_label(u, app, "Look at the reading details")?;
+                expect(
+                    !app.borrow().https_pending(),
+                    "An anchor inside the still-active no-store article requested a new body",
+                )?;
+                page(u, app, &format!("{url}#details"), "Observed detail")?;
+                click_label(u, app, "Next ordinary landmark")?;
+            }
+            50 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-landmark", self.origin),
+                    "Ordinary public landmark",
+                )?;
+                expect(
+                    !app.borrow()
+                        .browser
+                        .has_web_document(&format!("{}/no-store", self.origin)),
+                    "Departed no-store article was still available in browser memory",
+                )?;
+                native_back(u, false);
+                expect(
+                    app.borrow().https_pending(),
+                    "Back replayed a no-store article without a new response",
+                )?;
+            }
+            51 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/no-store#details", self.origin),
+                    "Observed detail",
+                )?;
+                native_back(u, true);
+                expect(
+                    !app.borrow().https_pending(),
+                    "Forward fetched the ordinary in-memory article again",
+                )?;
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-landmark", self.origin),
+                    "Ordinary public landmark",
+                )?;
+                enter(u, &format!("{}/revalidate-style", self.origin))?;
+            }
+            52 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/revalidate-style", self.origin),
+                    "Volatile style on a field note",
+                )?;
+                click_label(u, app, "Next ordinary landmark")?;
+            }
+            53 => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/cached-landmark", self.origin),
+                    "Ordinary public landmark",
+                )?;
+                expect(
+                    !app.borrow()
+                        .browser
+                        .has_web_document(&format!("{}/revalidate-style", self.origin)),
+                    "Article retaining no-cache CSS was still in the reusable store",
+                )?;
+                native_back(u, false);
+                expect(
+                    app.borrow().https_pending(),
+                    "Back replayed a page with no-cache CSS without a validated response",
+                )?;
+            }
+            _ => {
+                page(
+                    u,
+                    app,
+                    &format!("{}/revalidate-style", self.origin),
+                    "Volatile style on a field note",
+                )?;
+                frame("09-revalidated-style.png")?;
+                let image = image::open(out.join("09-revalidated-style.png"))
+                    .map_err(|e| e.to_string())?
+                    .to_rgb8();
+                expect(
+                    image.pixels().filter(|v| v.0 == [25, 54, 83]).count() > 350,
+                    "Refetched no-cache stylesheet was not part of the actual rendered frame",
+                )?;
+                let final_profile =
+                    serde_json::to_string(&profile.read()?.ok_or("missing disposable profile")?)
+                        .map_err(|e| e.to_string())?;
+                expect(
+                    !final_profile.contains("localhost:")
+                        && !final_profile.contains("Private field note"),
+                    "A transient web place leaked into the normal profile",
+                )?;
+                println!("PASS a real HTML no-store directive and real no-cache CSS are displayed only in the active document; Back requests a new verified response.");
                 return Ok(true);
             }
         }

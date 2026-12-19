@@ -95,6 +95,11 @@ chain and server-name checks still apply.
   inserting another entry; the previously saved offset is restored if the
   final location is the same. Selecting an evicted tab reloads its own page;
   the previous tab's frame and accessibility tree are cleared before it loads.
+  If an accepted document or retained resource declares `Cache-Control:
+  no-store`, it is retained only for live rendering of the active tab and
+  discarded when you leave it. `no-cache` is handled conservatively the same
+  way because the lab does not yet support conditional revalidation. Same-page
+  anchors do not fetch again; Back from a different page gets a new response.
   No remote URL or title is written to a local profile,
   local app registration, or bookmark by the lab. The transport also retains
   separate TLS/HTTP client instances per active identity container (at most

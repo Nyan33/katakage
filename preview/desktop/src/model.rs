@@ -236,6 +236,8 @@ pub struct Browser {
     #[cfg(feature = "https-lab")]
     web_documents:
         std::collections::VecDeque<(Id, String, std::sync::Arc<super::lab_transport::Article>)>,
+    #[cfg(feature = "https-lab")]
+    active_only_web: Option<(Id, Id, std::sync::Arc<super::lab_transport::Article>)>,
     pub workspaces: Vec<Workspace>,
     pub containers: Vec<Container>,
     pub tabs: Vec<Tab>,
@@ -298,6 +300,8 @@ impl Browser {
             chooser_spellings,
             #[cfg(feature = "https-lab")]
             web_documents: Default::default(),
+            #[cfg(feature = "https-lab")]
+            active_only_web: None,
             root,
             entry,
             workspaces: vec![Workspace {
@@ -611,19 +615,47 @@ impl Browser {
     }
     #[cfg(feature = "https-lab")]
     pub(crate) fn web_link_base(&self, address: &str) -> Option<&str> {
-        let key = web_document_key(address);
-        let scope = self.active().container;
-        self.web_documents
-            .iter()
-            .find(|(identity, saved, _)| *identity == scope && saved == key)
-            .map(|(_, _, article)| article.link_base.as_str())
+        self.web_article(address).map(|a| a.link_base.as_str())
     }
     #[cfg(feature = "https-lab")]
     pub(crate) fn has_web_document(&self, address: &str) -> bool {
+        self.web_article(address).is_some()
+    }
+    #[cfg(feature = "https-lab")]
+    pub(super) fn prune_active_only_web(&mut self) {
+        let Some((id, scope, article)) = &self.active_only_web else {
+            return;
+        };
+        let tab = self.active();
+        if tab.id != *id
+            || tab.container != *scope
+            || tab.place().web_address().is_none_or(|address| {
+                web_document_key(address) != web_document_key(article.url.as_str())
+            })
+        {
+            self.active_only_web = None;
+        }
+    }
+    #[cfg(feature = "https-lab")]
+    fn web_article(&self, address: &str) -> Option<&super::lab_transport::Article> {
         let key = web_document_key(address);
+        let tab = self.active();
+        if let Some((id, scope, article)) = &self.active_only_web {
+            if tab.id == *id
+                && tab.container == *scope
+                && tab
+                    .place()
+                    .web_address()
+                    .is_some_and(|active| web_document_key(active) == key)
+                && web_document_key(article.url.as_str()) == key
+            {
+                return Some(article);
+            }
+        }
         self.web_documents
             .iter()
-            .any(|(identity, saved, _)| *identity == self.active().container && saved == key)
+            .find(|(scope, saved, _)| *scope == tab.container && saved == key)
+            .map(|(_, _, article)| article.as_ref())
     }
     #[cfg(feature = "https-lab")]
     pub(super) fn uncached_active_web(&self) -> Option<WebHistory> {
@@ -673,15 +705,22 @@ impl Browser {
             }
         }
         let container = t.container;
+        let tab_id = t.id;
         let address = article.url.as_str().to_owned();
         let key = web_document_key(&address).to_owned();
         self.web_documents
             .retain(|(id, saved, _)| *id != container || *saved != key);
-        self.web_documents
-            .push_front((container, key, Arc::new(article)));
-        let keep =
-            bounded_web_cache_prefix(self.web_documents.iter().map(|(_, _, a)| a.cache_charge()));
-        self.web_documents.truncate(keep);
+        self.active_only_web = None;
+        if article.no_store {
+            self.active_only_web = Some((tab_id, container, Arc::new(article)));
+        } else {
+            self.web_documents
+                .push_front((container, key, Arc::new(article)));
+            let keep = bounded_web_cache_prefix(
+                self.web_documents.iter().map(|(_, _, a)| a.cache_charge()),
+            );
+            self.web_documents.truncate(keep);
+        }
         let place = Place::Web(address);
         if let Some(step) = history {
             let t = self.active_mut();
@@ -700,12 +739,8 @@ impl Browser {
     pub fn load(&self, p: &Place) -> Result<Option<View>, String> {
         #[cfg(feature = "https-lab")]
         if let Place::Web(address) = p {
-            let key = web_document_key(address);
-            let owner = self.active().container;
-            let (_, _, a) = self
-                .web_documents
-                .iter()
-                .find(|(container, saved, _)| *container == owner && saved == key)
+            let a = self
+                .web_article(address)
                 .ok_or("This lab page is no longer in memory. Enter its HTTPS address again.")?;
             return Ok(Some(View::web(
                 &a.markup,

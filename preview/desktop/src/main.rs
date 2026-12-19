@@ -422,6 +422,7 @@ impl App {
         {
             self.cancel_https();
             self.clear_https_error();
+            self.browser.prune_active_only_web();
         }
         self.reset_completions();
         self.wheel_fraction = 0.;

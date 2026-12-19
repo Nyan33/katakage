@@ -50,7 +50,7 @@ EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
             "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold",
-            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/evicted-tab", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
+            "/compressed-reading", "/assets/compressed.css", "/compressed-too-large", "/complex-line", "/base/entry", "/evicted-tab", "/no-store", "/cached-landmark", "/revalidate-style", "/assets/may-change.css", "/articles/palette.css", "/articles/map.png"} | {f"/history/{i}" for i in range(9)}
 
 
 def png():
@@ -154,7 +154,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def send(self, code, typ, bytes_, location=None, keep_open=False, compressed=False):
+    def send(self, code, typ, bytes_, location=None, keep_open=False, compressed=False, directives=()):
         if compressed:
             bytes_ = gzip.compress(bytes_, mtime=0)
         self.send_response(code)
@@ -167,6 +167,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "katakage_fixture=ephemeral; Path=/; Secure")
         if location:
             self.send_header("Location", location)
+        for directive in directives:
+            self.send_header("Cache-Control", directive)
         self.end_headers()
         if bytes_:
             try: self.wfile.write(bytes_)
@@ -217,6 +219,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "image/png", png())
             case "/evicted-tab":
                 self.send(200, "text/html", b"<title>Old tab receipt</title><h1>Old tab's own observation</h1>")
+            case "/no-store":
+                self.send(200, "text/html", b"<h1>Private field note</h1><a href='#details'>Look at the reading details</a><h2 id=details>Observed detail</h2><a href='/cached-landmark'>Next ordinary landmark</a>", directives=("max-age=120", "No-StOrE"))
+            case "/cached-landmark":
+                self.send(200, "text/html", b"<h1>Ordinary public landmark</h1>", directives=("max-age=120",))
+            case "/revalidate-style":
+                self.send(200, "text/html", b"<link rel=stylesheet href='/assets/may-change.css'><h1>Volatile style on a field note</h1><a href='/cached-landmark'>Next ordinary landmark</a>", directives=("max-age=120",))
+            case "/assets/may-change.css":
+                self.send(200, "text/css", b"html{background:#193653;color:#f0eaef}", directives=("no-cache",))
             case archive if archive.startswith("/history/") and archive in EXPECTED:
                 number = int(archive.rsplit("/", 1)[1])
                 body = f"<title>Archive {number}</title><h1>Archive page {number}</h1>"
@@ -332,6 +342,9 @@ def main():
             raise RuntimeError(f"History did not refetch only the two evicted entries: {archive_counts}")
         if sum(e["path"] == "/evicted-tab" for e in rows) != 2:
             raise RuntimeError("Selecting the evicted tab did not request its own old page exactly once")
+        for route, total in (("/no-store", 2), ("/revalidate-style", 2), ("/assets/may-change.css", 2), ("/cached-landmark", 2)):
+            if sum(e["path"] == route for e in rows) != total:
+                raise RuntimeError(f"Incorrect transient and warm history reuse for {route}")
         identity_connections = [e["fixture_connection"] for e in rows if e["path"] == "/identity-note"]
         if len(identity_connections) != 5 or identity_connections[0] != identity_connections[1] or identity_connections[2] != identity_connections[3] or identity_connections[0] == identity_connections[2] or identity_connections[0] != identity_connections[4]:
             raise RuntimeError("The live fixture did not keep separate sockets per identity and reuse Default across workspaces")
@@ -378,6 +391,7 @@ def main():
             "same_origin_document_base_keeps_actual_response_address": True,
             "evicted_back_and_forward_refetch_correct_entries_with_scroll": True,
             "restored_tab_clears_previous_frame_and_semantics": True,
+            "html_no_store_and_style_no_cache_require_history_refetch": True,
             "tls_versions": sorted(set(e["tls"] for e in rows)),
         }, indent=2), encoding="utf-8")
     print("PASS controlled HTTPS: regular UI field, own validated TLS fixture, zero cross-origin, wrong CA, or wrong host HTTP traffic.")
