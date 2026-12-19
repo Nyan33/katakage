@@ -268,8 +268,21 @@ impl App {
     pub(super) fn https_pending(&self) -> bool {
         self.lab.pending.is_some()
     }
+    pub(super) fn visible_verified_https_address(&self) -> Option<&str> {
+        let tab = self.browser.active();
+        (self.https_enabled()
+            && self.view_owner == tab.id
+            && self.view.as_ref().is_some_and(|v| v.local_root().is_none())
+            && self.lab.error_page.is_none())
+        .then(|| tab.place().web_address())
+        .flatten()
+    }
     pub(super) fn note_web_draft_edit(&mut self, source: i32) {
         if source == 1 {
+            if self.panel == "https-info" {
+                self.panel.clear();
+                self.sync_menu();
+            }
             if let Some(active) = self.lab.pending.as_mut() {
                 active.draft_edited = true;
             }

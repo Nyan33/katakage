@@ -444,6 +444,7 @@ def main():
             "verified_http_service_and_sign_in_responses_distinct": True,
             "owned_transport_restarted_only_on_explicit_action_and_bounded": True,
             "known_certificate_reasons_rendered": True,
+            "verified_address_details_hide_for_drafts_or_errors": True,
             "verified_response_timeout": True,
             "decoded_gzip_html_and_css_and_enforced_representation_limit": True,
             "render_budget_returns_error_not_partial_page": True,

@@ -34,7 +34,11 @@ where applicable, while Back restores the last successful page and its
 history. Retry always revalidates the original approved address; certificate
 warnings have no override or retry action. “HTTPS connection verified” refers
 to the connection only and doesn't say anything broader about site safety.
-The lab cannot produce DNS-not-found: its IPv4 loopback address is pinned, and
+A successful test article has a browser-owned connection details button beside
+its exact committed address. It explains that the certificate was verified
+when the page loaded, not that the site or its content is safe. The button
+is absent on a different typed draft or an error; errors have their own
+Details action. The lab cannot produce DNS-not-found: its IPv4 loopback address is pinned, and
 an out-of-scope address, refusal or timeout is not classified as a negative DNS
 result.
 

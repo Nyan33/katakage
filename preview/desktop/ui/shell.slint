@@ -50,6 +50,7 @@ component Field inherits Rectangle {
     in property <image> glyph: @image-url("icons/search.svg");
     in property <length> right-gap: 4px;
     in property <bool> show-glyph: true;
+    in property <bool> mute-glyph: false;
     private property <length> inset: show-glyph ? 35px : 11px;
     out property <bool> has-focus: edit.has-focus;
     callback submitted(string); callback modified(string); callback shortcuts(KeyEvent) -> EventResult;
@@ -57,7 +58,7 @@ component Field inherits Rectangle {
     public function select-text() { edit.focus(); edit.select-all(); }
     background: #171718; border-width: 1px; border-radius: 6px; border-color: edit.has-focus ? #e77b9b : #6d686b;
     forward-focus: edit;
-    Image { visible:root.show-glyph; x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
+    Image { visible:root.show-glyph && !root.mute-glyph; x: 10px; y: (parent.height - 16px)/2; width: 16px; height: 16px; source: root.glyph; colorize: #c8c4c6; }
     if edit.text == "" && edit.preedit-text == "" : Text { x: root.inset; width: max(1px, parent.width - root.inset - root.right-gap); height: parent.height; vertical-alignment: center; text: root.hint; font-size: 13px; color: #b7b2b5; overflow: elide; }
     edit := TextInput { font-family: ShellFaces.for-content(edit.text + edit.preedit-text); x: root.inset; width: max(1px, parent.width - root.inset - root.right-gap); height: parent.height; font-size: 13px; color: #f0eeef; vertical-alignment: center; single-line: true; selection-background-color: #8d3655; selection-foreground-color: #fff; accessible-label: root.hint;
         accessible-role:text-input; accessible-value <=> edit.text; accessible-read-only:false;
@@ -84,6 +85,10 @@ export component ShellWindow inherits Window {
     in property <bool> standalone;
     in property <bool> https-lab-enabled;
     in property <bool> https-loading;
+    in property <string> https-verified-address;
+    out property <bool> connection-info-visible: !root.error-visible && root.https-verified-address != "" && root.address == root.https-verified-address;
+    out property <float> connection-info-x: (address-box.x + 17px)/1px;
+    out property <float> connection-info-y: (address-box.y + address-box.height/2)/1px;
     in property <bool> web-preview;
     in property <bool> error-visible;
     in property <string> error-address;
@@ -256,8 +261,13 @@ export component ShellWindow inherits Window {
         IconButton { x: root.rail+10px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/back.svg"); label: "Back"; available: root.back-enabled; activated => {root.action("back");} }
         if root.width >= 535px : IconButton { x: root.rail+44px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/next.svg"); label: "Forward"; available: root.forward-enabled; activated => {root.action("forward");} }
         IconButton { x: root.nav-end - 40px; y: 12px + root.toolbar-shift; glyph: root.https-loading ? @image-url("icons/close.svg") : @image-url("icons/reload.svg"); label: root.https-loading ? "Stop loading" : "Reload"; available: root.https-loading || (root.error-visible ? root.error-can-retry : !root.is-new); activated => {root.action(root.https-loading ? "stop-https" : "reload");} }
-        address-box := Field { x: root.nav-end; y: 9px + root.toolbar-shift; width: root.width - self.x - 55px; height: root.window-controls-visible ? 36px : 38px; hint: root.https-lab-enabled ? "Open a local page or test HTTPS address" : "Open a local page"; right-gap: root.width>=730px ? 56px : 4px;
+        address-box := Field { x: root.nav-end; y: 9px + root.toolbar-shift; width: root.width - self.x - 55px; height: root.window-controls-visible ? 36px : 38px; hint: root.https-lab-enabled ? "Open a local page or test HTTPS address" : "Open a local page"; right-gap: root.width>=730px ? 56px : 4px; mute-glyph: root.connection-info-visible;
             shortcuts(ev) => {root.location-keys(ev,1)} modified(q)=>{root.edit-location(q,1);} submitted(s) => {root.submit-location(s,1);}
+        }
+        if root.connection-info-visible : IconButton {
+            x:address-box.x+2px; y:address-box.y+(address-box.height - 30px)/2; width:30px; height:30px;
+            label:"HTTPS connection details"; glyph:@image-url("icons/connection-lock.svg");
+            selected:root.panel=="https-info"; activated=>{root.action("https-info");}
         }
         if root.width >= 730px : Rectangle { x: address-box.x+address-box.width - 55px; y: 16px + root.toolbar-shift; width: 1px; height: 24px; background: #494548; }
         if root.width >= 730px : Rectangle{x:address-box.x+address-box.width - 52px;y: 12px + root.toolbar-shift;width:48px;height:32px;
@@ -455,17 +465,17 @@ export component ShellWindow inherits Window {
             }
         }
         if root.panel != "" && root.panel != "settings" : Rectangle { width:parent.width;height:parent.height; TouchArea {clicked=>{root.action("dismiss");}}
-            panel-box := Rectangle { x:root.panel=="tab-actions" ? min(root.rail - 8px,root.width - self.width - 8px) : 9px;
-                y:root.panel=="tab-actions" ? max(8px,min(root.tab-menu-y*1px,root.height - self.height - 10px)) : max(8px,root.height - self.height - 10px);
+            panel-box := Rectangle { x:root.panel=="https-info" ? max(9px,min(address-box.x,root.width - self.width - 8px)) : (root.panel=="tab-actions" ? min(root.rail - 8px,root.width - self.width - 8px) : 9px);
+                y:root.panel=="https-info" ? address-box.y+address-box.height+5px : (root.panel=="tab-actions" ? max(8px,min(root.tab-menu-y*1px,root.height - self.height - 10px)) : max(8px,root.height - self.height - 10px));
                 width:root.panel=="tab-actions" ? min(216px,root.width - 18px) : min(310px,root.width - 18px);height:min(root.height - 18px, 66px + root.menu-items.length*36px + (root.panel-note!="" ? 55px : 0px) + (root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" || root.panel=="install-app" ? 41px : 0px) + (root.panel=="about" ? 92px : 0px));border-radius:9px;border-width:1px;border-color:#555054;background:#272628;
                 TouchArea {}
                 Text {x:13px;y:10px;width:parent.width - 55px;height:30px; text:root.panel-title;font-size:15px;font-weight:600; color:#f0eeef;vertical-alignment:center;}
-                IconButton{x:parent.width - 39px;y:8px;glyph:@image-url("icons/close.svg");label:"Close menu";activated=>{root.action("dismiss");}}
+                IconButton{x:parent.width - 39px;y:8px;glyph:@image-url("icons/close.svg");label:root.panel=="https-info" ? "Close connection details" : "Close menu";activated=>{root.action("dismiss");}}
                 if root.panel=="install-app" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"App name";show-glyph:false; value<=>root.app-name; init=>{self.select-text();} submitted(q)=>{root.action("confirm-app");} shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="find-tabs" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"Find tabs";value:root.query; init=>{self.activate();} modified(q)=>{root.filter-tabs(q);}shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="workspaces" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"New workspace name";submitted(q)=>{root.action("add-workspace:"+q);}shortcuts(ev)=>{root.shortcut(ev)} }
                 if root.panel=="containers" : Field { x:10px;y:45px;width:parent.width - 20px;height:32px;hint:"New container name";submitted(q)=>{root.action("add-container:"+q);}shortcuts(ev)=>{root.shortcut(ev)} }
-                if root.panel-note!="" : Text { x:13px;y:root.panel=="containers" || root.panel=="install-app" ? 83px : 45px;width:parent.width - 27px;height:53px; text:root.panel-note;vertical-alignment:center;color:#c8c4c6;wrap:word-wrap; font-size:13px; }
+                if root.panel-note!="" : Text { x:13px;y:root.panel=="containers" || root.panel=="install-app" ? 83px : 45px;width:parent.width - 27px;height:53px; text:root.panel-note;vertical-alignment:center;color:#c8c4c6;wrap:word-wrap; font-size:13px; accessible-role:text; accessible-label:root.panel-note; }
                 if root.panel=="about" : AboutSlint { x:14px;y:99px;width:parent.width - 28px;height:71px; }
                 Flickable { x:6px;y:47px+(root.panel-note!="" ? 54px : 0px)+(root.panel=="find-tabs" || root.panel=="workspaces" || root.panel=="containers" || root.panel=="install-app" ? 38px : 0px);width:parent.width - 12px;height:max(1px,parent.height - self.y - 7px);viewport-width:self.width;viewport-height:max(self.height, root.menu-items.length*36px);
                     for row[k] in root.menu-items : TextButton {x:0px;y:k*36px;width:parent.width;height:34px;label:row.title;chosen:row.chosen;activated=>{root.action(row.action);} }

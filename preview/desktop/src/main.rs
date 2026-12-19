@@ -507,6 +507,9 @@ impl App {
         {
             u.set_https_lab_enabled(self.https_enabled());
             u.set_https_loading(self.https_pending());
+            u.set_https_verified_address(
+                self.visible_verified_https_address().unwrap_or("").into(),
+            );
             self.sync_https_error(&u);
         }
         let t = self.browser.active();
@@ -678,6 +681,7 @@ impl App {
  "workspaces"=>("Workspaces","",self.browser.workspaces.iter().map(|w|menu(&format!("workspace:{}",w.id),&w.name,w.id==self.browser.workspace)).collect()),
  "move-list"=>("Move tab to workspace",if self.browser.workspaces.len()==1 {"Create a second workspace first."} else {"The tab keeps its container and history."},self.browser.workspaces.iter().filter(|w|w.id!=self.browser.workspace).map(|w|menu(&format!("move:{}",w.id),&w.name,false)).collect()),
  "containers"=>("Open in a new container tab","The current tab stays where it is.",self.browser.containers.iter().map(|c|menu(&format!("container:{}",c.id),&c.name,false)).collect()),
+ "https-info"=>("Verified HTTPS connection","The certificate was verified when this page loaded. HTTPS does not verify the site's content.",vec![]),
  "extensions"=>("Extensions","No extensions installed. This local build does not run Chrome extensions.",vec![]),
  "about"=>("About Katakage","Independent local document engine. Websites and account sign-in are not supported.",vec![]),
  "favorites"=>("Bookmarks",if self.browser.bookmarks.is_empty(){"Use the bookmark button on a local page to keep it here."}else{""},self.browser.bookmarks.iter().enumerate().map(|(i,(t,_))|menu(&format!("fav:{i}"),t,false)).collect()),
@@ -1112,6 +1116,16 @@ impl App {
                 self.query.clear();
             }
             "clear-notice" => self.notice.clear(),
+            #[cfg(feature = "https-lab")]
+            "https-info" => {
+                if u.get_connection_info_visible() {
+                    if self.panel == "https-info" {
+                        self.panel.clear();
+                    } else {
+                        self.panel = "https-info".into();
+                    }
+                }
+            }
             "menu" | "extensions" | "find-tabs" | "settings" | "workspaces" | "containers"
             | "favorites" | "about" | "move-list" => {
                 if self.panel == act {

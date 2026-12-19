@@ -221,6 +221,7 @@ pub(crate) enum Scenario {
 fn error_visible(u: &ShellWindow, at: &str, state: &str, retry: bool) -> Result<(), String> {
     expect(
         u.get_error_visible()
+            && !u.get_connection_info_visible()
             && u.get_error_address().as_str() == at
             && u.get_address().as_str() == at
             && u.get_error_state().as_str() == state
@@ -555,6 +556,21 @@ impl Flow {
                 )?;
                 frame("01-article.png")?;
                 pixels(&out.join("01-article.png"))?;
+                expect(u.get_connection_info_visible() && u.get_https_verified_address().as_str() == first,
+                    "The live article did not display connection information for its exact verified address")?;
+                click(u, u.get_connection_info_x(), u.get_connection_info_y());
+                expect(u.get_panel() == "https-info" && u.get_panel_title() == "Verified HTTPS connection"
+                    && u.get_panel_note().contains("certificate was verified")
+                    && u.get_panel_note().contains("does not verify the site's content")
+                    && !app.borrow().https_pending(),
+                    "The real connection affordance did not open a truthful browser-owned explanation")?;
+                frame("01a-verified-connection-details.png")?;
+                key(u, Key::Escape.into());
+                expect(
+                    u.get_panel().is_empty(),
+                    "Escape did not close the connection details popover",
+                )?;
+                page(u, app, &first, HEADING)?;
                 click_label(u, app, "Jump to source note")?;
                 expect(
                     !app.borrow().https_pending(),
@@ -974,6 +990,7 @@ impl Flow {
                             .is_some_and(|s| !s.find("Waiting for field notes", 1).is_empty())
                         && u.get_address() == "Next address draft"
                         && u.get_address_focused()
+                        && !u.get_connection_info_visible()
                         && !u.get_https_loading(),
                     "a completing request overwrote new, unsent address text or failed to mount",
                 )?;
