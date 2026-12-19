@@ -47,7 +47,7 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let initial = tmp.path().join("start");
     let selected = initial.join(LEAF);
-    fs::create_dir_all(&selected).map_err(|e| e.to_string())?;
+    fs::create_dir_all(selected.join("Katakage directory sentinel")).map_err(|e| e.to_string())?;
     let seed = initial.join("notes.html");
     let exact = selected.join("notes.html");
     fs::write(
@@ -73,6 +73,7 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
     let owner = u.as_weak();
     let began = Instant::now();
     let step = Cell::new(0u8);
+    let returned_at = Cell::new(None::<Instant>);
     let result = Rc::new(RefCell::new(None::<Result<(), String>>));
     let status = result.clone();
     let timer = Timer::default();
@@ -95,7 +96,29 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
                 },
                 1=>{
                     if app.borrow().pending_document.is_some(){return Ok(false);}
-                    if !blank_scope(&u,&app.borrow(),&selected){return Err("Real folder selection did not produce the exact clean scope and focused address.".into());}
+                    let a = app.borrow();
+                    if !blank_scope(&u,&a,&selected){
+                        let elapsed = returned_at.get().unwrap_or_else(|| {
+                            let now = Instant::now();
+                            returned_at.set(Some(now));
+                            now
+                        }).elapsed();
+                        // Native ownership/focus can return on a later Winit turn.
+                        if elapsed < Duration::from_secs(3) { return Ok(false); }
+                        let v=serde_json::json!({
+                            "exact_root":a.browser.document_root()==selected,
+                            "one_new_tab":a.browser.tabs.len()==1 && a.browser.active().place()==&Place::New,
+                            "no_old_bookmark":a.browser.bookmarks.is_empty(),
+                            "no_old_scene":a.view.is_none() && a.scene.is_none() && a.document_states.is_empty(),
+                            "shows_new_tab":u.get_is_new(),
+                            "address_focused":u.get_address_focused(),
+                            "empty_semantics":u.get_page_semantics().row_count()==0,
+                            "notice_visible":!a.notice.is_empty()
+                        });
+                        fs::write(out.join("folder-app-observation.json"),serde_json::to_vec_pretty(&v).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                        return Err("Real folder selection did not produce the exact clean scope and focused address.".into());
+                    }
+                    drop(a);
                     for c in "notes.html".chars(){smoke::key(&u,c.to_string().into());}smoke::key(&u,Key::Return.into());
                 },
                 _=>{
