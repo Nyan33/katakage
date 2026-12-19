@@ -10,6 +10,7 @@ use slint::{
 };
 use std::fs;
 pub(crate) mod offline_game_check;
+pub(crate) mod window_chrome;
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 thread_local! { static TEST_CLIP:RefCell<Option<String>>=const{RefCell::new(None)}; }
 impl Platform for Offscreen {
