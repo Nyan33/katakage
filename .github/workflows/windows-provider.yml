@@ -15,6 +15,13 @@ jobs:
       - id: build
         name: Build the locked desktop fixture driver
         run: cargo build --manifest-path preview/desktop/Cargo.toml --locked
+      - name: Use the custom controls on one native browser window
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & ./preview/desktop/tests/native_window_controls_windows.ps1 -Binary $bin -Out 'out/native-window-controls'
       - name: Edit the fixture address and navigate to its own local document
         if: ${{ always() && steps.build.outcome == 'success' }}
         shell: powershell

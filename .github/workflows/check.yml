@@ -79,6 +79,13 @@ jobs:
       - name: Check game marks and resize in a private Linux X display
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
         run: xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" preview/desktop/target/debug/katakage-desktop --native-game-window-smoke out/game-x11
+      - name: Verify native title dragging and controls in a dedicated Linux window manager
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        timeout-minutes: 3
+        run: |
+          # Test infrastructure only. It never uses the developer's desktop and is not an app dependency.
+          if ! command -v openbox >/dev/null; then sudo apt-get -qq install --no-install-recommends openbox; fi
+          /usr/bin/python3 preview/desktop/tests/native_window_controls_x11.py preview/desktop/target/debug/katakage-desktop out/native-window-controls-x11
       - name: Check whether an unprivileged private network namespace is available
         id: private_network
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'

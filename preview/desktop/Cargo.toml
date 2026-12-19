@@ -12,7 +12,7 @@ qa-local-apps = ["dep:raw-window-handle"]
 
 [dependencies]
 katakage = { path = "../.." }
-slint = { version = "=1.13.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "raw-window-handle-06", "accessibility"] }
+slint = { version = "=1.13.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "raw-window-handle-06", "accessibility", "unstable-winit-030"] }
 
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg"] }

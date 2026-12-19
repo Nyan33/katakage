@@ -24,6 +24,7 @@ mod smoke;
 mod standalone;
 mod tictactoe_view;
 mod wallpaper;
+mod window_chrome;
 use katakage::{layout::Scene, paint::Surface, view::View};
 use model::{Browser, Place, SavedSession};
 use profile::{Mode, Profile, ProfileFile, Settings};
@@ -1577,6 +1578,12 @@ fn run() -> Result<(), String> {
                 .ok_or("--native-apps-smoke needs a new output directory")?,
         ));
     }
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-window-controls-driver")) {
+        return native_probe::window_controls::run(&PathBuf::from(
+            args.next()
+                .ok_or("use a fresh window control output folder")?,
+        ));
+    }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-game-window-smoke")) {
         let out = PathBuf::from(
             args.next()
@@ -1669,6 +1676,7 @@ fn open_native_with_picker(
         .select()
         .map_err(|e| e.to_string())?;
     let ui = ShellWindow::new().map_err(|e| e.to_string())?;
+    window_chrome::install(&ui);
     let a = Rc::new(RefCell::new(App::new(&ui, seed, explicit)?));
     if let Some(p) = profile {
         a.borrow_mut().bind_profile(p, explicit);

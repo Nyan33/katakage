@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) mod game;
+pub(super) mod window_controls;
 use slint::{platform::Key, LogicalSize, Model, TimerMode};
 use std::{cell::Cell, fs, time::Instant};
 

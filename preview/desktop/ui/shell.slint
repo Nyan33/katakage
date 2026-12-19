@@ -85,6 +85,7 @@ export component ShellWindow inherits Window {
     in property <bool> window-is-maximized: false;
     callback window-command(string);
     out property <bool> window-controls-visible:root.custom-window-chrome && !root.standalone;
+    no-frame: root.window-controls-visible;
     out property <bool> window-controls-hovered:window-strip.hot;
     out property <int> window-control-focus:window-strip.focused;
     // The title strip uses otherwise unused space inside the original toolbar.
