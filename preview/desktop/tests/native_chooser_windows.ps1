@@ -62,8 +62,8 @@ try {
   function Test-FileLabel([string]$name) {
     if([string]::IsNullOrWhiteSpace($name)){return $false}
     # This CI is en-US; common translations are safe exact values for other runners.
-    $label=($name -replace '[&_:：]','').Trim().ToLowerInvariant()
-    return $label -in @('file name','filename','nom du fichier','dateiname','nombre de archivo','имя файла','ファイル名')
+    $label=($name -replace '[&_:\uFF1A]','').Trim().ToLowerInvariant()
+    return $label -in @('file name','filename','nom du fichier','dateiname','nombre de archivo',(-join [char[]]@(0x0438,0x043C,0x044F,0x0020,0x0444,0x0430,0x0439,0x043B,0x0430)),(-join [char[]]@(0x30D5,0x30A1,0x30A4,0x30EB,0x540D)))
   }
   function Find-FilenameEdit($dialog,[IntPtr]$handle,$scope,$ids) {
     $ae=[Windows.Automation.AutomationElement]
