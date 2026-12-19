@@ -9,6 +9,8 @@ mod model;
 mod native_apps_probe;
 mod native_choice_probe;
 mod native_folder_probe;
+#[cfg(target_os = "windows")]
+mod native_game_probe;
 mod native_probe;
 mod newtab;
 mod offline_game;
@@ -1445,6 +1447,12 @@ fn run() -> Result<(), String> {
     ) {
         println!("Katakage desktop · local-fixture preview\nUsage: katakage-desktop [fixture.html]\n       katakage-desktop --smoke OUTPUT_DIR [fixture.html]\nNew tab: Ctrl/Cmd+T   Address: Ctrl/Cmd+L   Find tabs: Ctrl/Cmd+K");
         return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-game-provider")) {
+        return native_game_probe::run(&PathBuf::from(
+            args.next().ok_or("--native-game-provider needs a new output directory")?,
+        ));
     }
     if first.as_deref() == Some(std::ffi::OsStr::new("--native-folder-driver")) {
         return native_folder_probe::run(&PathBuf::from(
