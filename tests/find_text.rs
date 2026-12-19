@@ -48,3 +48,32 @@ fn wrapping_does_not_inject_spaces_inside_inline_text_or_a_long_word() {
     assert_eq!(sc.find("WORD. next", 20).len(), 1);
     assert!(sc.find("no spaces", 20).is_empty());
 }
+
+#[test]
+fn find_uses_canonical_graphemes_and_precise_original_highlights() {
+    let root = Path::new(".");
+    let document =
+        Document::parse("<p>Cafe\u{301}ine</p><p>がくせい</p><p>abcİxyz</p><p hidden>Secret</p>")
+            .unwrap();
+    let scene = layout(&document, 700, root, &root.join("index.html"));
+    for (typed, equivalent) in [("CAFÉ", "cafe\u{301}"), ("か\u{3099}", "が")] {
+        let one = scene.find(typed, 4);
+        let two = scene.find(equivalent, 4);
+        assert_eq!(one.len(), 1, "{typed}");
+        assert_eq!(one, two);
+    }
+    let bounds = |word: &str| scene.find(word, 2).into_iter().next().unwrap().bounds;
+    for (part, all) in [("Café", "Caféine"), ("が", "がくせい"), ("xyz", "abcİxyz")] {
+        let p = bounds(part);
+        let a = bounds(all);
+        let extent = |r: &[katakage::layout::Rect]| {
+            r.iter().map(|b| b.x + b.w).max().unwrap() - r.iter().map(|b| b.x).min().unwrap()
+        };
+        assert!(extent(&p) < extent(&a), "{part} highlighted its whole word");
+    }
+    assert!(scene.find("secret", 1).is_empty());
+    assert!(
+        scene.find("cafe", 1).is_empty(),
+        "canonical comparison must not strip accents"
+    );
+}

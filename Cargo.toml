@@ -10,6 +10,7 @@ html5ever = "=0.35.0"
 png = "=0.17.16"
 fontdue = "=0.9.3"
 rustybuzz = "=0.20.1"
+icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data"] }
 unicode-segmentation = "=1.14.0"
 unicode-bidi = "=0.3.18"
 unicode-linebreak = "=0.1.5"

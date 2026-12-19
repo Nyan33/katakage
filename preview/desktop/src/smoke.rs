@@ -605,7 +605,7 @@ pub fn document(out: &Path) -> Result<(), String> {
         include_bytes!("../../../fixtures/workbench/bench-icon.svg"),
     )
     .map_err(|e| e.to_string())?;
-    fs::write(&seed, "<html><head><title>Workshop notebook</title><link rel='icon' href='notebook.svg'></head><body style='background:#ece8e2;color:#29272b'><main><h1>Stone bench</h1><p>First line of the notebook.</p><div style='width:134px'><a href='second.html'>A long link that wraps over several lines</a></div><p><a href='second.html'>Second route to the same file</a></p><p style='margin-top:1100px'>The stone bench is cold.</p></main></body></html>").map_err(|e|e.to_string())?;
+    fs::write(&seed, "<html><head><title>Workshop notebook</title><link rel='icon' href='notebook.svg'></head><body style='background:#ece8e2;color:#29272b'><main><h1>Stone bench</h1><p>First line of the notebook. Café · がくせい.</p><div style='width:134px'><a href='second.html'>A long link that wraps over several lines</a></div><p><a href='second.html'>Second route to the same file</a></p><p style='margin-top:1100px'>The stone bench is cold.</p></main></body></html>").map_err(|e|e.to_string())?;
     fs::write(
         &other,
         "<title>Second note</title><h1>Second note</h1><p>No search matches in this file.</p>",
@@ -700,6 +700,17 @@ pub fn document(out: &Path) -> Result<(), String> {
     )?;
     key(&u, Key::Escape.into());
     expect(!u.get_finding(), "Escape did not leave page find")?;
+    // Type decomposed accents through the ordinary Find field and leave the source text untouched.
+    for query in ["cafe\u{301}", "か\u{3099}"] {
+        chord(&u, Key::Control, "f");
+        chord(&u, Key::Control, "a");
+        key(&u, query.into());
+        expect(
+            u.get_find_count().as_str() == "1 / 1",
+            "Canonical spelling did not identify one real visible grapheme sequence",
+        )?;
+        key(&u, Key::Escape.into());
+    }
     chord(&u, Key::Control, "t");
     for c in "second.html".chars() {
         key(&u, c.to_string().into());

@@ -2092,6 +2092,7 @@ version = "0.1.0"
 dependencies = [
  "fontdue",
  "html5ever",
+ "icu_normalizer",
  "png 0.17.16",
  "resvg",
  "rustybuzz",
