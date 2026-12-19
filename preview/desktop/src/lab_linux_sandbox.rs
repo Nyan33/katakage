@@ -216,6 +216,20 @@ pub(super) fn restrict_renderer_only() -> io::Result<u32> {
     ] {
         rules.insert(syscall, Vec::new());
     }
+    let inherited_cap = |which, cap| -> io::Result<()> {
+        let mut existing = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        sys_result(unsafe { libc::getrlimit(which, &mut existing) }.into())?;
+        // Never increase an already tighter limit.
+        existing.rlim_cur = existing.rlim_cur.min(cap);
+        sys_result(unsafe { libc::setrlimit(which, &existing) }.into())?;
+        Ok(())
+    };
+    inherited_cap(libc::RLIMIT_AS, 640 * 1024 * 1024)?;
+    inherited_cap(libc::RLIMIT_CORE, 0)?;
+    inherited_cap(libc::RLIMIT_FSIZE, 0)?;
     let abi = restrict_worker_only(&[])?;
     let policy: BpfProgram = SeccompFilter::new(
         rules,

@@ -3,7 +3,7 @@
 use super::{
     lab_dns,
     lab_ipc::{self as wire, Command as Job},
-    lab_transport::{Article, Error, Failure, Origin, Partition, TransportPool},
+    lab_transport::{Article, Error, Failure, Origin, Packet, Partition, TransportPool},
 };
 use std::{
     io::{self, BufReader, BufWriter},
@@ -155,12 +155,12 @@ impl TransportProcess {
         None
     }
 
-    pub(super) fn load(
+    fn load_packet(
         &mut self,
         target: Url,
         partition: Partition,
         canceled: &AtomicBool,
-    ) -> Result<Article, Failure> {
+    ) -> Result<Packet, Failure> {
         let fail = |reason| Failure {
             reason,
             at: target.clone(),
@@ -206,15 +206,10 @@ impl TransportProcess {
                             self.stop();
                             return Err(fail(Error::WorkerUnavailable));
                         }
-                        let packet = result?;
-                        let at = packet.url.clone();
-                        let article = packet
-                            .mount(self.origin)
-                            .map_err(|reason| Failure { reason, at })?;
                         if canceled.load(Ordering::Acquire) {
                             return Err(fail(Error::Superseded));
                         }
-                        return Ok(article);
+                        return result;
                     }
                     Err(_) => {
                         self.stop();
@@ -273,6 +268,26 @@ impl TransportLifecycle {
         partition: Partition,
         canceled: &AtomicBool,
     ) -> Result<Article, Failure> {
+        let packet = self.load_packet(target, partition, canceled)?;
+        let at = packet.url.clone();
+        let article = packet.mount(self.origin).map_err(|reason| Failure {
+            reason,
+            at: at.clone(),
+        })?;
+        if canceled.load(Ordering::Acquire) {
+            return Err(Failure {
+                reason: Error::Superseded,
+                at,
+            });
+        }
+        Ok(article)
+    }
+    pub(super) fn load_packet(
+        &mut self,
+        target: Url,
+        partition: Partition,
+        canceled: &AtomicBool,
+    ) -> Result<Packet, Failure> {
         let failure = |reason| Failure {
             reason,
             at: target.clone(),
@@ -296,7 +311,7 @@ impl TransportLifecycle {
             self.generation = self.generation.saturating_add(1);
         }
         let current = self.current.as_mut().expect("assigned network process");
-        let done = current.load(target, partition, canceled);
+        let done = current.load_packet(target, partition, canceled);
         if done
             .as_ref()
             .is_err_and(|e| e.reason == Error::WorkerUnavailable)

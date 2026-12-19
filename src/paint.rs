@@ -142,6 +142,17 @@ impl Surface {
     pub fn render_at_scale(sc: &Scene, height: i32, scroll: i32, scale: f32) -> Self {
         Self::render_mode(sc, height, scroll, scale, true)
     }
+    /// Exact dimensions a surface will allocate. Also used by independent
+    /// first-paint admission before accepting a child pixel receipt.
+    pub fn pixel_dimensions(width: i32, height: i32, requested: f32) -> (usize, usize) {
+        let w = width.clamp(1, 4096);
+        let h = height.clamp(1, 4096);
+        let scale = Scale::new(w, h, requested);
+        (
+            scale.px(w).clamp(1, 4096) as usize,
+            scale.px(h).clamp(1, 4096) as usize,
+        )
+    }
     pub fn device_scale(&self) -> f32 {
         self.scale.0 as f32
     }

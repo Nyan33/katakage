@@ -28,6 +28,10 @@ jobs:
         run: |
           python3 preview/desktop/tests/linux_policy_fixture.py preview/desktop/target/debug/katakage-desktop out/linux-policy/kernel-policy.json
       - if: runner.os == 'Linux'
+        name: Verify the isolated renderer parses and paints controlled HTTPS articles
+        run: |
+          python3 preview/desktop/tests/https_fixture.py preview/desktop/target/debug/katakage-desktop out/linux-renderer --renderer-only
+      - if: runner.os == 'Linux'
         name: Prepare disposable X display for the fixture
         run: |
           sudo apt-get -qq update
@@ -60,5 +64,7 @@ jobs:
             out/https-native/**/*.png
             out/https-native/**/*.json
             out/linux-policy/*.json
+            out/linux-renderer/**/*.png
+            out/linux-renderer/**/*.json
           if-no-files-found: error
           retention-days: 7

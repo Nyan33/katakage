@@ -336,9 +336,12 @@ def main():
     mode.add_argument("--native", action="store_true", help="use only on a disposable hosted desktop")
     mode.add_argument("--interactive", action="store_true", help="open a private lab only when manually requested on the intended desktop")
     parser.add_argument("--dns-only", action="store_true", help="run only the owned browser/DNS verification")
+    parser.add_argument("--renderer-only", action="store_true", help="run the Linux isolated renderer test without a desktop")
     opts = parser.parse_args()
-    if opts.interactive and opts.dns_only:
-        parser.error("--dns-only cannot be combined with --interactive")
+    if opts.interactive and (opts.dns_only or opts.renderer_only):
+        parser.error("verification modes cannot be combined with --interactive")
+    if opts.dns_only and opts.renderer_only:
+        parser.error("select either DNS or renderer verification")
     tool = opts.openssl or (Path(cmd) if (cmd := shutil.which("openssl")) else None)
     if tool is None:
         raise RuntimeError("The test fixture needs the installed openssl executable")
@@ -355,6 +358,16 @@ def main():
         fixture = stack.enter_context(OwnedServer(work, "normal", "fixture", foreign.origin))
         if opts.dns_only:
             verify_dns_only(binary, fixture, foreign, work, out, opts.native)
+            return
+        if opts.renderer_only:
+            subprocess.run([str(binary), "--https-isolated-renderer-smoke",
+                            str(fixture.server_port), str(work / "trusted.pem"), str(out / "isolated-renderer")],
+                           cwd=work, timeout=40, check=True)
+            actual = sorted(e["path"] for e in fixture.events)
+            wanted = sorted(["/start", "/articles/katakage.html", "/articles/second.html",
+                             "/assets/article.css", "/assets/article.css", "/assets/map.png"])
+            if actual != wanted or foreign.connections or foreign.events:
+                raise RuntimeError(f"Unexpected requests in the isolated renderer verification: {actual}")
             return
         if opts.interactive:
             address = fixture.origin + "/start"

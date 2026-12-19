@@ -16,6 +16,10 @@ mod lab_linux_sandbox;
 mod lab_preparation;
 #[cfg(feature = "https-lab")]
 mod lab_process;
+#[cfg(all(feature = "https-lab", target_os = "linux"))]
+mod lab_render_process;
+#[cfg(all(feature = "https-lab", target_os = "linux"))]
+mod lab_render_wire;
 #[cfg(feature = "https-lab")]
 mod lab_session;
 #[cfg(feature = "https-lab")]
@@ -1592,6 +1596,34 @@ fn wire_with_picker(
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-isolated-renderer-smoke")) {
+        let port = args
+            .next()
+            .and_then(|n| n.to_str().and_then(|s| s.parse::<u16>().ok()))
+            .ok_or("Missing isolated renderer fixture port.")?;
+        let ca = PathBuf::from(args.next().ok_or("Missing owned HTTPS CA.")?);
+        let out = PathBuf::from(
+            args.next()
+                .ok_or("Missing isolated renderer output directory.")?,
+        );
+        if args.next().is_some() {
+            return Err("Usage: --https-isolated-renderer-smoke PORT CA OUT".into());
+        }
+        return lab_render_process::owned_verification(port, &ca, &out);
+    }
+    #[cfg(all(feature = "https-lab", target_os = "linux"))]
+    if first.as_deref() == Some(std::ffi::OsStr::new("--https-isolated-renderer")) {
+        let port = args
+            .next()
+            .and_then(|n| n.to_str().and_then(|s| s.parse::<u16>().ok()))
+            .ok_or("Missing isolated renderer origin port.")?;
+        if args.next().is_some() {
+            return Err("The isolated renderer accepts only one fixture port.".into());
+        }
+        return lab_render_process::run_worker(port)
+            .map_err(|e| format!("The isolated renderer ended: {e}"));
+    }
     #[cfg(all(feature = "https-lab", target_os = "linux"))]
     if first.as_deref() == Some(std::ffi::OsStr::new("--https-linux-policy-probe")) {
         let role = args.next().ok_or("Missing owned policy probe role.")?;
