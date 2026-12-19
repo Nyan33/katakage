@@ -83,6 +83,7 @@ export component ShellWindow inherits Window {
     background: #1e1e1f; default-font-size: 14px; default-font-family: "Inter";
     in property <bool> standalone;
     in property <bool> https-lab-enabled;
+    in property <bool> https-loading;
     in property <bool> web-preview;
     in property <bool> error-visible;
     in property <string> error-address;
@@ -220,6 +221,7 @@ export component ShellWindow inherits Window {
         if ev.modifiers.shift && ev.text==Key.F10 {root.action("tab-actions-key");return accept;}
         if ev.text == Key.Escape && root.panel != "" {root.action("dismiss"); return accept;}
         if root.finding && ev.text==Key.Escape {root.action("find-close"); return accept;}
+        if root.https-loading && ev.text==Key.Escape {root.action("stop-https"); return accept;}
         if root.finding && ev.text==Key.F3 {root.action(ev.modifiers.shift ? "find-prev" : "find-next");return accept;}
         if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt {
             if !root.is-new && !root.missing-file && !root.game-visible {
@@ -253,7 +255,7 @@ export component ShellWindow inherits Window {
         if !root.compact : TextButton { x: 47px; y: 11px + root.toolbar-shift; width: root.rail - 63px; label: root.workspace-title; activated => {root.action("workspaces");} }
         IconButton { x: root.rail+10px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/back.svg"); label: "Back"; available: root.back-enabled; activated => {root.action("back");} }
         if root.width >= 535px : IconButton { x: root.rail+44px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/next.svg"); label: "Forward"; available: root.forward-enabled; activated => {root.action("forward");} }
-        IconButton { x: root.nav-end - 40px; y: 12px + root.toolbar-shift; glyph: @image-url("icons/reload.svg"); label: "Reload"; available: root.error-visible ? root.error-can-retry : !root.is-new; activated => {root.action("reload");} }
+        IconButton { x: root.nav-end - 40px; y: 12px + root.toolbar-shift; glyph: root.https-loading ? @image-url("icons/close.svg") : @image-url("icons/reload.svg"); label: root.https-loading ? "Stop loading" : "Reload"; available: root.https-loading || (root.error-visible ? root.error-can-retry : !root.is-new); activated => {root.action(root.https-loading ? "stop-https" : "reload");} }
         address-box := Field { x: root.nav-end; y: 9px + root.toolbar-shift; width: root.width - self.x - 55px; height: root.window-controls-visible ? 36px : 38px; hint: root.https-lab-enabled ? "Open a local page or test HTTPS address" : "Open a local page"; right-gap: root.width>=730px ? 56px : 4px;
             shortcuts(ev) => {root.location-keys(ev,1)} modified(q)=>{root.edit-location(q,1);} submitted(s) => {root.submit-location(s,1);}
         }

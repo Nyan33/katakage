@@ -48,7 +48,7 @@ CSS = b"html{background:#193653;color:#f4eef5} img{vertical-align:middle} a{colo
 EXPECTED = {"/start", "/articles/katakage.html", "/assets/article.css", "/assets/map.png",
             "/articles/second.html", "/articles/notes.html", "/cross", "/downgrade", "/slow",
             "/unsupported", "/oversize", "/missing-redirect", "/responsive",
-            "/assets/responsive.css", "/larger-article", "/identity-note"}
+            "/assets/responsive.css", "/larger-article", "/identity-note", "/draft-hold", "/stop-hold"}
 
 
 def png():
@@ -196,6 +196,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, "text/html", b"<title>Responsive Notes</title><link rel=stylesheet href='/assets/responsive.css'><h1>Responsive research notes</h1><p>This owned test article changes palette only at a narrower CSS viewport.</p>")
             case "/assets/responsive.css":
                 self.send(200, "text/css", b"html{background:#234252;color:#f0eaef} @media(max-width:680px){html{background:#4f3646}}")
+            case "/draft-hold":
+                time.sleep(0.7)
+                self.send(200, "text/html", b"<title>Field Notes</title><h1>Waiting for field notes</h1>")
+            case "/stop-hold":
+                time.sleep(0.9)
+                self.send(200, "text/html", b"<title>Stopped</title><h1>Late canceled response</h1>")
             case "/identity-note":
                 self.connection.settimeout(8.0)
                 self.send(200, "text/html", b"<title>Container Note</title><h1>Container reading note</h1><p>This test response may share its connection only within the same browser identity.</p>", keep_open=True)
@@ -300,6 +306,8 @@ def main():
             "replacement_started_before_cancelled_response": True,
             "background_layout_was_observed_and_cancelled": True,
             "resized_article_frame_relaid_out": True,
+            "newer_omnibox_draft_survived_older_response": True,
+            "stop_button_left_previous_page_intact": True,
             "kept_alive_within_container_not_shared_between_containers": True,
             "same_identity_keeps_connection_across_workspaces": True,
             "cross_origin_tcp_connections": 0,

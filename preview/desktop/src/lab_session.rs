@@ -148,6 +148,7 @@ struct Pending {
     container: model::Id,
     preparing: Arc<AtomicBool>,
     canceled: Arc<AtomicBool>,
+    draft_edited: bool,
     response: Receiver<LoadResult>,
 }
 impl Drop for Pending {
@@ -226,6 +227,30 @@ impl App {
     pub(super) fn https_pending(&self) -> bool {
         self.lab.pending.is_some()
     }
+    pub(super) fn note_web_draft_edit(&mut self, source: i32) {
+        if source == 1 {
+            if let Some(active) = self.lab.pending.as_mut() {
+                active.draft_edited = true;
+            }
+        }
+    }
+    pub(super) fn stop_https_loading(&mut self) -> bool {
+        let Some(p) = self.lab.pending.as_ref() else {
+            return false;
+        };
+        let keep_draft = p.draft_edited;
+        self.cancel_https();
+        self.notice.clear();
+        self.sync_views(!keep_draft);
+        if keep_draft {
+            if let Some(u) = self.ui.upgrade() {
+                u.invoke_resume_address();
+            }
+        } else {
+            self.restore_content_focus();
+        }
+        true
+    }
     pub(super) fn https_is_preparing(&self) -> bool {
         self.lab
             .pending
@@ -272,7 +297,7 @@ impl App {
                 let done = self
                     .browser
                     .open_place(model::Place::Web(target.as_str().to_owned()));
-                self.commit_https_view(done, 0, None);
+                self.commit_https_view(done, 0, None, false);
                 return true;
             }
         }
@@ -306,9 +331,9 @@ impl App {
                 return;
             }
         };
-        self.enqueue_https(target.clone(), Load::Network(target));
+        self.enqueue_https(target.clone(), Load::Network(target), false);
     }
-    fn enqueue_https(&mut self, original: Url, load: Load) {
+    fn enqueue_https(&mut self, original: Url, load: Load, draft_edited: bool) {
         let Some(worker) = self.lab.worker.as_ref() else {
             return;
         };
@@ -327,6 +352,7 @@ impl App {
             container: tab.container,
             preparing: preparing.clone(),
             canceled: canceled.clone(),
+            draft_edited,
             response,
         });
         worker.enqueue(Job {
@@ -353,10 +379,11 @@ impl App {
                 }
             },
         );
-        self.https_notice("Loading test article…".into());
+        self.notice = "Loading test article".into();
+        self.sync_views(!draft_edited);
     }
     pub(super) fn poll_https(&mut self) {
-        let (original, result) = match self.lab.pending.as_ref() {
+        let (original, draft_edited, result) = match self.lab.pending.as_ref() {
             None => return,
             Some(p)
                 if p.tab != self.browser.active().id
@@ -366,10 +393,11 @@ impl App {
                 return;
             }
             Some(p) => match p.response.try_recv() {
-                Ok(v) => (p.target.clone(), v),
+                Ok(v) => (p.target.clone(), p.draft_edited, v),
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => (
                     p.target.clone(),
+                    p.draft_edited,
                     Err(Failure {
                         reason: Error::WorkerUnavailable,
                         at: p.target.clone(),
@@ -390,32 +418,35 @@ impl App {
                         // This consumes the old layout, not the verified document.
                         // No extra network and no fallback layout on the UI thread.
                         self.lab.geometry_retries = self.lab.geometry_retries.saturating_add(1);
-                        self.enqueue_https(original, Load::Reflow(article, view));
+                        self.enqueue_https(original, Load::Reflow(article, view), draft_edited);
                         return;
                     }
                     layout = None;
                 }
                 let skipped = article.missing_assets;
                 let prepared = self.browser.open_web_with_view(article, view);
-                self.commit_https_view(Ok(Some(prepared)), skipped, layout);
+                self.commit_https_view(Ok(Some(prepared)), skipped, layout, draft_edited);
             }
             Err(ref f) if f.reason == Error::Superseded => {}
             Err(Failure { reason, at }) => {
                 if let Some(page) = ErrorPage::from_failure(reason, at, original) {
-                    self.show_https_error(page);
+                    self.show_https_error(page, draft_edited);
                 } else {
-                    self.https_notice(reason.to_string());
+                    self.notice = reason.to_string();
+                    self.sync_views(!draft_edited);
                 }
             }
         }
     }
-    pub(super) fn show_https_error(&mut self, page: ErrorPage) {
+    pub(super) fn show_https_error(&mut self, page: ErrorPage, draft_edited: bool) {
         self.lab.error_page = Some(page);
         self.panel.clear();
         self.find = Default::default();
         self.notice.clear();
-        self.sync_views(true);
-        self.restore_content_focus();
+        self.sync_views(!draft_edited);
+        if !draft_edited {
+            self.restore_content_focus();
+        }
     }
     pub(super) fn clear_https_error(&mut self) {
         self.lab.error_page = None;
@@ -484,6 +515,7 @@ impl App {
         view: Result<Option<katakage::view::View>, String>,
         skipped: usize,
         layout: Option<Layout>,
+        draft_edited: bool,
     ) {
         match view {
             Ok(v) => {
@@ -508,13 +540,15 @@ impl App {
                             .into();
                 }
                 self.save();
-                self.sync_views(true);
+                self.sync_views(!draft_edited);
                 if ready {
                     // The prepared scene already has this viewport; force the
                     // publication pass while retaining its precomputed pixels.
                     self.paint(true);
                 }
-                self.restore_content_focus();
+                if !draft_edited {
+                    self.restore_content_focus();
+                }
             }
             Err(msg) => self.https_notice(msg),
         }

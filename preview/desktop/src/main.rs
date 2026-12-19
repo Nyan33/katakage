@@ -489,6 +489,7 @@ impl App {
         #[cfg(feature = "https-lab")]
         {
             u.set_https_lab_enabled(self.https_enabled());
+            u.set_https_loading(self.https_pending());
             self.sync_https_error(&u);
         }
         let t = self.browser.active();
@@ -527,7 +528,7 @@ impl App {
         u.set_collapsed(self.compact);
         u.set_classic(self.classic);
         u.set_bookmarked(self.browser.marked());
-        u.set_back_enabled(t.can_back() || interstitial);
+        u.set_back_enabled(t.can_back() || interstitial || u.get_https_loading());
         u.set_forward_enabled(t.can_forward() && !interstitial);
         u.set_notice(self.notice.as_str().into());
         if reset_address {
@@ -1138,7 +1139,16 @@ impl App {
                 self.reload_clean();
                 sync_addr = true;
             }
+            #[cfg(feature = "https-lab")]
+            "stop-https" => {
+                self.stop_https_loading();
+                return Ok(());
+            }
             "back" | "forward" => {
+                #[cfg(feature = "https-lab")]
+                if act == "back" && self.stop_https_loading() {
+                    return Ok(());
+                }
                 #[cfg(feature = "https-lab")]
                 if self.leave_https_error(act == "back") {
                     return Ok(());

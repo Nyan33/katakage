@@ -71,8 +71,10 @@ chain and server-name checks still apply.
 - Leaving an in-flight route sends a bounded cancellation to the test process
   which drops the previous HTTP future so a replacement tab can load
   without waiting for the old server. The old server may finish work it already
-  accepted; no stale results are mounted. Only one job runs at a time and only
-  the newest queued navigation is retained.
+  accepted; no stale results are mounted. Stop in the toolbar also leaves the
+  last committed page intact. A response never replaces a newer unsubmitted
+  address draft in the same tab. Only one job runs at a time and only the
+  newest queued navigation is retained.
 - New web articles are laid out on the broker thread. Its prepared scene
   and bounded viewport bitmap are accepted only for the still-active tab,
   container, viewport and scale. The broker regenerates a resized result

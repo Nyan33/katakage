@@ -9,7 +9,7 @@ const HEADING: &str = "Reading Lab: Lunar Cartography";
 const LOCAL: &str = "Separate local fixture text";
 const HOLD: Duration = Duration::from_millis(1350);
 
-fn enter(u: &ShellWindow, s: &str) -> Result<(), String> {
+fn address_draft(u: &ShellWindow, s: &str) -> Result<(), String> {
     chord(
         u,
         if cfg!(target_os = "macos") {
@@ -26,6 +26,10 @@ fn enter(u: &ShellWindow, s: &str) -> Result<(), String> {
     for c in s.chars() {
         key(u, c.to_string().into());
     }
+    Ok(())
+}
+fn enter(u: &ShellWindow, s: &str) -> Result<(), String> {
+    address_draft(u, s)?;
     key(u, Key::Return.into());
     Ok(())
 }
@@ -151,6 +155,7 @@ fn compact_error_panel_owns_focus_and_provider_nodes() {
     let url = url::Url::parse("https://localhost:8449/article").unwrap();
     app.borrow_mut().show_https_error(
         ErrorPage::from_failure(Error::CertificateRejected, url.clone(), url.clone()).unwrap(),
+        false,
     );
     scene(&off, &u, &app, tmp.path(), "compact-certificate.png").unwrap();
     let nodes = named();
@@ -309,7 +314,10 @@ impl Flow {
         }
         let first = format!("{}{}", self.origin, FIRST);
         let second = format!("{}{}", self.origin, SECOND);
-        if self.phase > 0 && !matches!(self.phase, 16 | 20 | 22) && app.borrow().https_pending() {
+        if self.phase > 0
+            && !matches!(self.phase, 16 | 20 | 22 | 32 | 34)
+            && app.borrow().https_pending()
+        {
             return Ok(false);
         }
         if self.scenario != Scenario::Article && self.phase == 1 {
@@ -803,7 +811,7 @@ impl Flow {
                     "a fresh workspace should contain an ordinary Default tab, not another identity")?;
                 enter(u, &format!("{}/identity-note", self.origin))?;
             }
-            _ => {
+            31 => {
                 page(
                     u,
                     app,
@@ -815,7 +823,69 @@ impl Flow {
                         && app.borrow().browser.active().container == 0,
                     "wrong workspace or identity",
                 )?;
-                println!("PASS real address, container and workspace pickers; links, history, cancellation and re-layout without duplicate fetch.");
+                enter(u, &format!("{}/draft-hold", self.origin))?;
+                self.hold = Instant::now() + Duration::from_millis(185);
+            }
+            32 => {
+                if Instant::now() < self.hold {
+                    return Ok(false);
+                }
+                expect(
+                    app.borrow().https_pending() && u.get_https_loading(),
+                    "address edit was not performed during an actual load",
+                )?;
+                address_draft(u, "Next address draft")?;
+            }
+            33 => {
+                let b = app.borrow();
+                expect(
+                    b.browser.active().address() == format!("{}/draft-hold", self.origin)
+                        && b.scene
+                            .as_ref()
+                            .is_some_and(|s| !s.find("Waiting for field notes", 1).is_empty())
+                        && u.get_address() == "Next address draft"
+                        && u.get_address_focused()
+                        && !u.get_https_loading(),
+                    "a completing request overwrote new, unsent address text or failed to mount",
+                )?;
+                drop(b);
+                enter(u, &format!("{}/stop-hold", self.origin))?;
+                self.hold = Instant::now() + Duration::from_millis(180);
+            }
+            34 => {
+                if Instant::now() < self.hold {
+                    return Ok(false);
+                }
+                expect(
+                    app.borrow().https_pending() && u.get_https_loading(),
+                    "loading ended before the user could stop it",
+                )?;
+                // This is the actual Reload button while it displays Stop.
+                click(u, 150., u.get_address_top() + 19.);
+                expect(
+                    !app.borrow().https_pending() && !u.get_https_loading(),
+                    "the Stop button did not cancel",
+                )?;
+                self.hold = Instant::now() + Duration::from_millis(1150);
+            }
+            _ => {
+                if Instant::now() < self.hold {
+                    return Ok(false);
+                }
+                page(
+                    u,
+                    app,
+                    &format!("{}/draft-hold", self.origin),
+                    "Waiting for field notes",
+                )?;
+                expect(
+                    app.borrow()
+                        .scene
+                        .as_ref()
+                        .is_some_and(|s| s.find("Late canceled response", 1).is_empty()),
+                    "a stopped request replaced a previously committed page",
+                )?;
+                println!("PASS real input, history, container selection, background preparation, retained newer draft, and Stop while a request was outstanding.");
                 return Ok(true);
             }
         }

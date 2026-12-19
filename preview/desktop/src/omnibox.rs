@@ -8,6 +8,8 @@ pub(crate) struct Complete {
 }
 impl App {
     pub(crate) fn edit_location(&mut self, raw: &str, source: i32) {
+        #[cfg(feature = "https-lab")]
+        self.note_web_draft_edit(source);
         self.complete = Complete {
             list: self.browser.completions(raw, self.builtin_catalog),
             active: None,
