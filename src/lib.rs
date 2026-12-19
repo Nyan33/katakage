@@ -40,3 +40,5 @@ mod semantics;
 pub use semantics::Heading;
 
 pub mod controls;
+
+mod palette_vars;

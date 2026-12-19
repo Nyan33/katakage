@@ -27,6 +27,10 @@ ab_glyph = { version = "=0.2.33", features = ["variable-fonts"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.191"
 
+[dev-dependencies]
+# Same pinned Slint item tree the production AccessKit adapter consumes. Tests only.
+i-slint-core = { version = "=1.13.1", default-features = false, features = ["std"] }
+
 [profile.dev]
 debug = 0
 incremental = false

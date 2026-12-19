@@ -2313,3 +2313,84 @@ pub fn local_apps(out: &Path) -> Result<(), String> {
     println!("PASS (software window backend): ellipsis → Local apps → editable name → separate local space → distinct app window and rendered live link, browser state untouched, folder change closes child, scoped profile restore, failed-save rollback, safe removal. No public networking/PWA/OS shortcut is implemented.");
     Ok(())
 }
+
+/// This checks the actual generated Slint item tree immediately below AccessKit,
+/// not just the application model. It is not a Windows provider result.
+#[cfg(test)]
+#[test]
+fn native_choice_fixture_reaches_the_compiled_accessibility_tree() {
+    use i_slint_core::accessibility::{accessible_descendents, AccessibleStringProperty as Attr};
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+    use i_slint_core::window::WindowInner;
+    let off = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(off.clone()))).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path().join("choice.html");
+    fs::write(&seed, native_choice_probe::CHOICE_HTML).unwrap();
+    let u = ShellWindow::new().unwrap();
+    let app = Rc::new(RefCell::new(App::new(&u, &seed, true).unwrap()));
+    wire(&u, &app);
+    u.show().unwrap();
+    u.window().set_size(LogicalSize::new(900., 620.));
+    app.borrow_mut().sync_views(true);
+    scene(&off, &u, &app, tmp.path(), "own-window.png").unwrap();
+    let root = ItemRc::new(WindowInner::from_pub(u.window()).component(), 0);
+    let mut stack = vec![root];
+    let mut nodes = Vec::new();
+    while let Some(node) = stack.pop() {
+        stack.extend(accessible_descendents(&node));
+        if !node.is_visible() {
+            continue;
+        }
+        let Some(name) = node.accessible_string_property(Attr::Label) else {
+            continue;
+        };
+        if !matches!(
+            name.as_str(),
+            "Pin fixture" | "Compact fixture" | "Roomy fixture" | "Locked fixture"
+        ) {
+            continue;
+        }
+        let r = node.geometry();
+        nodes.push((
+            name.to_string(),
+            node.accessible_role(),
+            node.accessible_string_property(Attr::Enabled)
+                .map(|s| s.to_string()),
+            node.accessible_string_property(Attr::Checked)
+                .map(|s| s.to_string()),
+            r.size.width > 0. && r.size.height > 0.,
+        ));
+    }
+    for (name, role, enabled, checked) in [
+        (
+            "Locked fixture",
+            AccessibleRole::Checkbox,
+            "false",
+            Some("true"),
+        ),
+        (
+            "Pin fixture",
+            AccessibleRole::Checkbox,
+            "true",
+            Some("false"),
+        ),
+        ("Roomy fixture", AccessibleRole::Button, "true", None),
+        ("Compact fixture", AccessibleRole::Button, "true", None),
+    ] {
+        let matched: Vec<_> = nodes
+            .iter()
+            .filter(|(n, r, _, _, _)| n == name && *r == role)
+            .collect();
+        assert_eq!(
+            matched.len(),
+            1,
+            "expected one actual generated role for {name}: {nodes:?}"
+        );
+        let m = matched[0];
+        assert_eq!(m.2.as_deref(), Some(enabled), "{name}: enabled");
+        assert_eq!(m.3.as_deref(), checked, "{name}: checked");
+        assert!(m.4, "{name}: no geometrical bounds");
+    }
+}

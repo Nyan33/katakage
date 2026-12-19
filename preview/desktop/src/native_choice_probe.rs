@@ -3,6 +3,11 @@
 use super::*;
 use slint::{LogicalSize, Model, TimerMode};
 use std::{fs, time::Instant};
+pub(super) const CHOICE_HTML: &str = r#"<title>Katakage private choice receipt</title><h1>Local choices</h1>
+<p><label><input type="checkbox">Pin fixture</label></p>
+<p><label><input type="radio" name="size" checked>Compact fixture</label></p>
+<p><label><input type="radio" name="size">Roomy fixture</label></p>
+<p><label><input type="checkbox" checked disabled>Locked fixture</label></p>"#;
 pub(super) fn run(out: &Path) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     if out.join("choice-actions-done.json").exists() {
@@ -11,15 +16,7 @@ pub(super) fn run(out: &Path) -> Result<(), String> {
     let out = out.to_owned();
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let seed = tmp.path().join("choice.html");
-    fs::write(
-        &seed,
-        r#"<title>Katakage private choice receipt</title><h1>Local choices</h1>
-<p><label><input type="checkbox">Pin fixture</label></p>
-<p><label><input type="radio" name="size" checked>Compact fixture</label></p>
-<p><label><input type="radio" name="size">Roomy fixture</label></p>
-<p><label><input type="checkbox" checked disabled>Locked fixture</label></p>"#,
-    )
-    .map_err(|e| e.to_string())?;
+    fs::write(&seed, CHOICE_HTML).map_err(|e| e.to_string())?;
     let (u, app) = open_native(&seed, None, true)?;
     // A real, explicitly sized document, not a model-only success. Let bars
     // and the layout settle before an external UIA process begins its queries.

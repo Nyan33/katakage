@@ -7,6 +7,7 @@ use crate::css_rules::{media_matches, strip_comments, Parts, Rules};
 use crate::flex::{Flex, Justify};
 use crate::font::{Family, Typeface};
 use crate::grid::{self, Grid};
+use crate::palette_vars::{self, Palette};
 use crate::{
     dom::{Document, Id},
     selector::Selector,
@@ -65,6 +66,7 @@ pub(crate) enum Marker {
 }
 #[derive(Clone, Debug)]
 pub struct Style {
+    palette: Palette,
     // Computed font pixel size of this local document's <html>, not of the application window.
     root_font: i32,
     pub display: Display,
@@ -92,6 +94,7 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            palette: Palette::default(),
             display: Display::Inline,
             color: Color(35, 34, 36),
             ink_alpha: 255,
@@ -238,7 +241,12 @@ fn decls(t: &str) -> Vec<Declaration> {
         let Some((k, v)) = raw.split_once(':') else {
             continue;
         };
-        let k = k.trim().to_ascii_lowercase();
+        let k = k.trim();
+        let k = if k.starts_with("--") {
+            k.to_owned()
+        } else {
+            k.to_ascii_lowercase()
+        };
         let important = v
             .rsplit_once('!')
             .filter(|(_, end)| end.trim().eq_ignore_ascii_case("important"));
@@ -823,9 +831,32 @@ impl Sheet {
                 _ => {}
             }
         }
+        let inline = n.attr("style").map(decls).unwrap_or_default();
+        let mut matches = Vec::new();
+        for rule in &self.0 {
+            if rule.selector.matches(doc, id) {
+                matches.push(rule);
+            }
+        }
+        let declarations = matches
+            .iter()
+            .flat_map(|rule| {
+                rule.decls
+                    .iter()
+                    .map(move |d| (d, false, rule.selector.rank))
+            })
+            .chain(inline.iter().map(|d| (d, true, (0, 0, 0))));
+        let mut local = palette_vars::Decls::new();
+        for (i, (d, inside, sp)) in declarations.clone().enumerate() {
+            if d.key.starts_with("--") {
+                palette_vars::consider(&mut local, &d.key, &d.value, (d.important, inside, sp, i));
+            }
+        }
+        s.palette = parent.palette.cascade(&local);
         let mut rank: BTreeMap<String, (bool, bool, (u16, u16, u16), usize)> = BTreeMap::new();
         let mut idx = 0;
         let mut specified_leading = None;
+        let mut current_paper = false;
         let mut consider = |d: &Declaration, inline: bool, sp: (u16, u16, u16)| {
             idx += 1;
             let r = (d.important, inline, sp, idx);
@@ -837,7 +868,45 @@ impl Sheet {
             if rank.get(key).is_some_and(|old| r < *old) {
                 return;
             }
-            let valid = if key == "line-height" {
+            let palette_ref = matches!(key, "color" | "background-color" | "border-color")
+                && Palette::is_ref(&d.value);
+            let resolved = palette_ref.then(|| s.palette.resolve(&d.value)).flatten();
+            let color_value = if palette_ref {
+                resolved.as_deref()
+            } else {
+                Some(d.value.as_str())
+            };
+            let current = color_value.is_some_and(|v| v.eq_ignore_ascii_case("currentColor"));
+            let valid = if key == "background-color" && current {
+                true
+            } else if key == "color" && current {
+                s.color = parent.color;
+                s.ink_alpha = parent.ink_alpha;
+                true
+            } else if palette_ref {
+                // A winning variable which is missing or does not yield a color is
+                // invalid at computed-value time: an older declaration does not reappear.
+                if !resolved
+                    .as_deref()
+                    .is_some_and(|v| apply(&mut s, key, v, parent))
+                {
+                    match key {
+                        "color" => {
+                            s.color = parent.color;
+                            s.ink_alpha = parent.ink_alpha;
+                        }
+                        "background-color" => {
+                            s.bg = None;
+                            s.bg_alpha = 255;
+                        }
+                        _ => {
+                            s.stroke_color = None;
+                            s.stroke_alpha = 255;
+                        }
+                    }
+                }
+                true
+            } else if key == "line-height" {
                 SpecifiedLeading::parse(&d.value, parent.leading)
                     .map(|p| specified_leading = Some(p))
                     .is_some()
@@ -845,20 +914,20 @@ impl Sheet {
                 apply(&mut s, key, &d.value, parent)
             };
             if valid {
+                if key == "background-color" {
+                    current_paper = current;
+                }
                 rank.insert(key.into(), r);
             }
         };
-        for rule in &self.0 {
-            if rule.selector.matches(doc, id) {
-                for d in rule.decls.iter() {
-                    consider(d, false, rule.selector.rank)
-                }
+        for (d, inside, sp) in declarations {
+            if !d.key.starts_with("--") {
+                consider(d, inside, sp);
             }
         }
-        if let Some(attr) = n.attr("style") {
-            for d in decls(attr) {
-                consider(&d, true, (0, 0, 0))
-            }
+        if current_paper {
+            s.bg = (s.ink_alpha > 0).then_some(s.color);
+            s.bg_alpha = s.ink_alpha;
         }
         if n.tag() == "html" {
             s.root_font = s.font;
