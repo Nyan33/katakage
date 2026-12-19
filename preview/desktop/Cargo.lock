@@ -2118,6 +2118,7 @@ dependencies = [
  "serde_json",
  "slint",
  "tempfile",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
