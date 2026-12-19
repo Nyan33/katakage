@@ -71,6 +71,23 @@ jobs:
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --folder-smoke out/folder
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --choice-smoke out/choices
       - run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --semantic-smoke out/semantics
+      - name: Check system connectivity and typed game navigation
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: preview/desktop/target/debug/katakage-desktop --offline-game-smoke out/game-current-connectivity
+      - name: Check whether an unprivileged private network namespace is available
+        id: private_network
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        shell: bash
+        run: |
+          if command -v unshare >/dev/null && unshare --net true; then
+            echo "permitted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "permitted=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Private network namespace unavailable without elevation. Genuine disconnected acceptance is skipped, not passed."
+          fi
+      - name: Verify typed automatic game entry in a disconnected child process
+        if: runner.os == 'Linux' && steps.private_network.outputs.permitted == 'true'
+        run: unshare --net preview/desktop/target/debug/katakage-desktop --offline-game-smoke out/game-really-offline --require-offline
       - if: runner.os == 'Linux'
         run: cargo run --manifest-path preview/desktop/Cargo.toml --locked --offline -- --visual-audit out/design
       - if: runner.os == 'Linux'

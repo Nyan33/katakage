@@ -54,6 +54,16 @@ jobs:
           $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
           & $bin --apps-smoke out/ordinary-local-app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Play a local game and verify the current Windows network signal
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 3
+        run: |
+          $bin = (Resolve-Path 'preview/desktop/target/debug/katakage-desktop.exe').Path
+          & $bin --game-smoke out/game-play
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin --offline-game-smoke out/game-current-connectivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the separate local-app acceptance binary only
         id: apps_build
         if: ${{ always() && steps.build.outcome == 'success' }}
